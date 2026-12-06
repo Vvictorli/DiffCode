@@ -20,6 +20,13 @@ fn input_id() -> Id {
     Id::new("dialog-input")
 }
 
+fn second_input_id() -> Id {
+    Id::new("dialog-input-2")
+}
+
+/// Items past this many scroll.
+const UNSCROLLED_ITEMS: usize = 10;
+
 pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform) {
     if app.dialog.is_none() {
         return;
@@ -37,14 +44,19 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
             ui.focus(if has_input { input_id() } else { crate::app::ids::dialog() });
         }
 
-        // Keys: the field keeps Enter and Esc for itself while it has the keyboard.
-        let field_focused = ui.has_focus(input_id());
+        // Keys: the field keeps Enter and Esc for itself while it has the keyboard; Tab goes between two fields.
+        let field_focused = ui.has_focus(input_id()) || ui.has_focus(second_input_id());
         let mut answer = None;
+        let mut tab_to = None;
         if let Some((key, mods)) = ui.key() {
             let d = app.dialog.as_ref().expect("dialog");
             match key {
                 Key::Enter if mods.none() && !field_focused => answer = Some(true),
                 Key::Escape if mods.none() && !field_focused => answer = Some(false),
+                Key::Tab if !mods.ctrl && !mods.alt && d.second_input.is_some() => {
+                    ui.consume();
+                    tab_to = Some(if ui.has_focus(input_id()) { second_input_id() } else { input_id() });
+                }
                 Key::Down | Key::Up if mods.none() && !d.choices.is_empty() => {
                     let step = if key == Key::Down { 1 } else { -1 };
                     let pick = d.choice as isize + step;
@@ -61,8 +73,12 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
             app.answer_dialog(confirmed);
             return;
         }
+        if let Some(id) = tab_to {
+            ui.focus(id);
+        }
 
-        let w = t.s(440.0).min(bounds.w - 48.0);
+        let width = app.dialog.as_ref().and_then(|d| d.width).unwrap_or(440.0);
+        let w = t.s(width).min(bounds.w - 48.0);
         let inner_w = w - t.s(PAD) * 2.0;
         let d = app.dialog.as_ref().expect("dialog");
         let tint = match d.style {
@@ -86,7 +102,10 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
         let header_h = text_h.max(glyph);
 
         let item_h = t.s(30.0);
-        let items_h = if d.items.is_empty() { 0.0 } else { t.s(16.0) + d.items.len() as f32 * item_h + if d.hidden_count > 0 { t.s(28.0) } else { 0.0 } };
+        // A long list (the remotes of many repositories) scrolls rather than pushing the buttons away.
+        let scrolls = d.items.len() > UNSCROLLED_ITEMS;
+        let shown_rows = if scrolls { UNSCROLLED_ITEMS as f32 + 0.5 } else { d.items.len() as f32 };
+        let items_h = if d.items.is_empty() { 0.0 } else { t.s(16.0) + shown_rows * item_h + if d.hidden_count > 0 { t.s(28.0) } else { 0.0 } };
 
         let choice_text_w = inner_w - t.s(12.0) * 2.0 - t.s(14.0) - t.s(10.0);
         let choices: Vec<_> = d
@@ -103,7 +122,9 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
 
         let field_h = t.s(30.0);
         let problem_h = t.s(15.0);
-        let input_h = if d.input.is_some() { t.s(14.0) + field_h + t.s(5.0) + problem_h } else { 0.0 };
+        let label_h = t.s(18.0);
+        let block_h = |i: &crate::app::dialog::DialogInput| if i.label.is_some() { label_h } else { 0.0 } + field_h + t.s(5.0) + problem_h;
+        let input_h = d.input.as_ref().map_or(0.0, |i| t.s(14.0) + block_h(i)) + d.second_input.as_ref().map_or(0.0, |i| t.s(4.0) + block_h(i));
         let option_h = if d.option.is_some() { (if d.input.is_none() { t.s(14.0) } else { t.s(2.0) }) + t.s(20.0) } else { 0.0 };
 
         let output = d.output.as_ref().filter(|o| !o.is_empty()).map(|o| {
@@ -121,7 +142,7 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
         let rect = Rect::new((bounds.w - w) / 2.0, ((bounds.h - h) / 2.0).max(24.0), w, h).snapped(ui.painter.scale());
         components::popup_panel(ui, rect, t.s(14.0));
         let panel = ui.block(crate::app::ids::dialog(), rect);
-        if panel.pressed && !ui.has_focus(input_id()) {
+        if panel.pressed && !ui.has_focus(input_id()) && !ui.has_focus(second_input_id()) {
             ui.focus(crate::app::ids::dialog());
         }
 
@@ -142,50 +163,87 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
         }
         y += header_h;
 
-        // The files it touches.
+        // The files it touches, or the lines with buttons of their own (the remotes).
+        let mut item_action = None;
         if !d.items.is_empty() {
             y += t.s(16.0);
-            let list = Rect::new(x, y, inner_w, items_h - t.s(16.0));
+            let list = Rect::new(x, y, inner_w, shown_rows * item_h);
             ui.round(list, t.s(9.0), t.chip);
-            for (i, item) in d.items.iter().enumerate() {
-                let row = Rect::new(x, y + i as f32 * item_h, inner_w, item_h);
-                if i > 0 {
-                    ui.hline(row.x + t.s(36.0), row.y, row.w - t.s(36.0), t.hairline);
-                }
-                let r = row.inset_xy(t.s(12.0), 0.0);
-                let slot = Rect::new(r.x, r.y, t.s(17.0), r.h);
-                match (item.icon, item.kind) {
-                    (Some(icon), _) => {
-                        let s = t.s(12.0);
-                        ui.icon(icon, Rect::new(slot.center().x - s / 2.0, slot.center().y - s / 2.0, s, s), t.text2);
+            let offset = if scrolls {
+                let scroll = vs.scroll(Id::new("dialog-items"));
+                scroll_area(ui, Id::new("dialog-items"), list, d.items.len() as f32 * item_h, scroll);
+                scroll.offset
+            } else {
+                0.0
+            };
+            ui.clipped(list, |ui| {
+                for (i, item) in d.items.iter().enumerate() {
+                    let row = Rect::new(x, list.y + i as f32 * item_h - offset, inner_w, item_h);
+                    if row.bottom() < list.y || row.y > list.bottom() {
+                        continue;
                     }
-                    (None, Some(_)) => components::file_icon(ui, slot, &item.title, 12.0),
-                    (None, None) => {
-                        let s = t.s(12.0);
-                        ui.icon(crate::icons::Icon::Document, Rect::new(slot.center().x - s / 2.0, slot.center().y - s / 2.0, s, s), t.text2);
+                    if item.is_header {
+                        ui.fill(row, t.text.alpha(0.04));
                     }
+                    if i > 0 {
+                        let indent = if item.is_header { 0.0 } else { t.s(36.0) };
+                        ui.hline(row.x + indent, row.y, row.w - indent, t.hairline);
+                    }
+                    let r = row.inset_xy(t.s(12.0), 0.0);
+                    let mut right = r.right();
+                    // Its buttons, right to left.
+                    let bw = t.s(24.0);
+                    for (k, action) in item.actions.iter().enumerate().rev() {
+                        let b = Rect::new(right + t.s(6.0) - bw, row.y + (item_h - t.s(22.0)) / 2.0, bw, t.s(22.0));
+                        let hit = ui.interact(Id::new("dialog-item-action").with(i).with(k), b);
+                        if hit.hovered {
+                            ui.round(b, t.s(5.0), t.text.alpha(0.1));
+                        }
+                        let color = if hit.hovered && action.destructive { t.removed } else if hit.hovered { t.text } else { t.text2 };
+                        let s = t.s(13.0);
+                        ui.icon(action.icon, Rect::new(b.center().x - s / 2.0, b.center().y - s / 2.0, s, s), color);
+                        ui.tooltip(&hit, &action.help);
+                        if hit.clicked {
+                            item_action = Some((i, k));
+                        }
+                        right -= bw + t.s(2.0);
+                    }
+                    let slot = Rect::new(r.x, r.y, if item.is_header { 0.0 } else { t.s(17.0) }, r.h);
+                    if !item.is_header {
+                        match (item.icon, item.kind) {
+                            (Some(icon), _) => {
+                                let s = t.s(12.0);
+                                ui.icon(icon, Rect::new(slot.center().x - s / 2.0, slot.center().y - s / 2.0, s, s), t.text2);
+                            }
+                            (None, Some(_)) => components::file_icon(ui, slot, &item.title, 12.0),
+                            (None, None) => {
+                                let s = t.s(12.0);
+                                ui.icon(crate::icons::Icon::Document, Rect::new(slot.center().x - s / 2.0, slot.center().y - s / 2.0, s, s), t.text2);
+                            }
+                        }
+                    }
+                    if let Some(kind) = item.kind {
+                        let lw = t.s(12.0);
+                        ui.label_with(Rect::new(right - lw, r.y, lw, r.h), kind.letter(), t.font_w(10.5, Weight::Bold), t.status(Some(kind)), Align::Center, Overflow::Clip);
+                        right -= lw + t.s(4.0);
+                    }
+                    let nx = if item.is_header { r.x } else { slot.right() + t.s(8.0) };
+                    let font = t.font_w(12.5, if item.is_header { Weight::Semibold } else { Weight::Medium });
+                    let nw = ui.text_width(&item.title, font).ceil().min((right - nx).max(0.0));
+                    let color = item.kind.map_or(t.text, |k| t.status(Some(k)));
+                    ui.label_with(Rect::new(nx, r.y, nw + 1.0, r.h), &item.title, font, color, Align::Left, Overflow::Ellipsis);
+                    let dx = nx + nw + t.s(8.0);
+                    if !item.detail.is_empty() && right - dx > t.s(16.0) {
+                        ui.label_with(Rect::new(dx, r.y, right - dx - t.s(4.0), r.h), &item.detail, t.font(11.5), t.text3, Align::Left, Overflow::EllipsisMiddle);
+                    }
+                    // The line's own tip, over the part its buttons leave.
+                    let hit = ui.interact(Id::new("dialog-item").with(i), Rect::new(row.x, row.y, right - row.x, row.h));
+                    let tip = if item.kind.is_some() && !item.detail.is_empty() { format!("{}/{}", item.detail, item.title) } else if item.detail.is_empty() { item.title.clone() } else { item.detail.clone() };
+                    ui.tooltip(&hit, &tip);
                 }
-                let mut right = r.right();
-                if let Some(kind) = item.kind {
-                    let lw = t.s(12.0);
-                    ui.label_with(Rect::new(right - lw, r.y, lw, r.h), kind.letter(), t.font_w(10.5, Weight::Bold), t.status(Some(kind)), Align::Center, Overflow::Clip);
-                    right -= lw + t.s(4.0);
-                }
-                let nx = slot.right() + t.s(8.0);
-                let font = t.font_w(12.5, Weight::Medium);
-                let nw = ui.text_width(&item.title, font).ceil().min((right - nx).max(0.0));
-                let color = item.kind.map_or(t.text, |k| t.status(Some(k)));
-                ui.label_with(Rect::new(nx, r.y, nw + 1.0, r.h), &item.title, font, color, Align::Left, Overflow::Ellipsis);
-                let dx = nx + nw + t.s(8.0);
-                if !item.detail.is_empty() && right - dx > t.s(16.0) {
-                    ui.label_with(Rect::new(dx, r.y, right - dx - t.s(4.0), r.h), &item.detail, t.font(11.5), t.text3, Align::Left, Overflow::EllipsisMiddle);
-                }
-                let hit = ui.interact(Id::new("dialog-item").with(i), row);
-                let tip = if item.kind.is_some() && !item.detail.is_empty() { format!("{}/{}", item.detail, item.title) } else if item.detail.is_empty() { item.title.clone() } else { item.detail.clone() };
-                ui.tooltip(&hit, &tip);
-            }
+            });
             if d.hidden_count > 0 {
-                let row = Rect::new(x, y + d.items.len() as f32 * item_h, inner_w, t.s(28.0));
+                let row = Rect::new(x, list.bottom(), inner_w, t.s(28.0));
                 ui.hline(row.x, row.y, row.w, t.hairline);
                 let count = d.hidden_count;
                 ui.label(row.inset_xy(t.s(12.0), 0.0), &lf!("…and {count} more", "…以及另外 {count} 个"), t.font(11.5), t.text3);
@@ -231,23 +289,27 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
             }
         }
 
-        // A line to type.
+        // A line to type, or two.
         let mut submit = false;
         let mut cancel = false;
         let mut blocked = false;
-        if d.input.is_some() {
-            y += t.s(14.0);
+        let mut submitted_from = None;
+        for (which, id, top) in [(0, input_id(), t.s(14.0)), (1, second_input_id(), t.s(4.0))] {
+            let Some(input) = app.dialog.as_mut().and_then(|d| if which == 0 { d.input.as_mut() } else { d.second_input.as_mut() }) else { continue };
+            y += top;
+            if let Some(label) = &input.label {
+                ui.label_with(Rect::new(x, y, inner_w, label_h - t.s(4.0)), label, t.font_w(11.5, Weight::Medium), t.text2, Align::Left, Overflow::Ellipsis);
+                y += label_h;
+            }
             let field = Rect::new(x, y, inner_w, field_h);
-            let id = input_id();
-            let input = app.dialog.as_mut().and_then(|d| d.input.as_mut()).expect("input");
             match components::field_input(ui, platform, id, &mut input.field) {
-                FieldOutcome::Submit => submit = true,
+                FieldOutcome::Submit => submitted_from = Some(which),
                 FieldOutcome::Cancel => cancel = true,
                 _ => {}
             }
             let text = input.field.text.trim().to_string();
             let problem = if text.is_empty() { None } else { (input.problem)(&text) };
-            blocked = (input.problem)(&text).is_some();
+            blocked |= (input.problem)(&text).is_some();
             let focused = ui.has_focus(id);
             ui.round(field, t.s(7.0), t.chip);
             let border = if problem.is_some() {
@@ -272,6 +334,16 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
                 ui.label(Rect::new(x, y, inner_w, problem_h), &p, t.font(11.0), t.removed);
             }
             y += problem_h;
+        }
+        // Enter in the first of two fields: on to the second while that cannot be used yet, otherwise the answer.
+        if let Some(which) = submitted_from {
+            let second_unusable =
+                app.dialog.as_ref().and_then(|d| d.second_input.as_ref()).is_some_and(|i| (i.problem)(i.field.text.trim()).is_some());
+            if which == 0 && second_unusable {
+                ui.focus(second_input_id());
+            } else {
+                submit = true;
+            }
         }
         let d = app.dialog.as_ref().expect("dialog");
 
@@ -350,7 +422,9 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
             let text = app.dialog.as_ref().and_then(|d| d.output.clone()).unwrap_or_default();
             app.open_menu(at, vec![MenuItem::new(l("Copy", "复制"), move |app| app.copy_text(text))]);
         }
-        if alt {
+        if let Some((item, action)) = item_action {
+            app.answer_dialog_item_action(item, action);
+        } else if alt {
             app.answer_dialog_alternate();
         } else if submit {
             app.answer_dialog(true);

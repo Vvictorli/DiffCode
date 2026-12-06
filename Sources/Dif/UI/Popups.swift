@@ -16,7 +16,7 @@ struct PopupLayer: View {
                         .contentShape(Rectangle())
                         .onTapGesture { store.answerDialog(confirmed: false) }
                     DialogView(request: request)
-                        .frame(width: UI.s(440))
+                        .frame(width: UI.s(request.width ?? 440))
                         .popupPanel()
                         .padding(24)
                 }

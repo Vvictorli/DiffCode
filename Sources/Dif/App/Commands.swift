@@ -236,6 +236,9 @@ extension AppStore {
             AppCommand(id: "git.fetch", title: L("Fetch", "获取远程更新"), symbol: "arrow.triangle.2.circlepath", group: .git) { [weak self] in
                 self?.fetch()
             },
+            AppCommand(id: "git.remotes", title: L("Manage Remotes…", "管理远程仓库…"), symbol: "network", group: .git) { [weak self] in
+                self?.manageRemotes()
+            },
             AppCommand(id: "git.newBranch", title: L("New Branch…", "新建分支…"), symbol: "arrow.triangle.branch", group: .git) { [weak self] in
                 self?.newBranch()
             },

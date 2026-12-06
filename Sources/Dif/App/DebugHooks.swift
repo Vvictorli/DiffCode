@@ -895,6 +895,15 @@ enum DebugHooks {
         case "dialogok": store.answerDialog(confirmed: true)
         case "dialogcancel": store.answerDialog(confirmed: false)
         case "dialogsubmit": store.answerDialog(confirmed: true, text: argument)
+        case "dialogsubmit2":
+            // "dialogsubmit2:<first line>|<second line>": both lines of a dialog that asks for two (a remote's name and URL).
+            let bits = argument.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            store.answerDialog(confirmed: true, text: bits.first ?? "", secondText: bits.count > 1 ? bits[1] : "")
+        case "dialogitem":
+            // "dialogitem:<item>:<button>": clicks one of an item's buttons (0-based).
+            let v = argument.split(separator: ":").compactMap { Int($0) }
+            store.answerDialogItemAction(item: v.first ?? 0, action: v.count > 1 ? v[1] : 0)
+        case "remotes": store.manageRemotes()
         case "dialogalt": store.answerDialogAlternate()
         case "dialogchoice": store.pickDialogChoice(Int(argument) ?? 0)
         case "dialogtoggle": store.toggleDialogOption()
@@ -902,6 +911,11 @@ enum DebugHooks {
             if let dialog = store.dialog {
                 let problem = dialog.input.map { $0.problem(argument) ?? "ok" } ?? "-"
                 FileHandle.standardError.write(Data("dialog: title=\(dialog.title.debugDescription) message=\(dialog.message.debugDescription) items=\(dialog.items.map(\.title)) confirm=\(dialog.confirmTitle) alternate=\(dialog.alternateTitle ?? "-") input=\(dialog.input != nil) problem(\(argument))=\(problem) choices=\(dialog.choices.map(\.title)) choice=\(dialog.choice) option=\(dialog.option.map { "\($0.title)=\($0.isOn)" } ?? "-") output=\((dialog.output ?? "-").prefix(300).debugDescription)\n".utf8))
+                // Lines with buttons (the remotes), and the second line to type.
+                if dialog.items.contains(where: { !$0.actions.isEmpty }) || dialog.secondInput != nil {
+                    let lines = dialog.items.map { "\($0.isHeader ? "#" : "")\($0.title)=\($0.detail)[\($0.actions.map(\.symbol).joined(separator: ","))]" }
+                    FileHandle.standardError.write(Data("dialog lines: \(lines) first=\((dialog.input?.text ?? "-").debugDescription) second=\((dialog.secondInput?.text ?? "-").debugDescription) secondProblem(\(argument))=\(dialog.secondInput.map { $0.problem(argument) ?? "ok" } ?? "-") tag=\(dialog.tag ?? "-")\n".utf8))
+                }
             } else {
                 FileHandle.standardError.write(Data("dialog: none\n".utf8))
             }

@@ -439,6 +439,14 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                 }
             }
         }
+        // Manage Remotes (#41): the current project's, or with `group-remotes` the first group's.
+        Some("remotes") => app.manage_remotes(),
+        Some("group-remotes") => {
+            if let Some(folder) = app.settings.groups.first().cloned() {
+                app.select_group(folder);
+            }
+            app.manage_remotes();
+        }
         Some("terminal") => app.toggle_terminal(),
         Some("terminal-empty") => app.terminals.visible = true,
         Some("terminals") => {

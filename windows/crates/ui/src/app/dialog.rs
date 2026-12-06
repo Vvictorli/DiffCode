@@ -15,18 +15,31 @@ pub enum DialogStyle {
     Info,
 }
 
-/// A line in the dialog's list: a file, or a running program.
+/// A line in the dialog's list: a file, a running program, or a remote with buttons of its own.
 #[derive(Clone, Debug, Default)]
 pub struct DialogItem {
     pub title: String,
     pub detail: String,
     pub kind: Option<ChangeKind>,
     pub icon: Option<Icon>,
+    /// Heads the lines under it (a repository over its remotes): bold, without an icon.
+    pub is_header: bool,
+    /// Buttons at the line's end. One closes the dialog and goes to `on_item_action`.
+    pub actions: Vec<DialogItemAction>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DialogItemAction {
+    pub icon: Icon,
+    pub help: String,
+    pub destructive: bool,
 }
 
 pub struct DialogInput {
     pub placeholder: String,
     pub field: TextField,
+    /// Shown over the field, when there is more than one.
+    pub label: Option<String>,
     /// Why the text cannot be used yet, shown under the field; None when it can.
     pub problem: Box<dyn Fn(&str) -> Option<String>>,
 }
@@ -50,9 +63,13 @@ pub struct DialogAnswer {
     pub text: String,
     pub choice: usize,
     pub option: bool,
+    /// What was typed on the second line, for a dialog that asks for two.
+    pub second_text: String,
 }
 
 pub type AnswerCallback = Box<dyn FnOnce(&mut App, DialogAnswer)>;
+/// Which item's button was clicked, and which of its buttons.
+pub type ItemActionCallback = Box<dyn FnOnce(&mut App, usize, usize)>;
 
 pub struct DialogRequest {
     pub style: DialogStyle,
@@ -81,6 +98,13 @@ pub struct DialogRequest {
     pub option: Option<DialogOption>,
     /// Called on confirm with everything that was answered, in place of `on_confirm`.
     pub on_answer: Option<AnswerCallback>,
+    /// A second line under the first (a remote's address under its name), answered in `DialogAnswer::second_text`.
+    pub second_input: Option<DialogInput>,
+    pub on_item_action: Option<ItemActionCallback>,
+    /// Wider than usual (points), for long lines (addresses).
+    pub width: Option<f32>,
+    /// Names a dialog that is shown again when what it lists changes (the remotes).
+    pub tag: Option<&'static str>,
 }
 
 impl DialogRequest {
@@ -104,6 +128,10 @@ impl DialogRequest {
             choice: 0,
             option: None,
             on_answer: None,
+            second_input: None,
+            on_item_action: None,
+            width: None,
+            tag: None,
         }
     }
 
@@ -142,7 +170,30 @@ impl DialogRequest {
     pub fn with_input(mut self, placeholder: impl Into<String>, text: &str, problem: impl Fn(&str) -> Option<String> + 'static) -> Self {
         let mut field = TextField::with_text(text);
         field.select_all();
-        self.input = Some(DialogInput { placeholder: placeholder.into(), field, problem: Box::new(problem) });
+        self.input = Some(DialogInput { placeholder: placeholder.into(), field, label: None, problem: Box::new(problem) });
+        self
+    }
+
+    /// Two labelled lines to type (a remote's name and URL), each given as (label, placeholder, text).
+    pub fn with_two_inputs(
+        mut self,
+        first: (&str, &str, &str),
+        second: (&str, &str, &str),
+        first_problem: impl Fn(&str) -> Option<String> + 'static,
+        second_problem: impl Fn(&str) -> Option<String> + 'static,
+    ) -> Self {
+        let make = |(label, placeholder, text): (&str, &str, &str), problem: Box<dyn Fn(&str) -> Option<String>>| {
+            let mut field = TextField::with_text(text);
+            field.select_all();
+            DialogInput { placeholder: placeholder.to_string(), field, label: Some(label.to_string()), problem }
+        };
+        self.input = Some(make(first, Box::new(first_problem)));
+        self.second_input = Some(make(second, Box::new(second_problem)));
+        self
+    }
+
+    pub fn item_action(mut self, f: impl FnOnce(&mut App, usize, usize) + 'static) -> Self {
+        self.on_item_action = Some(Box::new(f));
         self
     }
 
@@ -157,7 +208,7 @@ pub fn files(changes: &[FileChange], limit: usize) -> (Vec<DialogItem>, usize) {
     let items = changes
         .iter()
         .take(limit)
-        .map(|c| DialogItem { title: c.name().to_string(), detail: c.directory().to_string(), kind: Some(c.kind), icon: None })
+        .map(|c| DialogItem { title: c.name().to_string(), detail: c.directory().to_string(), kind: Some(c.kind), icon: None, ..Default::default() })
         .collect();
     (items, changes.len().saturating_sub(limit))
 }
@@ -179,10 +230,17 @@ impl App {
     pub fn answer_dialog(&mut self, confirmed: bool) {
         let Some(request) = self.dialog.as_ref() else { return };
         let mut typed = String::new();
+        let mut typed_second = String::new();
         if confirmed {
             if let Some(input) = &request.input {
                 typed = input.field.text.trim().to_string();
                 if (input.problem)(&typed).is_some() {
+                    return;
+                }
+            }
+            if let Some(input) = &request.second_input {
+                typed_second = input.field.text.trim().to_string();
+                if (input.problem)(&typed_second).is_some() {
                     return;
                 }
             }
@@ -197,7 +255,7 @@ impl App {
         }
         if let Some(answer) = request.on_answer {
             let option = request.option.as_ref().is_some_and(|o| o.is_on);
-            answer(self, DialogAnswer { text: typed, choice: request.choice, option });
+            answer(self, DialogAnswer { text: typed, choice: request.choice, option, second_text: typed_second });
         } else if let Some(confirm) = request.on_confirm {
             confirm(self);
         }
@@ -211,6 +269,19 @@ impl App {
         self.dismiss_popup(true);
         if let Some(alternate) = request.on_alternate {
             alternate(self);
+        }
+    }
+
+    /// One of an item's buttons: the dialog closes, and whoever asked hears which.
+    pub fn answer_dialog_item_action(&mut self, item: usize, action: usize) {
+        let known = self.dialog.as_ref().and_then(|d| d.items.get(item)).is_some_and(|i| action < i.actions.len());
+        if !known {
+            return;
+        }
+        let request = self.dialog.take().expect("dialog");
+        self.dismiss_popup(true);
+        if let Some(f) = request.on_item_action {
+            f(self, item, action);
         }
     }
 

@@ -7,7 +7,10 @@ struct DialogView: View {
     @Environment(AppStore.self) private var store
     @State private var focus = ListFocus()
     @State private var text = ""
-    @FocusState private var fieldFocused: Bool
+    @State private var secondText = ""
+    @FocusState private var focusedField: Field?
+
+    private enum Field { case first, second }
 
     private var tint: Color {
         switch request.style {
@@ -44,10 +47,12 @@ struct DialogView: View {
             .padding(.top, 20)
 
             if !request.items.isEmpty {
-                VStack(spacing: 0) {
+                let list = VStack(spacing: 0) {
                     ForEach(Array(request.items.enumerated()), id: \.offset) { index, item in
-                        if index > 0 { Rectangle().fill(Color.difHairline).frame(height: 1).padding(.leading, 36) }
-                        ItemRow(item: item)
+                        if index > 0 {
+                            Rectangle().fill(Color.difHairline).frame(height: 1).padding(.leading, item.isHeader ? 0 : 36)
+                        }
+                        ItemRow(item: item) { action in store.answerDialogItemAction(item: index, action: action) }
                     }
                     if request.hiddenCount > 0 {
                         Rectangle().fill(Color.difHairline).frame(height: 1)
@@ -59,7 +64,16 @@ struct DialogView: View {
                             .frame(height: UI.s(28))
                     }
                 }
+                Group {
+                    // A long list (the remotes of many repositories) scrolls rather than pushing the buttons away.
+                    if request.items.count > Self.unscrolledItems {
+                        ScrollView { list }.frame(height: UI.s(31) * (CGFloat(Self.unscrolledItems) + 0.5))
+                    } else {
+                        list
+                    }
+                }
                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.difChip))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .padding(.horizontal, 20)
                 .padding(.top, 16)
             }
@@ -77,31 +91,21 @@ struct DialogView: View {
             }
 
             if let input = request.input {
-                let problem = text.isEmpty ? nil : input.problem(text.trimmingCharacters(in: .whitespaces))
-                VStack(alignment: .leading, spacing: 5) {
-                    TextField(input.placeholder, text: $text)
-                        .textFieldStyle(.plain)
-                        .font(.ui(size: 13))
-                        .padding(.horizontal, 10)
-                        .frame(height: UI.s(30))
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.difChip))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(problem != nil ? Color.difRemoved.opacity(0.8) : Color.difAccent.opacity(fieldFocused ? 0.7 : 0), lineWidth: 1.5))
-                        .focused($fieldFocused)
-                        .onSubmit { store.answerDialog(confirmed: true, text: text) }
-                        .onExitCommand { store.answerDialog(confirmed: false) }
-                    Text(problem ?? " ")
-                        .font(.ui(size: 11))
-                        .foregroundStyle(Color.difRemoved)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .onAppear {
-                    text = input.text
-                    // After the dialog's own key catcher has taken the keyboard.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { fieldFocused = true }
-                }
+                field(input, text: $text, as: .first)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+                    .onAppear {
+                        text = input.text
+                        // After the dialog's own key catcher has taken the keyboard.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focusedField = .first }
+                    }
+            }
+
+            if let input = request.secondInput {
+                field(input, text: $secondText, as: .second)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 4)
+                    .onAppear { secondText = input.text }
             }
 
             if let option = request.option {
@@ -139,11 +143,12 @@ struct DialogView: View {
                 if let alternate = request.alternateTitle {
                     DialogButton(title: alternate, keys: "", style: .plain) { store.answerDialogAlternate() }
                 }
-                let blocked = request.input.map { $0.problem(text.trimmingCharacters(in: .whitespaces)) != nil } ?? false
+                let blocked = (request.input.map { $0.problem(text.trimmingCharacters(in: .whitespaces)) != nil } ?? false)
+                    || (request.secondInput.map { $0.problem(secondText.trimmingCharacters(in: .whitespaces)) != nil } ?? false)
                 let destructive = request.style == .destructive
                     || (request.choices.indices.contains(request.choice) && request.choices[request.choice].destructive)
                 DialogButton(title: request.confirmTitle, keys: "↩", style: destructive ? .destructive : .primary) {
-                    store.answerDialog(confirmed: true, text: text)
+                    store.answerDialog(confirmed: true, text: text, secondText: secondText)
                 }
                 .disabled(blocked)
                 .opacity(blocked ? 0.45 : 1)
@@ -156,7 +161,7 @@ struct DialogView: View {
             KeyCatcher(focus: focus, focusToken: store.dialogFocusToken, name: "dialog", onKey: { event in
                 switch event.keyCode {
                 case 36, 76:
-                    store.answerDialog(confirmed: true, text: text)
+                    store.answerDialog(confirmed: true, text: text, secondText: secondText)
                     return true
                 case 125, 126:
                     guard !request.choices.isEmpty else { return false }
@@ -167,6 +172,50 @@ struct DialogView: View {
                 }
             }, onFocusChange: { _ in })
         )
+    }
+}
+
+extension DialogView {
+    /// Items past this many scroll.
+    static let unscrolledItems = 10
+
+    /// A line to type, with its label over it when the dialog has two, and why it cannot be used yet under it.
+    @ViewBuilder
+    private func field(_ input: DialogRequest.Input, text: Binding<String>, as which: Field) -> some View {
+        let trimmed = text.wrappedValue.trimmingCharacters(in: .whitespaces)
+        let problem = trimmed.isEmpty ? nil : input.problem(trimmed)
+        VStack(alignment: .leading, spacing: 5) {
+            if let label = input.label {
+                Text(label)
+                    .font(.ui(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.difText2)
+            }
+            TextField(input.placeholder, text: text)
+                .textFieldStyle(.plain)
+                .font(.ui(size: 13))
+                .padding(.horizontal, 10)
+                .frame(height: UI.s(30))
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.difChip))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(problem != nil ? Color.difRemoved.opacity(0.8) : Color.difAccent.opacity(focusedField == which ? 0.7 : 0),
+                                  lineWidth: 1.5))
+                .focused($focusedField, equals: which)
+                .onSubmit { submit(from: which) }
+                .onExitCommand { store.answerDialog(confirmed: false) }
+            Text(problem ?? " ")
+                .font(.ui(size: 11))
+                .foregroundStyle(Color.difRemoved)
+                .lineLimit(1)
+        }
+    }
+
+    /// Return in a field: on to the second line while that cannot be used yet, otherwise the answer.
+    private func submit(from which: Field) {
+        if which == .first, let second = request.secondInput, second.problem(secondText.trimmingCharacters(in: .whitespaces)) != nil {
+            focusedField = .second
+            return
+        }
+        store.answerDialog(confirmed: true, text: text, secondText: secondText)
     }
 }
 
@@ -206,10 +255,13 @@ private struct ChoiceRow: View {
 
 private struct ItemRow: View {
     var item: DialogRequest.Item
+    var perform: (Int) -> Void = { _ in }
 
     var body: some View {
         HStack(spacing: 8) {
-            if let path = item.path {
+            if item.isHeader {
+                EmptyView()
+            } else if let path = item.path {
                 FileIcon(path: path, size: 12)
             } else {
                 Image(systemName: item.symbol ?? "doc")
@@ -218,7 +270,7 @@ private struct ItemRow: View {
                     .frame(width: UI.s(17), height: UI.s(16))
             }
             Text(item.title)
-                .font(.ui(size: 12.5, weight: .medium))
+                .font(.ui(size: 12.5, weight: item.isHeader ? .semibold : .medium))
                 .foregroundStyle(item.kind.map { Color.status($0) } ?? Color.difText)
                 .lineLimit(1)
                 .layoutPriority(1)
@@ -226,17 +278,43 @@ private struct ItemRow: View {
                 .font(.ui(size: 11.5))
                 .foregroundStyle(Color.difText3)
                 .lineLimit(1)
-                .truncationMode(.head)
+                .truncationMode(item.truncatesMiddle ? .middle : .head)
             Spacer(minLength: 4)
             if let kind = item.kind {
                 Text(kind.letter)
                     .font(.ui(size: 10.5, weight: .bold, design: .rounded))
                     .foregroundStyle(Color.status(kind))
             }
+            ForEach(Array(item.actions.enumerated()), id: \.offset) { index, action in
+                ItemActionButton(action: action) { perform(index) }
+            }
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, 12)
+        .padding(.trailing, item.actions.isEmpty ? 12 : 6)
         .frame(height: UI.s(30))
+        .background(item.isHeader ? Color.difText.opacity(0.04) : Color.clear)
         .help(item.path ?? item.detail)
+    }
+}
+
+/// A small button at the end of an item (edit, remove), lit while the pointer is on it.
+private struct ItemActionButton: View {
+    var action: DialogRequest.ItemAction
+    var perform: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: perform) {
+            Image(systemName: action.symbol)
+                .font(.ui(size: 11.5, weight: .medium))
+                .foregroundStyle(hovering && action.destructive ? Color.difRemoved : hovering ? Color.difText : Color.difText2)
+                .frame(width: UI.s(24), height: UI.s(22))
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.difText.opacity(hovering ? 0.1 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(action.help)
     }
 }
 

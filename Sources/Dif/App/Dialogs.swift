@@ -10,7 +10,7 @@ struct DialogRequest {
         case info
     }
 
-    /// A line in the dialog's list: a file, or a running program.
+    /// A line in the dialog's list: a file, a running program, or a remote with buttons of its own.
     struct Item: Hashable {
         var title: String
         var detail = ""
@@ -19,6 +19,18 @@ struct DialogRequest {
         var kind: FileChange.Kind?
         /// Used when there is no file to take an icon from.
         var symbol: String?
+        /// Heads the lines under it (a repository over its remotes): bold, without an icon.
+        var isHeader = false
+        /// The detail loses its middle when it does not fit (an address), rather than its start (a folder).
+        var truncatesMiddle = false
+        /// Buttons at the line's end. One closes the dialog and goes to `onItemAction`.
+        var actions: [ItemAction] = []
+    }
+
+    struct ItemAction: Hashable {
+        var symbol: String
+        var help: String
+        var destructive = false
     }
 
     var style: Style
@@ -41,10 +53,20 @@ struct DialogRequest {
     /// A line to type (a branch name). The confirm button hands it to `onSubmit`, and `onConfirm` is not called.
     var input: Input?
     var onSubmit: (String) -> Void = { _ in }
+    /// A second line under the first (a remote's address under its name), answered in `Answer.secondText`.
+    var secondInput: Input?
+    /// Which item's button was clicked, and which of its buttons.
+    var onItemAction: (_ item: Int, _ action: Int) -> Void = { _, _ in }
+    /// Wider than usual, for long lines (addresses).
+    var width: CGFloat?
+    /// Names a dialog that is shown again when what it lists changes (the remotes).
+    var tag: String?
 
     struct Input {
         var placeholder: String
         var text = ""
+        /// Shown over the field, when there is more than one.
+        var label: String?
         /// Why the text cannot be used yet, shown under the field; nil when it can.
         var problem: (String) -> String? = { _ in nil }
     }
@@ -73,6 +95,7 @@ struct DialogRequest {
         var text: String
         var choice: Int
         var option: Bool
+        var secondText = ""
     }
 
     /// The first few files as list items, and how many did not fit.
@@ -99,23 +122,36 @@ extension AppStore {
 
     /// The user's answer. Escape, a click outside and Cancel all come here as `false`.
     /// - Parameter text: what was typed, for a dialog that asks for a line.
-    func answerDialog(confirmed: Bool, text: String? = nil) {
+    /// - Parameter secondText: what was typed on the second line, for a dialog that asks for two.
+    func answerDialog(confirmed: Bool, text: String? = nil, secondText: String? = nil) {
         guard let request = dialog else { return }
-        var typed = ""
+        var typed = "", typedSecond = ""
         if confirmed, let input = request.input {
             typed = (text ?? input.text).trimmingCharacters(in: .whitespaces)
             guard input.problem(typed) == nil else { return }
+        }
+        if confirmed, let input = request.secondInput {
+            typedSecond = (secondText ?? input.text).trimmingCharacters(in: .whitespaces)
+            guard input.problem(typedSecond) == nil else { return }
         }
         dialog = nil
         dismissPopup()
         guard confirmed else { return request.onCancel() }
         if let onAnswer = request.onAnswer {
-            onAnswer(DialogRequest.Answer(text: typed, choice: request.choice, option: request.option?.isOn ?? false))
+            onAnswer(DialogRequest.Answer(text: typed, choice: request.choice, option: request.option?.isOn ?? false, secondText: typedSecond))
         } else if request.input != nil {
             request.onSubmit(typed)
         } else {
             request.onConfirm()
         }
+    }
+
+    /// One of an item's buttons: the dialog closes, and whoever asked hears which.
+    func answerDialogItemAction(item: Int, action: Int) {
+        guard let request = dialog, request.items.indices.contains(item), request.items[item].actions.indices.contains(action) else { return }
+        dialog = nil
+        dismissPopup()
+        request.onItemAction(item, action)
     }
 
     /// Picks one of the dialog's choices.

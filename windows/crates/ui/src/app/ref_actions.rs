@@ -299,7 +299,7 @@ impl App {
                     .commits
                     .iter()
                     .take(6)
-                    .map(|c| DialogItem { title: c.subject.clone(), detail: c.short_hash(), kind: None, icon: Some(Icon::Circle) })
+                    .map(|c| DialogItem { title: c.subject.clone(), detail: c.short_hash(), kind: None, icon: Some(Icon::Circle), ..Default::default() })
                     .collect();
                 request.hidden_count = n.saturating_sub(6);
                 let request = request.confirm(move |app| {

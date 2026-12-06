@@ -28,7 +28,7 @@ fn commit_items(commits: &[Commit], limit: usize, icon: Icon) -> (Vec<DialogItem
     let items = commits
         .iter()
         .take(limit)
-        .map(|c| DialogItem { title: c.subject.clone(), detail: c.short_hash(), kind: None, icon: Some(icon) })
+        .map(|c| DialogItem { title: c.subject.clone(), detail: c.short_hash(), kind: None, icon: Some(icon), ..Default::default() })
         .collect();
     (items, commits.len().saturating_sub(limit))
 }

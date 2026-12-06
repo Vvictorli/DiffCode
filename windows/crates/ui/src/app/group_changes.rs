@@ -450,6 +450,7 @@ impl App {
                     detail: if n == 1 { files[0].path.clone() } else { lf!("{n} files", "{n} 个文件") },
                     kind: None,
                     icon: Some(Icon::Folder),
+                    ..Default::default()
                 }
             })
             .collect()

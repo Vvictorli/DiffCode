@@ -23,6 +23,7 @@ pub mod partial;
 pub mod project;
 pub mod project_tree;
 pub mod ref_actions;
+pub mod remote_actions;
 pub mod search;
 pub mod settings;
 pub mod ssh_projects;
@@ -1177,7 +1178,7 @@ impl App {
             .iter()
             .take(8)
             .filter_map(|id| self.project(*id))
-            .map(|p| dialog::DialogItem { title: p.name.clone(), detail: p.url.display().to_string(), kind: None, icon: Some(crate::icons::Icon::Folder) })
+            .map(|p| dialog::DialogItem { title: p.name.clone(), detail: p.url.display().to_string(), kind: None, icon: Some(crate::icons::Icon::Folder), ..Default::default() })
             .collect();
         request.hidden_count = n.saturating_sub(8);
         let request = request.confirm(move |app| {

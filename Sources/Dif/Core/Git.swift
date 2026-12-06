@@ -164,10 +164,11 @@ enum Git {
 
     /// Runs git and returns stdout. Throws `Failure` unless the exit status is in `okStatuses`.
     /// - Parameter environment: added to git's usual environment (`GIT_INDEX_FILE`, `GIT_EDITOR`).
+    /// - Parameter input: what git reads on its standard input (`update-ref --stdin`); nothing when nil.
     static func run(_ args: [String], in dir: URL, okStatuses: Set<Int32> = [0],
-                    environment extra: [String: String] = [:]) async throws -> Data {
+                    environment extra: [String: String] = [:], input: Data? = nil) async throws -> Data {
         if let target = dir.sshTarget {
-            return try await runRemote(args, in: dir.path, on: target, okStatuses: okStatuses, environment: extra)
+            return try await runRemote(args, in: dir.path, on: target, okStatuses: okStatuses, environment: extra, input: input)
         }
         let box = ProcessBox()
         return try await withTaskCancellationHandler {
@@ -177,8 +178,21 @@ enum Git {
                     let out = Pipe(), err = Pipe()
                     p.standardOutput = out
                     p.standardError = err
+                    let feed = input.map { _ in Pipe() }
+                    if let feed {
+                        p.standardInput = feed
+                        // A git that stops reading early must not take the app down with SIGPIPE.
+                        _ = fcntl(feed.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+                    }
                     do { try p.run() } catch { cont.resume(throwing: error); return }
                     box.attach(p)
+                    if let feed, let input {
+                        // Written on its own thread, so git can answer while it reads; closing it ends git's input.
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            try? feed.fileHandleForWriting.write(contentsOf: input)
+                            try? feed.fileHandleForWriting.close()
+                        }
+                    }
 
                     // Drain stderr on another thread so a chatty process can't deadlock on a full pipe.
                     let errBuffer = OutputBuffer()
@@ -213,8 +227,8 @@ enum Git {
 
     /// `run` for a repository on another computer (#13): the same command in one of its ssh connections.
     private static func runRemote(_ args: [String], in directory: String, on target: SSHTarget, okStatuses: Set<Int32>,
-                                  environment extra: [String: String]) async throws -> Data {
-        let reply = try await SSH.git(baseArgs + args, in: directory, on: target, environment: extra)
+                                  environment extra: [String: String], input: Data?) async throws -> Data {
+        let reply = try await SSH.git(baseArgs + args, in: directory, on: target, environment: extra, input: input)
         try Task.checkCancellation()
         guard okStatuses.contains(reply.status) else {
             var msg = reply.errorText
@@ -226,8 +240,8 @@ enum Git {
     }
 
     static func runString(_ args: [String], in dir: URL, okStatuses: Set<Int32> = [0],
-                          environment extra: [String: String] = [:]) async throws -> String {
-        String(decoding: try await run(args, in: dir, okStatuses: okStatuses, environment: extra), as: UTF8.self)
+                          environment extra: [String: String] = [:], input: Data? = nil) async throws -> String {
+        String(decoding: try await run(args, in: dir, okStatuses: okStatuses, environment: extra, input: input), as: UTF8.self)
     }
 
     /// Streams stdout in chunks, one after another on a background thread. Return `false` from `onChunk` to stop
