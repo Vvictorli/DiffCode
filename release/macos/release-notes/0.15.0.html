@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.15.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.15.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>Markdown，看到的样子就是写的地方。</b><code>.md</code> 文件打开就是渲染好的页面，直接在页面上写：标题、列表、点一下就能勾选的任务、引用、表格、脚注、仓库里的图片，代码块用和 diff 同一套语法高亮。<code>**</code>、<code>#</code>、链接地址这些标记只在光标进去时显示。</li>
+  <li><b>文件一个字不多改。</b>磁盘上就是你打的字，不会被重新排版，保存和撤销与平时编辑一样。回车延续列表和任务，<kbd>⇥</kbd> / <kbd>⇧⇥</kbd> 调整层级，<kbd>⌘B</kbd> / <kbd>⌘I</kbd> 加粗和斜体，选中文字再粘贴网址就成了链接，<kbd>⌘</kbd> 点击打开链接。</li>
+  <li><b>渲染、并排、源码。</b><kbd>⇧⌘M</kbd> 或顶栏的三个按钮切换。有改动的文件照旧先打开 diff；切到渲染后，新增和修改的地方在页面左边用 diff 的颜色标出来，agent 在终端里改 README 时页面跟着变。</li>
+  <li>背后没有浏览器引擎，也不联网：网络图片显示说明文字，数学公式和 Mermaid 暂时按代码显示。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Markdown, written the way it reads.</b> A <code>.md</code> file opens as the page it makes, and that page is where you write: headings, lists, tasks you tick with a click, quotes, tables, footnotes, pictures from the repository, and code blocks in the diff's own syntax colours. The marks behind a thing (<code>**</code>, <code>#</code>, a link's address) show only while the caret is in it.</li>
+  <li><b>The file is never reformatted.</b> What is on disk is exactly what you typed; saving and undo work as in any other file. <kbd>↩</kbd> carries on a list or a task, <kbd>⇥</kbd> / <kbd>⇧⇥</kbd> move an item in and out, <kbd>⌘B</kbd> / <kbd>⌘I</kbd> make bold and italic, a web address pasted over selected words makes them a link, and <kbd>⌘</kbd>-click follows one.</li>
+  <li><b>Page, side by side, source.</b> <kbd>⇧⌘M</kbd> or the three buttons in the top bar switch between them. A changed file still opens as a diff; switch it to the page and what was added or changed is marked at its edge in the diff's colours, so you can watch an agent rewrite the README in the terminal.</li>
+  <li>No browser engine and no network behind it: a picture on the web shows its description, and math and Mermaid stay as code for now.</li>
+</ul>
+</body>
+</html>
