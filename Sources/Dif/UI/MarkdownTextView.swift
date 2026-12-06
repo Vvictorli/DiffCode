@@ -836,6 +836,30 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         return rect
     }
 
+    /// Where a line shows, for the marks of what changed: a line of a table drawn as one is its row there (the
+    /// delimiter line, `| --- |`, the header's), since the table's own lines take no room.
+    func markRect(_ index: Int) -> NSRect? {
+        guard let table = document.tables.firstIndex(where: { $0.lines.contains(index) }) else { return lineRect(index) }
+        let lines = document.tables[table].lines
+        let header = document.lines[lines.lowerBound].range
+        let length = storage.length
+        guard header.lowerBound < length else { return lineRect(index) }
+        var drawn: (box: MarkdownBox, at: Int)?
+        storage.enumerateAttribute(.markdownBox, in: NSRange(location: header.lowerBound, length: min(header.upperBound, length) - header.lowerBound)) { value, range, stop in
+            if let box = value as? MarkdownBox, box.content == .table(table) {
+                drawn = (box, range.location)
+                stop.pointee = true
+            }
+        }
+        // Not drawn as a table (the caret is in it): its lines show as written.
+        guard let drawn, let layout = styler?.layout(ofTable: table) else { return lineRect(index) }
+        let frame = boxRect(drawn.box, at: drawn.at)
+        let row = max(0, index - lines.lowerBound - 1)
+        guard layout.rows.indices.contains(row) else { return frame }
+        let top = layout.rows[..<row].reduce(0, +)
+        return NSRect(x: frame.minX, y: frame.minY + top, width: frame.width, height: layout.rows[row])
+    }
+
     /// The rectangle of a box in the text container.
     private func boxRect(_ box: MarkdownBox, at character: Int) -> NSRect {
         let glyph = manager.glyphIndexForCharacter(at: character)
@@ -906,7 +930,18 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         let inContainer = NSRect(x: 0, y: rect.minY - origin.y, width: container.size.width, height: rect.height)
         let glyphs = manager.glyphRange(forBoundingRect: inContainer, in: container)
         guard let lines = visibleLines(glyphs: glyphs) else { return }
-        drawChanges(lines, origin: origin)
+        drawChanges(withWholeTables(lines), origin: origin)
+    }
+
+    /// The lines with every table any of them is in: as far as the text goes, the rows of a table drawn as one are
+    /// all on its header line, so an area beside one row finds only that line.
+    private func withWholeTables(_ lines: ClosedRange<Int>) -> ClosedRange<Int> {
+        var first = lines.lowerBound, last = lines.upperBound
+        for table in document.tables where table.lines.lowerBound <= last && table.lines.upperBound > first {
+            first = min(first, table.lines.lowerBound)
+            last = max(last, table.lines.upperBound - 1)
+        }
+        return first...last
     }
 
     /// The rounded backgrounds behind code in a line.
@@ -947,7 +982,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
                 guard lines.contains(change.lines.lowerBound) || lines.contains(change.lines.lowerBound - 1) else { continue }
                 // Lines were taken out here: a mark between the two that stand.
                 let y: CGFloat
-                if let rect = lineRect(change.lines.lowerBound) { y = rect.minY } else if let rect = lineRect(change.lines.lowerBound - 1) { y = rect.maxY } else { continue }
+                if let rect = markRect(change.lines.lowerBound) { y = rect.minY } else if let rect = markRect(change.lines.lowerBound - 1) { y = rect.maxY } else { continue }
                 theme.deleted.setFill()
                 let path = NSBezierPath()
                 path.move(to: NSPoint(x: x, y: origin.y + y - 4))
@@ -958,7 +993,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
                 continue
             }
             guard change.lines.lowerBound <= lines.upperBound, change.lines.upperBound > lines.lowerBound,
-                  let top = lineRect(change.lines.lowerBound), let bottom = lineRect(change.lines.upperBound - 1) else { continue }
+                  let top = markRect(change.lines.lowerBound), let bottom = markRect(change.lines.upperBound - 1) else { continue }
             (change.kind == .added ? theme.added : theme.modified).setFill()
             NSBezierPath(roundedRect: NSRect(x: x, y: origin.y + top.minY + 1, width: 3, height: max(4, bottom.maxY - top.minY - 2)),
                          xRadius: 1.5, yRadius: 1.5).fill()

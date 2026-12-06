@@ -816,6 +816,27 @@ impl DocLayout {
         self.block_rect(self.block_of_line(line.min(self.line_count().saturating_sub(1))))
     }
 
+    /// Where a row of a table drawn as one is (the header is row 0), for a table that stands on `header_line`;
+    /// None while it shows as written.
+    pub fn table_row_rect(&self, header_line: usize, row: usize) -> Option<Rect> {
+        if self.blocks.is_empty() || header_line >= self.line_count() {
+            return None;
+        }
+        let index = self.block_of_line(header_line);
+        let block = &self.blocks[index];
+        for flow_row in &block.flow.rows {
+            for frag in &block.flow.frags[flow_row.frags.start as usize..flow_row.frags.end as usize] {
+                let piece = &block.flow.pieces[frag.piece as usize];
+                let PieceKind::Table(table) = &piece.kind else { continue };
+                let frame = frag_rect(flow_row, frag, piece).offset(0.0, self.tops[index]);
+                let Some(height) = table.rows.get(row) else { return Some(frame) };
+                let above: f32 = table.rows[..row].iter().sum();
+                return Some(Rect::new(frame.x, frame.y + above, frame.w, *height));
+            }
+        }
+        None
+    }
+
     /// Where the caret stands for a byte of the document.
     pub fn caret(&self, offset: usize) -> CaretPlace {
         if self.blocks.is_empty() {

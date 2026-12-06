@@ -529,6 +529,38 @@ final class MarkdownViewTests: XCTestCase {
         XCTAssertNotEqual(pixels(harness, in: margin), plain, "bars beside the changed blocks")
     }
 
+    /// A table drawn as one hides its own lines: what changed in it is marked beside its row.
+    @MainActor
+    func testAChangedTableRowIsMarkedBesideItsRow() {
+        let source = "Above.\n\n| Platform | Language |\n|---|---|\n| macOS | Swift |\n| Linux | Rust |\n| Windows | Rust |\n\nBelow."
+        let harness = Harness(source, height: 500)
+        guard let header = harness.text.markRect(2), let first = harness.text.markRect(4), let second = harness.text.markRect(5),
+              let third = harness.text.markRect(6), let below = harness.text.lineRect(8) else { return XCTFail("no rows") }
+        XCTAssertEqual(harness.text.markRect(3), header, "the delimiter is the header's")
+        XCTAssertGreaterThan(header.height, 10)
+        XCTAssertEqual(first.minY, header.maxY, accuracy: 0.5)
+        XCTAssertEqual(second.minY, first.maxY, accuracy: 0.5)
+        XCTAssertEqual(third.minY, second.maxY, accuracy: 0.5)
+        XCTAssertLessThan(third.maxY, below.minY, "above what follows the table")
+
+        func beside(_ row: NSRect) -> NSRect {
+            let origin = harness.text.textContainerOrigin
+            return harness.view.convert(NSRect(x: origin.x - 20, y: origin.y + row.minY + 2, width: 16, height: row.height - 4), from: harness.text)
+        }
+        let plain = [first, second, third].map { pixels(harness, in: beside($0)) }
+        harness.text.changes = [MarkdownChange(lines: 5..<6, kind: .modified)]
+        harness.snapshot("table-row-change")
+        XCTAssertEqual(pixels(harness, in: beside(first)), plain[0])
+        XCTAssertNotEqual(pixels(harness, in: beside(second)), plain[1], "a bar beside the changed row")
+        XCTAssertEqual(pixels(harness, in: beside(third)), plain[2])
+
+        // With the caret in it, the table shows as written and its lines are marked as any others.
+        harness.window.makeFirstResponder(harness.text)
+        harness.text.setSelectedRange(NSRange(location: (source as NSString).range(of: "Linux").location, length: 0))
+        harness.text.updateReveal()
+        XCTAssertEqual(harness.text.markRect(5), harness.text.lineRect(5))
+    }
+
     @MainActor
     func testScrollingToALineKeepsItClearOfWhatCoversTheTop() {
         let source = (1...80).map { "Paragraph \($0)." }.joined(separator: "\n\n")

@@ -1391,7 +1391,7 @@ impl MarkdownView {
         if visible.is_empty() {
             return;
         }
-        let lines = self.layout.first_lines[visible.start]..self.layout.first_lines[visible.end];
+        let lines = self.with_whole_tables(self.layout.first_lines[visible.start]..self.layout.first_lines[visible.end]);
         let origin = self.origin();
         let x = origin.x - 14.0;
         let count = self.layout.line_count();
@@ -1403,7 +1403,7 @@ impl MarkdownView {
                     continue;
                 }
                 // Lines were taken out here: a mark between the two that stand.
-                let y = if line < count { self.layout.line_rect(line).y } else { self.layout.height() };
+                let y = if line < count { self.mark_rect(line).y } else { self.layout.height() };
                 let mut mark = VectorPath::new();
                 mark.move_to(0.0, -4.0).line_to(6.0, 0.0).line_to(0.0, 4.0).close();
                 ui.painter.fill_path(&mark, Placement { offset: Point::new(x, origin.y + y), scale: 1.0 }, theme.deleted);
@@ -1412,11 +1412,35 @@ impl MarkdownView {
             if changed.start >= lines.end || changed.end <= lines.start || changed.start >= count {
                 continue;
             }
-            let top = self.layout.line_rect(changed.start);
-            let bottom = self.layout.line_rect((changed.end - 1).min(count - 1));
+            let top = self.mark_rect(changed.start);
+            let bottom = self.mark_rect((changed.end - 1).min(count - 1));
             let color = if hunk.kind() == HunkKind::Added { theme.added } else { theme.modified };
             ui.round(Rect::new(x, origin.y + top.y + 1.0, 3.0, (bottom.bottom() - top.y - 2.0).max(4.0)), 1.5, color);
         }
+    }
+
+    /// Where a line shows, for the marks of what changed: a line of a table drawn as one is its row there (the
+    /// delimiter line, `| --- |`, the header's), since the table's own lines take no room.
+    fn mark_rect(&self, line: usize) -> Rect {
+        if let Some(table) = self.styler.doc().tables.iter().find(|t| t.lines.contains(&line)) {
+            if let Some(rect) = self.layout.table_row_rect(table.lines.start, line.saturating_sub(table.lines.start + 1)) {
+                return rect;
+            }
+        }
+        self.layout.line_rect(line)
+    }
+
+    /// The lines with every table any of them is in: the rows of a table drawn as one all stand in its header
+    /// line's block, so the blocks that show may hold only that line.
+    fn with_whole_tables(&self, lines: Range<usize>) -> Range<usize> {
+        let (mut start, mut end) = (lines.start, lines.end);
+        for table in &self.styler.doc().tables {
+            if table.lines.start < end && table.lines.end > start {
+                start = start.min(table.lines.start);
+                end = end.max(table.lines.end);
+            }
+        }
+        start..end
     }
 
     /// What an input method is still composing is underlined in place.
@@ -1724,6 +1748,15 @@ mod tests {
 
         fn new(marked: &str, editable: bool, hunks: Vec<Hunk>) -> Harness {
             let (text, selection) = unmarked(marked);
+            Harness::with(&text, selection, editable, hunks)
+        }
+
+        /// A file holding `text` as it is (`|`s included), the caret at its start.
+        fn verbatim(text: &str) -> Harness {
+            Harness::with(text, 0..0, false, Vec::new())
+        }
+
+        fn with(text: &str, selection: Range<usize>, editable: bool, hunks: Vec<Hunk>) -> Harness {
             let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
             let mut doc = DiffDocument::new(TextBuffer::new(Vec::new()), TextBuffer::new(lines), hunks, crate::core::syntax::detect("a.md"));
             doc.is_plain_file = true;
@@ -2044,6 +2077,35 @@ mod tests {
         let at = h.place(4);
         h.click(at, 1);
         assert_eq!(h.hidden(), 0);
+    }
+
+    #[test]
+    fn a_changed_table_row_is_marked_beside_its_row() {
+        let text = "Above.\n\n| Platform | Language |\n|---|---|\n| macOS | Swift |\n| Linux | Rust |\n| Windows | Rust |\n\nBelow.";
+        let mut h = Harness::verbatim(text);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        let table = h.view.layout.line_rect(2);
+        let header = h.view.mark_rect(2);
+        assert_eq!(h.view.mark_rect(3), header, "the delimiter is the header's");
+        assert!(header.h > 0.0 && header.y >= table.y);
+        let rows: Vec<Rect> = (4..7).map(|line| h.view.mark_rect(line)).collect();
+        assert!(near(rows[0].y, header.bottom()));
+        assert!(near(rows[1].y, rows[0].bottom()));
+        assert!(near(rows[2].y, rows[1].bottom()));
+        assert!(rows[2].bottom() <= table.bottom() + 0.01, "inside the table");
+        assert!(rows.iter().all(|row| row.h > 0.0), "a row, not a dot under the table");
+        // Anywhere else, a line's own.
+        assert_eq!(h.view.mark_rect(0), h.view.layout.line_rect(0));
+        assert_eq!(h.view.mark_rect(8), h.view.layout.line_rect(8));
+        // Only the header's block may show: the marks look at the whole table.
+        assert_eq!(h.view.with_whole_tables(2..3), 2..7);
+        assert_eq!(h.view.with_whole_tables(0..1), 0..1);
+        // Find is at a word in it: the table shows as written, and each line is marked where it is.
+        h.canvas.matches = vec![crate::canvas::SearchMatch { side: Side::Right, line: 5, range: 2..7 }];
+        h.canvas.current_match = Some(0);
+        h.frame(None);
+        assert_eq!(h.view.mark_rect(5), h.view.layout.line_rect(5));
+        assert!(h.view.mark_rect(5).h > 0.0);
     }
 
     #[test]
