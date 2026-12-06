@@ -75,6 +75,8 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 
 | | |
 |---|---|
+| ![A README rendered as a page, with the caret in a bold word showing its asterisks](docs/images/markdown.png) | ![A Markdown file with its source on the left and the rendered page on the right](docs/images/markdown-split.png) |
+| **Markdown** — write in the page itself; the marks show only where the caret is | **Page and source side by side** — the two scroll together |
 | ![The Git graph dropdown with branches, tags and a commit graph](docs/images/git-graph.png) | ![A merge conflict with Keep HEAD, Take Incoming and Both buttons](docs/images/merge-conflict.png) |
 | **Git graph** — branches, tags and lanes in a dropdown that does not take a column | **Merge conflicts** — pick a side per conflict, then *Commit Merge* |
 | ![The built-in terminal running a script while the diff above updates](docs/images/terminal.png) | ![Find in Files with results and a preview](docs/images/find-in-files.png) |
