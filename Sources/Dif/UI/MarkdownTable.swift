@@ -1,0 +1,182 @@
+import AppKit
+
+/// A table as it is drawn: the text of its cells, and how wide its columns and how tall its rows are.
+@MainActor
+final class MarkdownTableLayout {
+    static let paddingX: CGFloat = 12
+    static let paddingY: CGFloat = 7
+
+    struct Picture {
+        var url: URL
+        /// Its own size, in points.
+        var size: NSSize
+    }
+
+    struct Cell {
+        var text: NSAttributedString
+        /// Shown in place of the text: the cell is a picture and nothing else.
+        var picture: Picture?
+    }
+
+    /// The header first. Every row has as many cells as the header.
+    let cells: [[Cell]]
+    private(set) var columns: [CGFloat] = []
+    private(set) var rows: [CGFloat] = []
+    private(set) var size: NSSize = .zero
+    private let natural: [CGFloat]
+    private let images: MarkdownImages
+    /// A header of empty cells takes no room: the table is one of pictures or of plain rows.
+    private let emptyHeader: Bool
+    /// The widest a picture is asked to be before the table is fitted into the page.
+    private static let pictureWidth: CGFloat = 420
+
+    /// `cells`: the rows as the source has them, the header first; a row with fewer cells than the header gets
+    /// empty ones, and cells past the header's are not shown, as on GitHub.
+    init(cells source: [[Cell]], alignments: [MarkdownDocument.Alignment], images: MarkdownImages) {
+        self.images = images
+        let count = max(1, alignments.count)
+        var cells: [[Cell]] = []
+        for row in source {
+            var line: [Cell] = []
+            for column in 0..<count {
+                let given = column < row.count ? row[column] : Cell(text: NSAttributedString(), picture: nil)
+                let text = NSMutableAttributedString(attributedString: given.text)
+                let style = NSMutableParagraphStyle()
+                style.lineBreakMode = .byWordWrapping
+                switch column < alignments.count ? alignments[column] : .none {
+                case .center: style.alignment = .center
+                case .right: style.alignment = .right
+                case .left, .none: style.alignment = .left
+                }
+                text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+                line.append(Cell(text: text, picture: given.picture))
+            }
+            cells.append(line)
+        }
+        self.cells = cells
+        emptyHeader = cells.first?.allSatisfy { $0.text.length == 0 && $0.picture == nil } ?? false
+        var natural = [CGFloat](repeating: 0, count: count)
+        for row in cells {
+            for (column, cell) in row.enumerated() {
+                let width = cell.picture.map { min($0.size.width, Self.pictureWidth) } ?? ceil(cell.text.size().width) + 1
+                natural[column] = max(natural[column], width)
+            }
+        }
+        self.natural = natural.map { max($0, 24) + Self.paddingX * 2 }
+    }
+
+    /// The size a picture is drawn at in a column this wide.
+    private func fitted(_ picture: Picture, into width: CGFloat) -> NSSize {
+        let scale = min(1, width / max(1, picture.size.width))
+        return NSSize(width: (picture.size.width * scale).rounded(), height: (picture.size.height * scale).rounded())
+    }
+
+    /// Fits the table into `width`: columns keep the width of their longest cell while there is room, and
+    /// the widest ones share what is left when there is not.
+    func layout(width available: CGFloat) {
+        let count = natural.count
+        var widths = natural
+        let total = natural.reduce(0, +)
+        if total > available {
+            // The narrow columns keep their width; the rest share what is left equally.
+            let floor = Self.paddingX * 2 + 40
+            var left = max(available, floor * CGFloat(count))
+            var open = Array(0..<count).sorted { natural[$0] < natural[$1] }
+            while let narrowest = open.first {
+                let share = (left / CGFloat(open.count)).rounded(.down)
+                if natural[narrowest] <= share {
+                    widths[narrowest] = natural[narrowest]
+                    left -= natural[narrowest]
+                    open.removeFirst()
+                } else {
+                    for column in open { widths[column] = max(floor, share) }
+                    break
+                }
+            }
+        }
+        columns = widths
+        rows = cells.enumerated().map { index, row in
+            if index == 0, emptyHeader { return 0 }
+            var height: CGFloat = 0
+            for (column, cell) in row.enumerated() {
+                let inner = NSSize(width: widths[column] - Self.paddingX * 2, height: .greatestFiniteMagnitude)
+                if let picture = cell.picture {
+                    height = max(height, fitted(picture, into: inner.width).height)
+                } else if cell.text.length > 0 {
+                    height = max(height, ceil(cell.text.boundingRect(with: inner, options: [.usesLineFragmentOrigin, .usesFontLeading]).height))
+                }
+            }
+            return max(height, 16) + Self.paddingY * 2
+        }
+        size = NSSize(width: widths.reduce(0, +), height: rows.reduce(0, +))
+    }
+
+    /// Draws the table with its top left corner at `origin`, in a flipped view.
+    func draw(at origin: NSPoint, theme: MarkdownTheme) {
+        let frame = NSRect(origin: origin, size: size).insetBy(dx: 0.5, dy: 0.5)
+        let outline = NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6)
+        NSGraphicsContext.saveGraphicsState()
+        outline.addClip()
+        var y = origin.y
+        for (index, height) in rows.enumerated() {
+            let rect = NSRect(x: origin.x, y: y, width: size.width, height: height)
+            if index == 0, !emptyHeader {
+                theme.tableHeader.setFill()
+                rect.fill(using: .sourceOver)
+            } else if index % 2 == 0 {
+                theme.tableStripe.setFill()
+                rect.fill(using: .sourceOver)
+            }
+            y += height
+        }
+        theme.hairline.setFill()
+        y = origin.y
+        for height in rows.dropLast() where height > 0 {
+            y += height
+            NSRect(x: origin.x, y: y - 0.5, width: size.width, height: 1).fill(using: .sourceOver)
+        }
+        var x = origin.x
+        for width in columns.dropLast() {
+            x += width
+            NSRect(x: x - 0.5, y: origin.y, width: 1, height: size.height).fill(using: .sourceOver)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        theme.border.setStroke()
+        outline.lineWidth = 1
+        outline.stroke()
+
+        y = origin.y
+        for (index, row) in cells.enumerated() {
+            x = origin.x
+            for (column, cell) in row.enumerated() where rows[index] > 0 {
+                let rect = NSRect(x: x + Self.paddingX, y: y + Self.paddingY, width: columns[column] - Self.paddingX * 2,
+                                  height: rows[index] - Self.paddingY * 2)
+                if let picture = cell.picture {
+                    let size = fitted(picture, into: rect.width)
+                    let frame = NSRect(x: rect.minX + ((rect.width - size.width) / 2).rounded(), y: rect.minY, width: size.width, height: size.height)
+                    if let image = images.image(at: picture.url) {
+                        NSGraphicsContext.saveGraphicsState()
+                        NSBezierPath(roundedRect: frame, xRadius: 4, yRadius: 4).addClip()
+                        image.draw(in: frame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
+                                   hints: [.interpolation: NSImageInterpolation.high.rawValue])
+                        NSGraphicsContext.restoreGraphicsState()
+                    }
+                } else if cell.text.length > 0 {
+                    cell.text.draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+                }
+                x += columns[column]
+            }
+            y += rows[index]
+        }
+    }
+
+    /// The cell at a point counted from the table's top left corner.
+    func cell(at point: NSPoint) -> (row: Int, column: Int)? {
+        guard point.x >= 0, point.y >= 0, point.x < size.width, point.y < size.height else { return nil }
+        var row = 0, y: CGFloat = 0
+        while row < rows.count - 1, point.y >= y + rows[row] { y += rows[row]; row += 1 }
+        var column = 0, x: CGFloat = 0
+        while column < columns.count - 1, point.x >= x + columns[column] { x += columns[column]; column += 1 }
+        return (row, column)
+    }
+}

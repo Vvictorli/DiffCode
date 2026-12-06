@@ -15,6 +15,8 @@ use crate::core::util::{date_time_text, relative_text};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
 use crate::input::{Event, Key};
+use crate::markdown::view::MdAction;
+use crate::markdown::MarkdownMode;
 use crate::paint::{ImageSource, Overflow, TextStyle, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
@@ -54,14 +56,6 @@ pub fn viewer_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &m
         let bar = area.take_top(t.s(34.0));
         find_bar(app, ui, platform, bar);
     }
-    let titles = app.viewer.document().filter(|d| matches!(d.content, Content::Text) && !d.is_plain_file).map(|d| (d.left_title.clone(), d.right_title.clone()));
-    if let Some((left, right)) = titles {
-        let bar = area.take_top(t.s(22.0));
-        // The canvas below is as wide as the bar: the titles follow the line between the sides wherever it was dragged.
-        let half = app.viewer.canvas.pane_width_in(bar.w);
-        pane_titles(ui, bar, &left, &right, app.settings.unified, half);
-    }
-
     // The canvas.
     let focused = ui.has_focus(ids::canvas());
     if app.viewer.request.is_none() {
@@ -74,37 +68,7 @@ pub fn viewer_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &m
         Content::Message { .. } => 2,
     });
     match content {
-        Some(0) => {
-            if let Some(command) = app.pending_clipboard.take() {
-                let clipboard = platform.clipboard();
-                match command {
-                    ClipboardCommand::Copy => app.viewer.canvas.copy(clipboard),
-                    ClipboardCommand::Cut => app.viewer.canvas.cut(ui, clipboard),
-                    ClipboardCommand::Paste => app.viewer.canvas.paste(clipboard),
-                }
-            }
-            if focused {
-                app.viewer.canvas.handle_input(ui, platform.clipboard());
-            }
-            let actions = app.viewer.canvas.show(ui, ids::canvas(), area, focused);
-            for action in &actions {
-                if let CanvasAction::DividerMoved(split) = action {
-                    app.settings.diff_split = *split;
-                    app.settings.save();
-                }
-            }
-            let mut size = app.settings.font_size;
-            if app.viewer.handle_canvas_actions(actions, &mut size) {
-                app.settings.font_size = size;
-                app.settings.save();
-            }
-            if let Some(note) = app.viewer.document().and_then(|d| d.note.clone()) {
-                note_capsule(ui, area, &note);
-            }
-            if let Some((entry, anchor)) = app.viewer.canvas.annotation_hover.clone() {
-                annotation_card(ui, area, &entry, anchor, (app.settings.font_size * 1.5).round());
-            }
-        }
+        Some(0) => text_content(app, ui, platform, area),
         Some(1) => {
             let r = ui.interact(ids::canvas(), area);
             if r.pressed {
@@ -131,6 +95,115 @@ pub fn viewer_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &m
             if app.viewer.is_loading {
                 components::spinner(ui, area.center(), t.s(8.0), t.text3);
             }
+        }
+    }
+}
+
+/// The text of a file or of a comparison: the code view, and for Markdown (#42) what it reads as, in the code's
+/// place or beside it.
+fn text_content(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: Rect) {
+    let t = ui.theme;
+    app.viewer.prepare_markdown(t);
+    let mode = app.viewer.markdown_mode.filter(|_| app.viewer.markdown.is_some()).unwrap_or(MarkdownMode::Source);
+    // The keyboard is in a view that shows.
+    if mode == MarkdownMode::Rendered && ui.has_focus(ids::canvas()) {
+        ui.focus(ids::markdown());
+    } else if mode == MarkdownMode::Source && ui.has_focus(ids::markdown()) {
+        ui.focus(ids::canvas());
+    }
+    let (mut code_area, rendered_area) = match mode {
+        MarkdownMode::Source => (Some(area), None),
+        MarkdownMode::Rendered => (None, Some(area)),
+        MarkdownMode::Split => {
+            let width = (area.w / 2.0).round();
+            (Some(Rect::new(area.x, area.y, area.w - width, area.h)), Some(Rect::new(area.right() - width, area.y, width, area.h)))
+        }
+    };
+
+    if let Some(command) = app.pending_clipboard.take() {
+        let clipboard = platform.clipboard();
+        let taken = match app.viewer.markdown.as_deref_mut().filter(|_| ui.has_focus(ids::markdown())) {
+            Some(view) => {
+                match command {
+                    ClipboardCommand::Copy => view.copy(clipboard),
+                    ClipboardCommand::Cut => view.cut(&mut app.viewer.canvas, clipboard),
+                    ClipboardCommand::Paste => view.paste(&mut app.viewer.canvas, clipboard),
+                }
+                true
+            }
+            None => false,
+        };
+        if !taken {
+            match command {
+                ClipboardCommand::Copy => app.viewer.canvas.copy(clipboard),
+                ClipboardCommand::Cut => app.viewer.canvas.cut(ui, clipboard),
+                ClipboardCommand::Paste => app.viewer.canvas.paste(clipboard),
+            }
+        }
+    }
+
+    let mut actions = Vec::new();
+    if let Some(code) = code_area.as_mut() {
+        let titles = app.viewer.document().filter(|d| !d.is_plain_file).map(|d| (d.left_title.clone(), d.right_title.clone()));
+        if let Some((left, right)) = titles {
+            let bar = code.take_top(t.s(22.0));
+            // The canvas below is as wide as the bar: the titles follow the line between the sides wherever it was dragged.
+            let half = app.viewer.canvas.pane_width_in(bar.w);
+            pane_titles(ui, bar, &left, &right, app.settings.unified, half);
+        }
+        let focused = ui.has_focus(ids::canvas());
+        if focused {
+            app.viewer.canvas.handle_input(ui, platform.clipboard());
+        }
+        actions = app.viewer.canvas.show(ui, ids::canvas(), *code, focused);
+    }
+    if let Some(mut rect) = rendered_area {
+        if mode == MarkdownMode::Split {
+            ui.vline(rect.x, rect.y, rect.h, t.hairline);
+            rect.take_left(1.0);
+        }
+        app.viewer.markdown_follows_canvas();
+        let viewer = &mut app.viewer;
+        let told = match viewer.markdown.as_deref_mut() {
+            Some(view) => view.show(ui, ids::markdown(), rect, &mut viewer.canvas, platform.clipboard()),
+            None => Vec::new(),
+        };
+        // What was done to the text there was done through the canvas, which tells of it too.
+        actions.extend(viewer.canvas.take_actions());
+        for action in told {
+            match action {
+                MdAction::Edited => actions.push(CanvasAction::Edited),
+                MdAction::Exit => actions.push(CanvasAction::Exit),
+                MdAction::Zoom(delta) => actions.push(CanvasAction::Zoom(delta)),
+                MdAction::Scrolled => {
+                    viewer.canvas_follows_markdown();
+                    ui.request_repaint();
+                }
+                MdAction::OpenLink(link) => viewer.open_markdown_link(&link),
+            }
+        }
+    }
+
+    // One edit is one thing to save and to compare, however many told of it.
+    let mut edited = false;
+    actions.retain(|action| !matches!(action, CanvasAction::Edited) || !std::mem::replace(&mut edited, true));
+    for action in &actions {
+        if let CanvasAction::DividerMoved(split) = action {
+            app.settings.diff_split = *split;
+            app.settings.save();
+        }
+    }
+    let mut size = app.settings.font_size;
+    if app.viewer.handle_canvas_actions(actions, &mut size) {
+        app.settings.font_size = size;
+        app.settings.save();
+    }
+    if let Some(code) = code_area {
+        if let Some(note) = app.viewer.document().and_then(|d| d.note.clone()) {
+            note_capsule(ui, code, &note);
+        }
+        if let Some((entry, anchor)) = app.viewer.canvas.annotation_hover.clone() {
+            annotation_card(ui, code, &entry, anchor, (app.settings.font_size * 1.5).round());
         }
     }
 }
@@ -213,7 +286,13 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
                 app.focus_request = Some(ids::find_field());
             }
         }
-        if is_text && fits(right, 1.0) {
+        // How a Markdown file shows (#42). Its three switches come last (furthest left) and keep their room: in a
+        // narrow viewer the code's switches give way before them. As it reads, the code's switches have nothing to act on.
+        let markdown = app.viewer.markdown_mode;
+        let shows_code = markdown != Some(MarkdownMode::Rendered);
+        let kept = if markdown.is_some() { 3.0 } else { 0.0 };
+        let fits = |right: f32, count: f32| fits(right, count + kept);
+        if is_text && shows_code && fits(right, 1.0) {
             let annotating = app.viewer.annotating;
             let available = annotating || app.viewer.can_annotate();
             let r = next(&mut right);
@@ -224,19 +303,31 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
                 components::spinner(ui, Point::new(r.right() - t.s(3.0), r.bottom() - t.s(3.0)), t.s(4.0), t.text2);
             }
         }
-        if is_text && fits(right, 1.0) {
+        if is_text && shows_code && fits(right, 1.0) {
             let wraps = app.settings.wrap_lines;
             if icon_button(ui, Id::new("viewer-wrap"), next(&mut right), Icon::TextWrap, &l("Soft-Wrap Lines", "自动换行"), true, wraps).clicked {
                 app.toggle_wrap();
             }
         }
-        if is_diff && fits(right, 1.0) {
+        if is_diff && shows_code && fits(right, 1.0) {
             let folds = app.settings.fold_unchanged;
             if icon_button(ui, Id::new("viewer-fold"), next(&mut right), Icon::ArrowMinimizeVertical, &l("Collapse Unchanged Lines", "折叠未变更的行"), true, folds).clicked {
                 app.toggle_folding();
             }
         }
-        if is_diff && fits(right, 3.0) {
+        let step_buttons = |app: &mut App, ui: &mut Ui, right: &mut f32| {
+            divider(ui, right);
+            if icon_button(ui, Id::new("viewer-next"), next(right), Icon::ArrowDown, &l("Next Difference (F7)", "下一处差异 (F7)"), true, false).clicked {
+                app.viewer.step_difference(1);
+            }
+            if icon_button(ui, Id::new("viewer-prev"), next(right), Icon::ArrowUp, &l("Previous Difference (Shift+F7)", "上一处差异 (Shift+F7)"), true, false).clicked {
+                app.viewer.step_difference(-1);
+            }
+        };
+        if is_diff && !shows_code && fits(right, 2.0) {
+            step_buttons(app, ui, &mut right);
+        }
+        if is_diff && shows_code && fits(right, 3.0) {
             divider(ui, &mut right);
             let ws = app.settings.ignore_whitespace;
             if icon_button(ui, Id::new("viewer-ws"), next(&mut right), Icon::TextWholeWord, &l("Ignore Whitespace (Ctrl+Alt+W)", "忽略空白差异 (Ctrl+Alt+W)"), true, ws).clicked {
@@ -250,12 +341,19 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
                 app.toggle_unified();
             }
             if fits(right, 2.0) {
-                divider(ui, &mut right);
-                if icon_button(ui, Id::new("viewer-next"), next(&mut right), Icon::ArrowDown, &l("Next Difference (F7)", "下一处差异 (F7)"), true, false).clicked {
-                    app.viewer.step_difference(1);
-                }
-                if icon_button(ui, Id::new("viewer-prev"), next(&mut right), Icon::ArrowUp, &l("Previous Difference (Shift+F7)", "上一处差异 (Shift+F7)"), true, false).clicked {
-                    app.viewer.step_difference(-1);
+                step_buttons(app, ui, &mut right);
+            }
+        }
+        if let Some(mode) = markdown.filter(|_| fits(right, 0.0)) {
+            divider(ui, &mut right);
+            let switches = [
+                (MarkdownMode::Rendered, "viewer-md-rendered", Icon::DocumentText, l("Rendered · edit as it reads (Ctrl+Shift+M switches)", "渲染视图 · 所见即所得地编辑（Ctrl+Shift+M 切换）")),
+                (MarkdownMode::Split, "viewer-md-split", Icon::SplitPreview, l("Source and Rendered Side by Side", "源码与渲染并排")),
+                (MarkdownMode::Source, "viewer-md-source", Icon::Code, l("Markdown Source", "Markdown 源码")),
+            ];
+            for (to, name, icon, tip) in switches {
+                if icon_button(ui, Id::new(name), next(&mut right), icon, &tip, true, mode == to).clicked && mode != to {
+                    app.set_markdown_mode(to);
                 }
             }
         }

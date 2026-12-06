@@ -124,6 +124,10 @@ final class AppStore {
         // A save shows in the Changes list straight away, without waiting for the file watcher.
         viewer.onFileWritten = { [weak self] root in self?.projects.first { $0.url == root }?.refresh() }
         viewer.onOpenAnnotation = { [weak self] entry in self?.openAnnotation(entry) }
+        viewer.onOpenRepositoryFile = { [weak self] path in
+            guard let self, let root = self.viewer.request?.root, let project = self.projects.first(where: { $0.url == root }) else { return }
+            self.openFile(in: project, path: path, line: nil)
+        }
         quickOpen.store = self
         finder.store = self
         terminals.store = self

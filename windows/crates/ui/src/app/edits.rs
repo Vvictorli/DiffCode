@@ -139,7 +139,7 @@ impl App {
 
     /// The files a keyboard command should act on, going by where the keyboard is.
     fn context_changes(&self, id: ProjectId) -> Vec<FileChange> {
-        if self.focus == Some(ids::canvas()) {
+        if self.viewer_has_focus() {
             return self.viewer_change(id).into_iter().collect();
         }
         let Some(p) = self.project(id) else { return Vec::new() };
@@ -158,7 +158,7 @@ impl App {
     /// Whether a keyboard command acts on the group's list: it is on screen and neither the diff nor the tree has the
     /// keyboard.
     fn group_list_has_focus(&self) -> bool {
-        self.group_in_view().is_some() && self.focus != Some(ids::canvas()) && self.focus != Some(ids::tree())
+        self.group_in_view().is_some() && !self.viewer_has_focus() && self.focus != Some(ids::tree())
     }
 
     // MARK: Commands
@@ -169,7 +169,7 @@ impl App {
         if self.terminal_has_focus() {
             return;
         }
-        if self.focus == Some(ids::canvas()) && self.viewer.can_revert_hunks() {
+        if self.viewer_has_focus() && self.viewer.can_revert_hunks() {
             if let Some(hunk) = self.viewer.focused_hunk() {
                 self.rollback_hunk(hunk);
                 return;

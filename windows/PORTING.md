@@ -35,6 +35,7 @@ How the Windows version is built, how it maps onto the Mac app, and where each f
 | TextEditing.swift | text_editing.rs | done (byte columns, grapheme moves) |
 | EditorSession.swift | editor_session.rs | done (session takes &mut DiffDocument; IME through WM_IME_* in the shell) |
 | FileWatcher.swift | watcher.rs | done (notify, 250 ms coalescing, .git filtering) |
+| Markdown.swift | markdown.rs | done (the reader of Markdown, function by function; both are held to `Tests/Markdown/cases.txt`, which names text and never offsets) |
 | Sandbox.swift | — | not needed on Windows |
 
 Core: 67 tests (`cargo test -p diffcode-core`), clippy clean, cross-checks for `x86_64-pc-windows-gnu`.
@@ -49,6 +50,7 @@ Checked against `docs/GUIDE.zh-CN.md`, feature by feature, in the Mac harness (`
 | Local Changes (tree / flat), stats, auto refresh | done |
 | Side-by-side and unified diff, word diff, overview ruler, image compare | done |
 | In-place editing, autosave, Ctrl+S | done |
+| Markdown rendered and edited in place, side by side with its source, change bars (`crates/ui/src/markdown`: the code canvas stays the one owner of the text, the page edits through it) | done |
 | Rollback / delete / per-hunk revert, undo | done |
 | Commit, partial commit, amend, undo | done |
 | Stash | done |

@@ -84,6 +84,23 @@ final class ViewerModel: CodeCanvasDelegate {
     /// A line's commit was clicked in the Annotate column.
     @ObservationIgnored var onOpenAnnotation: ((LineAnnotations.Entry) -> Void)?
 
+    // Markdown shown as it reads (see ViewerMarkdown.swift).
+    /// How the Markdown file on screen is shown; nil while what is on screen is not Markdown text.
+    var markdownMode: MarkdownMode?
+    @ObservationIgnored weak var markdownView: MarkdownView?
+    /// The document whose text the rendered view holds.
+    @ObservationIgnored weak var markdownDocument: DiffDocument?
+    /// The file that text is of: read again, it keeps its caret and its place.
+    @ObservationIgnored var markdownFile: (root: URL, path: String)?
+    /// One view is being scrolled to where the other is: not a scroll to pass on.
+    @ObservationIgnored var isFollowingScroll = false
+    /// What was typed in the rendered view is on its way into the text: its caret is already where it belongs.
+    @ObservationIgnored var isApplyingMarkdownEdit = false
+    /// The rendered view is being given the text as it is now: its caret moves with the text, not by the person.
+    @ObservationIgnored var isSyncingMarkdown = false
+    /// A link of the rendered view leads to a file of the repository (its path from the root).
+    @ObservationIgnored var onOpenRepositoryFile: ((String) -> Void)?
+
     var canvasMode: CodeCanvasView.Mode { settings.unified ? .unified : .sideBySide }
 
     var isTextDocument: Bool {
@@ -223,6 +240,7 @@ final class ViewerModel: CodeCanvasDelegate {
         container?.canvas.showsRevertButtons = false
         container?.canvas.conflicts = []
         conflictCount = 0
+        refreshMarkdown()
         onDocumentChanged?()
     }
 
@@ -273,6 +291,7 @@ final class ViewerModel: CodeCanvasDelegate {
         container?.show(doc, mode: canvasMode, preserveScroll: preserveScroll)
         container?.canvas.showsRevertButtons = canRevertHunks
         beginEditing(doc, caret: caret)
+        refreshMarkdown()
         refreshConflicts()
         annotationHover = nil
         if annotating { loadAnnotations() }
@@ -325,6 +344,7 @@ final class ViewerModel: CodeCanvasDelegate {
         guard let container, let doc = document, case .text = doc.content, !doc.right.lines.isEmpty else { return }
         let index = max(0, min(line - 1, doc.right.lines.count - 1))
         container.canvas.placeCaret(line: index)
+        revealInMarkdown(line: index)
         container.canvas.focusLine = (.right, index)
         container.scroll(toRow: container.canvas.row(forLine: index, side: .right), fraction: 0.35, animated: false)
         detachedFromFocus = true
@@ -361,7 +381,10 @@ final class ViewerModel: CodeCanvasDelegate {
         focusedHunk = index
         detachedFromFocus = false
         container.canvas.focusedHunk = index
-        if let doc = document, doc.hunks.indices.contains(index) { container.canvas.placeCaret(line: doc.hunks[index].rightStart) }
+        if let doc = document, doc.hunks.indices.contains(index) {
+            container.canvas.placeCaret(line: doc.hunks[index].rightStart)
+            revealInMarkdown(line: doc.hunks[index].rightStart)
+        }
         container.scroll(toRow: container.canvas.hunkRow(index), fraction: 0.25, animated: animated)
     }
 
@@ -448,11 +471,17 @@ final class ViewerModel: CodeCanvasDelegate {
     /// Draws the code in the font Settings asks for now.
     func applyCodeFont() {
         container?.canvas.codeFont = CodeFont.current(settings)
+        applyMarkdownLook()
     }
 
+    /// Gives the keyboard to the text on screen: the rendered Markdown when that is all that shows.
     func focusCanvas() {
         guard let container else { return }
-        container.window?.makeFirstResponder(container.canvas)
+        if markdownMode == .rendered, let text = markdownView?.textView, text.window != nil {
+            text.window?.makeFirstResponder(text)
+        } else {
+            container.window?.makeFirstResponder(container.canvas)
+        }
     }
 
     // MARK: Find in file
@@ -472,6 +501,7 @@ final class ViewerModel: CodeCanvasDelegate {
         findCount = 0
         findIndex = 0
         container?.canvas.setHighlightedRanges([[:], [:]], navigation: [], current: -1)
+        showMarkdownMatches([], current: -1, reveal: false)
         focusCanvas()
     }
 
@@ -480,6 +510,7 @@ final class ViewerModel: CodeCanvasDelegate {
             findCount = 0
             findIndex = 0
             container?.canvas.setHighlightedRanges([[:], [:]], navigation: [], current: -1)
+            showMarkdownMatches([], current: -1, reveal: false)
             return
         }
         let query = findQuery
@@ -528,6 +559,7 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.setHighlightedRanges(bySide, navigation: list, current: current)
         findCount = list.count
         findIndex = current + 1
+        showMarkdownMatches(list, current: current, reveal: reveal)
         if reveal, current >= 0 { revealMatch(list[current]) }
     }
 
@@ -537,6 +569,7 @@ final class ViewerModel: CodeCanvasDelegate {
         let next = ((canvas.currentMatch + delta) % count + count) % count
         canvas.setCurrentMatch(next)
         findIndex = next + 1
+        showMarkdownMatches(canvas.matches, current: next, reveal: true)
         revealMatch(canvas.matches[next])
     }
 

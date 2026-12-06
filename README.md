@@ -40,6 +40,12 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 - Edit the working-tree side directly. Changes save after a second of idle, keep the file's encoding and line endings byte for byte, and never silently overwrite an agent that is editing the same file.
 - Syntax highlighting for Kotlin, Java, Swift, JavaScript/TypeScript, Python, Go, Rust, C/C++, C#, Dart, Groovy, XML, JSON, YAML, Markdown and more. Image diffs, ignore whitespace, find in file.
 
+**Markdown, written the way it reads**
+- A `.md` file opens as the page it makes, and that page is where you write: headings, lists, tasks you tick with a click, quotes, tables, footnotes, pictures from the repository, and code blocks in the same syntax colours as the diff. The marks behind a thing (`**`, `#`, a link's address) show only while the caret is in it.
+- It is still the file, edited like any other: what is on disk is exactly what you typed, never reformatted, saved after a second of idle and never written over an agent's change. `↩` carries on a list, a quote or a task, `⇥` / `⇧⇥` move an item in and out, `⌘B` / `⌘I` make bold and italic, and a web address pasted over selected words makes them a link. `⌘`-click follows a link, to the browser or to the file in the repository.
+- `⇧⌘M`, or the three buttons in the top bar, switches between the page, the page next to its source, and the source alone. A changed file still opens as a diff; switch it to the page and what was added or changed is marked at its edge in the diff's colours — so when an agent rewrites the README in the terminal, you watch the page change.
+- No browser engine and no network behind it: a badge is drawn from its address, a picture on the web shows its description, and math and Mermaid stay as code for now.
+
 **Precise commits**
 - Tick files, write a message, `⌘↩`. Untick single hunks — or select lines and choose *Exclude Selected Lines from Commit* — to commit only part of a file. The rest stays in your working tree.
 - Prefer git's staging area? Set *Settings → Commit takes* to *Staging area*: the list splits into Staged and Unstaged, a tick runs `git add` (or takes the file back out of the index), the ticks in the diff stage single changes or selected lines, and *Commit* takes exactly what is staged — the same index you use on the command line. Every step can be undone with `⌘Z`.
@@ -170,7 +176,7 @@ There is no index, no background process and no language server. Git does the he
 
 ## Not planned
 
-Editing is plain text in place — no code completion, multiple cursors or find-and-replace. Interactive rebase, tag management and submodules are left to `git` in the built-in terminal. DiffCode never opens an external editor.
+Editing is in place — plain text for code, the rendered page for Markdown — with no code completion, multiple cursors or find-and-replace. Interactive rebase, tag management and submodules are left to `git` in the built-in terminal. DiffCode never opens an external editor.
 
 ## Documentation
 

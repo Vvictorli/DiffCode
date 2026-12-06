@@ -1228,6 +1228,69 @@ enum DebugHooks {
         case "clipboard":
             let text = store.viewer.container?.canvas.pasteboard.string(forType: .string)
             FileHandle.standardError.write(Data("clipboard: \(text?.debugDescription ?? "nil") private=\(store.viewer.container?.canvas.pasteboard != NSPasteboard.general)\n".utf8))
+        case "markdown":
+            // "markdown:rendered|split|source" (#42), as the header's buttons pick it.
+            if let mode = MarkdownMode(rawValue: argument) { store.viewer.setMarkdownMode(mode) }
+        case "mdfocus":
+            if let text = store.viewer.markdownView?.textView { store.window?.makeFirstResponder(text) }
+        case "mdcaret":
+            // "mdcaret:some text": the caret after the first place the text is found; "mdcaret:#120" at an offset.
+            guard let text = store.viewer.markdownView?.textView else { break }
+            if argument.hasPrefix("#"), let offset = Int(argument.dropFirst()) {
+                text.setSelectedRange(NSRange(location: min(offset, (text.source as NSString).length), length: 0))
+            } else {
+                let found = (text.source as NSString).range(of: unescape(argument))
+                if found.location != NSNotFound { text.setSelectedRange(NSRange(location: NSMaxRange(found), length: 0)) }
+            }
+            text.scrollRangeToVisible(text.selectedRange())
+        case "mdselect":
+            // "mdselect:some text": selects the first place the text is found.
+            guard let text = store.viewer.markdownView?.textView else { break }
+            let found = (text.source as NSString).range(of: unescape(argument))
+            if found.location != NSNotFound { text.setSelectedRange(found) }
+        case "mdtype":
+            // Typed into the rendered view through the text input client; "\n" is Return, "\t" is Tab.
+            guard let text = store.viewer.markdownView?.textView else { break }
+            var total = 0.0, slowest = 0.0, count = 0
+            for character in unescape(argument) {
+                let started = CACurrentMediaTime()
+                switch character {
+                case "\n": text.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+                case "\t": text.doCommand(by: #selector(NSResponder.insertTab(_:)))
+                default: text.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+                }
+                text.displayIfNeeded()
+                CATransaction.flush()
+                let taken = (CACurrentMediaTime() - started) * 1000
+                total += taken
+                slowest = max(slowest, taken)
+                count += 1
+            }
+            FileHandle.standardError.write(Data(String(format: "mdtype: %d keys, mean %.2f ms, slowest %.2f ms\n", count, count > 0 ? total / Double(count) : 0, slowest).utf8))
+        case "mdcmd":
+            // "mdcmd:deleteBackward:" sends a standard text command to the rendered view.
+            store.viewer.markdownView?.textView.doCommand(by: NSSelectorFromString(argument))
+        case "mdscroll":
+            if let view = store.viewer.markdownView {
+                view.scrollView.contentView.scroll(to: NSPoint(x: 0, y: CGFloat(Double(argument) ?? 0)))
+                view.scrollView.reflectScrolledClipView(view.scrollView.contentView)
+            }
+        case "mdstate":
+            let viewer = store.viewer
+            let text = viewer.markdownView?.textView
+            var caret = "-"
+            if #available(macOS 14.0, *), let text {
+                caret = text.subviews.compactMap { $0 as? NSTextInsertionIndicator }.map { "\(Int($0.frame.minX)),\(Int($0.frame.minY)) \(Int($0.frame.width))x\(Int($0.frame.height))" }
+                    .joined(separator: " ")
+            }
+            let selection = text?.selectedRange() ?? NSRange(location: 0, length: 0)
+            FileHandle.standardError.write(Data("markdown: mode=\(viewer.markdownMode?.rawValue ?? "-") view=\(text != nil) length=\((text?.source as NSString?)?.length ?? -1) lines=\(text?.document.lines.count ?? -1) selection=\(selection.location)+\(selection.length) editable=\(text?.isEditable ?? false) focus=\(text != nil && store.window?.firstResponder === text) caretView=\(caret.isEmpty ? "none" : caret) changes=\(text?.changes.count ?? 0) scroll=\(Int(viewer.markdownView?.scrollView.contentView.bounds.minY ?? 0)) height=\(Int(text?.frame.height ?? 0)) dirty=\(viewer.isDirty)\n".utf8))
+            if let view = viewer.markdownView, let window = view.window {
+                let scroll = view.scrollView
+                let inWindow = scroll.convert(scroll.bounds, to: nil)
+                let top = window.contentLayoutRect
+                FileHandle.standardError.write(Data("markdown frame: top=\(Int(window.frame.height - inWindow.maxY)) height=\(Int(inWindow.height)) insets=\(Int(scroll.contentInsets.top)) auto=\(scroll.automaticallyAdjustsContentInsets) clip=\(Int(scroll.contentView.frame.minY)),\(Int(scroll.contentView.bounds.minY)) layoutTop=\(Int(window.frame.height - top.maxY)) window=\(Int(window.frame.height))\n".utf8))
+            }
         case "editstate":
             let viewer = store.viewer
             let canvas = viewer.container?.canvas

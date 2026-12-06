@@ -74,13 +74,13 @@ extension AppStore {
     /// keyboard.
     private var groupListHasFocus: Bool {
         guard groupInView != nil else { return false }
-        if let canvas = viewer.container?.canvas, window?.firstResponder === canvas { return false }
+        if viewer.hasKeyboard { return false }
         return focusedListName != KeyboardListName.tree
     }
 
     /// The files a keyboard command should act on, going by where the keyboard is.
     private func contextChanges(in project: Project) -> [FileChange] {
-        if let canvas = viewer.container?.canvas, window?.firstResponder === canvas {
+        if viewer.hasKeyboard {
             return viewerChange(in: project).map { [$0] } ?? []
         }
         if focusedListName == KeyboardListName.tree {
@@ -97,8 +97,7 @@ extension AppStore {
     /// ⌥⌘Z, as in the IDE: in the diff it rolls back the change under the highlight, elsewhere the selected files.
     func rollbackInContext() {
         guard let project = currentProject, !terminalHasFocus else { return }
-        if let canvas = viewer.container?.canvas, window?.firstResponder === canvas,
-           viewer.canRevertHunks, let hunk = viewer.focusedHunk {
+        if viewer.hasKeyboard, viewer.canRevertHunks, let hunk = viewer.focusedHunk {
             rollbackHunk(hunk)
             return
         }

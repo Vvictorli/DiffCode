@@ -291,6 +291,15 @@ extension CodeCanvasView: @preconcurrency NSTextInputClient {
         replaceText(from, to, with: text, kind: .other, caret: caret)
     }
 
+    /// A change made in the rendered view of the same text (#42), recorded as the same typing would be here:
+    /// keystrokes join into one undo step, and ⌘Z puts the selection back where `before` says it was.
+    func applyRenderedEdit(from: TextPosition, to: TextPosition, text: String, kind: EditorSession.Kind, before: EditorSession.Selection) {
+        guard editor != nil else { return }
+        commitComposition()
+        setSelection(before)
+        replaceText(from, to, with: text, kind: kind)
+    }
+
     /// Typed text, over the selection if there is one.
     private func typeText(_ text: String) {
         guard let sel = editSelection else { return }

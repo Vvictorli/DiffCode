@@ -220,7 +220,11 @@ pub struct CodeCanvas {
     line_clipboard: Option<String>,
     /// Counts edits of the right side, so work started before one can tell it is out of date.
     pub edit_count: u64,
+    /// Counts the documents shown, so that another view of the text (rendered Markdown) can tell it was replaced.
+    pub document_count: u64,
     pending: Option<InitialPosition>,
+    /// A line of the right side to put at the top once laid out, and how far into it the top is.
+    pending_top: Option<(usize, f32)>,
     pending_line_reveal: Option<usize>,
     /// The caret moved or the text changed: scroll it into view on the next frame.
     reveal_pending: bool,
@@ -293,7 +297,9 @@ impl CodeCanvas {
             goal_x: None,
             line_clipboard: None,
             edit_count: 0,
+            document_count: 0,
             pending: None,
+            pending_top: None,
             pending_line_reveal: None,
             reveal_pending: false,
             bounds: Rect::ZERO,
@@ -349,6 +355,7 @@ impl CodeCanvas {
     /// Replaces the document. `keep_scroll` keeps the viewport where it was (a live reload).
     pub fn set_document(&mut self, doc: Option<DiffDocument>, mode: Mode, keep_scroll: bool) {
         self.doc = doc;
+        self.document_count += 1;
         // The same file again keeps what was unfolded by hand.
         if !keep_scroll {
             self.fold_expansions.clear();
@@ -366,6 +373,9 @@ impl CodeCanvas {
         }
         self.wrap.invalidate();
         self.pending_scroll = None;
+        if !keep_scroll {
+            self.pending_top = None;
+        }
         self.wrap_anchor = None;
         self.editor = None;
         self.annotations = None;
@@ -787,6 +797,37 @@ impl CodeCanvas {
         // A short ease-out; long jumps start close by so they still feel instant.
         let from = if (to - self.origin.y).abs() > 2400.0 { to - 2400.0f32.copysign(to - self.origin.y) } else { self.origin.y };
         self.animation = Some(Animation { from, to, start: Instant::now() });
+    }
+
+    /// The line of the right side at the top of the view, and how far into it the top is (0 up to 1), for the
+    /// rendered view beside this one to follow (#42). A row of removed lines stands for the next line still there.
+    pub fn top_line_position(&self) -> (usize, f32) {
+        let Some(doc) = self.doc.as_ref().filter(|d| !d.right.is_empty()) else { return (0, 0.0) };
+        let scroll = self.resolve();
+        let count = self.pane_row_count(Side::Right);
+        let mut row = (self.row_at(Side::Right, scroll.right).max(0) as usize).min(count.saturating_sub(1));
+        let height = (self.row_y(Side::Right, row + 1) - self.row_y(Side::Right, row)).max(1.0);
+        let mut fraction = (scroll.right - self.row_y(Side::Right, row)) / height;
+        while row + 1 < count && self.source(Side::Right, row).is_some_and(|(side, _)| side != Side::Right) {
+            row += 1;
+            fraction = 0.0;
+        }
+        match self.source(Side::Right, row) {
+            Some((Side::Right, line)) => (line, fraction.clamp(0.0, 0.999)),
+            _ => (doc.right.len() - 1, 0.0),
+        }
+    }
+
+    /// Scrolls so that a line of the right side is at the top of the view, `fraction` of its height above the top.
+    pub fn scroll_to_line_top(&mut self, line: usize, fraction: f32) {
+        let row = self.row_for_line(line, Side::Right);
+        let (top, next) = (self.scroll_y_for_row(row as f64), self.scroll_y_for_row(row as f64 + 1.0));
+        self.scroll_to_y(top + (next - top).max(0.0) * fraction, false);
+    }
+
+    /// The same, once the canvas is next laid out: for one that was not on screen, whose rows may be out of date.
+    pub fn scroll_to_line_top_later(&mut self, line: usize, fraction: f32) {
+        self.pending_top = Some((line, fraction));
     }
 
     /// Scrolls so `row` (as `row_for_line` counts rows) sits `fraction` of the way down the viewport.
@@ -1693,6 +1734,9 @@ impl CodeCanvas {
         }
         if let Some((row, fraction, animated)) = self.pending_scroll.take() {
             self.scroll_to_row_at(row, fraction, animated);
+        }
+        if let Some((line, fraction)) = self.pending_top.take() {
+            self.scroll_to_line_top(line, fraction);
         }
         self.step_animation(ui);
         if !focused && self.has_composition() {

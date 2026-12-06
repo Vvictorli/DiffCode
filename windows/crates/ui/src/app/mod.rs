@@ -52,6 +52,7 @@ use crate::core::git::{self, FileChange};
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::geom::Point;
+use crate::markdown::MarkdownMode;
 use crate::platform::{Platform, Program};
 use crate::theme::Theme;
 use crate::ui::{Id, Ui};
@@ -78,6 +79,10 @@ pub mod ids {
 
     pub fn canvas() -> Id {
         Id::new("canvas")
+    }
+    /// The rendered view of a Markdown file (#42), which shows in the canvas's place or beside it.
+    pub fn markdown() -> Id {
+        Id::new("markdown")
     }
     pub fn tree() -> Id {
         Id::new("tree")
@@ -331,6 +336,7 @@ impl App {
     pub fn new(settings: Settings) -> Self {
         let mut viewer = Viewer::default();
         viewer.unified = settings.unified;
+        viewer.markdown_views = (settings.markdown_file_view, settings.markdown_diff_view);
         viewer.canvas.set_wraps_lines(settings.wrap_lines);
         viewer.canvas.set_fold_context(settings.fold_context);
         viewer.canvas.set_folds_unchanged(settings.fold_unchanged);
@@ -690,6 +696,13 @@ impl App {
                 }
             }
             ViewerEvent::FocusCanvas => self.focus_viewer(),
+            ViewerEvent::OpenAddress(address) => self.requests.push(PlatformRequest::OpenUrl(address)),
+            ViewerEvent::OpenRepositoryFile(path) => {
+                let root = self.viewer.request.as_ref().map(|r| r.root.clone());
+                if let Some(id) = self.projects.iter().find(|p| Some(&p.url) == root.as_ref()).map(|p| p.id) {
+                    self.open_file(id, path, None);
+                }
+            }
         }
     }
 
@@ -1801,6 +1814,24 @@ impl App {
         self.viewer.set_unified(self.settings.unified);
     }
 
+    /// Shows the Markdown file on screen as its source, as it reads, or both (#42); files and comparisons each
+    /// keep the view last picked for them.
+    pub fn set_markdown_mode(&mut self, mode: MarkdownMode) {
+        let Some(plain) = self.viewer.set_markdown_mode(mode) else { return };
+        if plain {
+            self.settings.markdown_file_view = mode;
+        } else {
+            self.settings.markdown_diff_view = mode;
+        }
+        self.settings.save();
+    }
+
+    pub fn cycle_markdown_mode(&mut self) {
+        if let Some(mode) = self.viewer.markdown_mode {
+            self.set_markdown_mode(mode.next());
+        }
+    }
+
     pub fn toggle_wrap(&mut self) {
         self.settings.wrap_lines = !self.settings.wrap_lines;
         self.settings.save();
@@ -1914,8 +1945,22 @@ impl App {
         self.focus_request = Some(ids::list());
     }
 
+    /// The keyboard goes to the file on screen: to what its Markdown reads as when that is all that shows.
     pub fn focus_viewer(&mut self) {
-        self.focus_request = Some(ids::canvas());
+        self.focus_request = Some(self.viewer_focus_id());
+    }
+
+    fn viewer_focus_id(&self) -> Id {
+        if self.viewer.markdown_mode == Some(MarkdownMode::Rendered) {
+            ids::markdown()
+        } else {
+            ids::canvas()
+        }
+    }
+
+    /// Whether the keyboard is in the file on screen: its code, or what its Markdown reads as.
+    pub fn viewer_has_focus(&self) -> bool {
+        self.focus == Some(ids::canvas()) || self.focus == Some(ids::markdown())
     }
 
     // MARK: Popups
@@ -1953,7 +1998,7 @@ impl App {
         self.dialog = None;
         self.popup = None;
         if restore_focus {
-            self.focus_request = self.focus_before_popup.or(Some(ids::canvas()));
+            self.focus_request = self.focus_before_popup.or(Some(self.viewer_focus_id()));
         }
         if let Some(cancel) = unanswered.and_then(|d| d.on_cancel) {
             cancel(self);

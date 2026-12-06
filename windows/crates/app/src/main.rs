@@ -482,19 +482,39 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                 settle(&mut app, &mut st, &mut run, 1200);
             }
             "--key" => {
-                let key = match value.as_str() {
+                // A key by name, after the modifiers held with it: `ctrl-shift-m`, `shift-end`, `ctrl-b`.
+                let mut mods = Modifiers::NONE;
+                let mut name = value.as_str();
+                loop {
+                    let (held, rest) = match name.split_once('-') {
+                        Some(("ctrl", rest)) => (Modifiers::CTRL, rest),
+                        Some(("shift", rest)) => (Modifiers::SHIFT, rest),
+                        Some(("alt", rest)) => (Modifiers::ALT, rest),
+                        _ => break,
+                    };
+                    mods = Modifiers { ctrl: mods.ctrl || held.ctrl, shift: mods.shift || held.shift, alt: mods.alt || held.alt };
+                    name = rest;
+                }
+                let key = match name {
                     "down" => Key::Down,
                     "up" => Key::Up,
+                    "left" => Key::Left,
+                    "right" => Key::Right,
+                    "home" => Key::Home,
+                    "end" => Key::End,
+                    "pageup" => Key::PageUp,
+                    "pagedown" => Key::PageDown,
                     "enter" => Key::Enter,
                     "tab" => Key::Tab,
                     "escape" => Key::Escape,
                     "space" => Key::Space,
                     "backspace" => Key::Backspace,
-                    "ctrl-a" | "ctrl-c" | "ctrl-k" | "ctrl-l" | "ctrl-z" => Key::Char(value.chars().last().unwrap()),
-                    "ctrl-enter" => Key::Enter,
-                    _ => continue,
+                    "delete" => Key::Delete,
+                    _ => match (name.chars().next(), name.chars().count()) {
+                        (Some(c), 1) => Key::Char(c),
+                        _ => continue,
+                    },
                 };
-                let mods = if value.starts_with("ctrl-") { Modifiers::CTRL } else { Modifiers::NONE };
                 run(&mut app, &mut st, Some(Event::Key { key, mods, repeat: false }), false);
                 settle(&mut app, &mut st, &mut run, 400);
             }

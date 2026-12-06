@@ -269,6 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if manager.canUndo { manager.undo() }
         } else if let canvas = editingCanvas, canvas.canUndoTyping {
             // Typing in the diff, and changes rolled back there.
+            store.viewer.markdownView?.textView.commitComposition()
             canvas.undoTyping()
         } else {
             store.undoEdit()
@@ -280,19 +281,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let manager = textUndoManager {
             if manager.canRedo { manager.redo() }
         } else if let canvas = editingCanvas, canvas.canRedoTyping {
+            store.viewer.markdownView?.textView.commitComposition()
             canvas.redoTyping()
         }
     }
 
     /// The undo stack of the text field being typed in, if one is.
     private var textUndoManager: UndoManager? {
-        guard let text = store.window?.firstResponder as? NSTextView, text.window != nil else { return nil }
+        // Not the rendered Markdown: what is typed there is the file's text, with the history the diff keeps of it.
+        guard let text = store.window?.firstResponder as? NSTextView, text.window != nil, !(text is MarkdownTextView) else { return nil }
         return text.undoManager
     }
 
-    /// The diff, when it has the keyboard and its text can be edited.
+    /// The diff, when it has the keyboard and its text can be edited. The rendered view of a Markdown file (#42) is
+    /// another view of the same text: with the keyboard there, undo is still the diff's.
     private var editingCanvas: CodeCanvasView? {
-        guard let canvas = store.viewer.container?.canvas, store.window?.firstResponder === canvas, canvas.editor != nil else { return nil }
+        guard let canvas = store.viewer.container?.canvas, canvas.editor != nil, let responder = store.window?.firstResponder else { return nil }
+        guard responder === canvas || responder === store.viewer.markdownView?.textView else { return nil }
         return canvas
     }
 

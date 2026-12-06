@@ -22,6 +22,8 @@ use crate::core::text_codec;
 use crate::core::text_editing::{self, TextPosition};
 use crate::core::working_tree;
 use crate::geom::Point;
+use crate::markdown::view::MarkdownView;
+use crate::markdown::{is_markdown, link_target, LinkTarget, MarkdownMode};
 use crate::text_field::TextField;
 
 /// Idle time after the last keystroke before the text is written.
@@ -48,6 +50,10 @@ pub enum ViewerEvent {
     OpenAnnotation(AnnotationEntry),
     ContextMenu { at: Point, hunk: Option<usize> },
     FocusCanvas,
+    /// A link of the Markdown on screen (#42): a web or mail address, for the system to open.
+    OpenAddress(String),
+    /// A link of the Markdown on screen to a file of its repository, by its path from the root.
+    OpenRepositoryFile(String),
 }
 
 struct UnsavedText {
@@ -69,6 +75,20 @@ pub struct Viewer {
     pub blame_milliseconds: f64,
     /// The code layout the settings ask for (side by side, or unified).
     pub unified: bool,
+    /// How the Markdown file on screen is shown (#42); None for any other file.
+    pub markdown_mode: Option<MarkdownMode>,
+    /// The views the settings keep for Markdown: of a file, and of a comparison of one.
+    pub markdown_views: (MarkdownMode, MarkdownMode),
+    /// The Markdown on screen as it reads. It is made when a file is first shown that way and let go when the
+    /// viewer shows its text alone or another file, so that files of other kinds pay nothing for it.
+    pub markdown: Option<Box<MarkdownView>>,
+    /// The file `markdown` was made for.
+    markdown_file: Option<(PathBuf, String)>,
+    /// Where the code view's top was when the rendered view beside it last followed it (or led it).
+    markdown_top: Option<(usize, f32)>,
+    /// The code view was sent somewhere for the rendered view's sake and has yet to get there: where it ends up
+    /// (the end of the text may stop it short) is not something for the rendered view to follow.
+    markdown_led: bool,
 
     pub find_visible: bool,
     pub find_field: TextField,
@@ -128,6 +148,12 @@ impl Default for Viewer {
             conflict_count: 0,
             blame_milliseconds: 0.0,
             unified: false,
+            markdown_mode: None,
+            markdown_views: (MarkdownMode::Rendered, MarkdownMode::Source),
+            markdown: None,
+            markdown_file: None,
+            markdown_top: None,
+            markdown_led: false,
             find_visible: false,
             find_field: TextField::new(),
             find_count: 0,
@@ -382,6 +408,7 @@ impl Viewer {
         self.canvas.shows_revert_buttons = false;
         self.canvas.conflicts.clear();
         self.conflict_count = 0;
+        self.refresh_markdown();
         self.events.push(ViewerEvent::DocumentChanged);
     }
 
@@ -436,6 +463,7 @@ impl Viewer {
         self.armed = None;
         self.canvas.set_document(Some(doc), self.mode(), preserve_scroll);
         self.canvas.shows_revert_buttons = self.can_revert_hunks();
+        self.refresh_markdown();
         self.begin_editing(caret);
         self.refresh_conflicts();
         self.canvas.annotation_hover = None;
@@ -466,6 +494,123 @@ impl Viewer {
         self.events.push(ViewerEvent::DocumentChanged);
     }
 
+    // MARK: Markdown (#42)
+
+    /// Decides how the file on screen is shown, when a document arrives or leaves.
+    fn refresh_markdown(&mut self) {
+        self.markdown_mode = match (&self.request, self.canvas.document()) {
+            (Some(request), Some(doc)) if matches!(doc.content, Content::Text) && is_markdown(&request.path) => {
+                Some(if doc.is_plain_file { self.markdown_views.0 } else { self.markdown_views.1 })
+            }
+            _ => None,
+        };
+        // The same file read again keeps its rendered view, with its caret and where it was scrolled to.
+        let file = self.request.as_ref().filter(|_| self.markdown_mode.is_some()).map(|r| (r.root.clone(), r.path.clone()));
+        if file != self.markdown_file {
+            self.markdown_file = file;
+            self.markdown_top = None;
+            self.markdown_led = false;
+            self.markdown = None;
+        }
+    }
+
+    /// Shows the Markdown file on screen another way. Returns whether it is a plain file (and not a comparison),
+    /// for the settings, which keep a view for each; None when no Markdown is on screen.
+    pub fn set_markdown_mode(&mut self, mode: MarkdownMode) -> Option<bool> {
+        let current = self.markdown_mode?;
+        let plain = self.canvas.document().is_some_and(|d| d.is_plain_file);
+        if plain {
+            self.markdown_views.0 = mode;
+        } else {
+            self.markdown_views.1 = mode;
+        }
+        if mode == current {
+            return Some(plain);
+        }
+        // Where the reader was stays in view.
+        let top = match (&self.markdown, current) {
+            (Some(view), MarkdownMode::Rendered) => view.top_line_position(),
+            _ => self.canvas.top_line_position(),
+        };
+        self.canvas.scroll_to_line_top_later(top.0, top.1);
+        if let Some(view) = self.markdown.as_mut() {
+            view.scroll_to_line(top.0, top.1);
+        }
+        self.markdown_top = Some(top);
+        self.markdown_led = true;
+    
+        self.markdown_mode = Some(mode);
+        Some(plain)
+    }
+
+    /// Makes the rendered view of the Markdown on screen if it is shown that way and there is none yet, and lets
+    /// it go when it is not.
+    pub fn prepare_markdown(&mut self, theme: &crate::theme::Theme) {
+        if !self.markdown_mode.is_some_and(|mode| mode != MarkdownMode::Source) {
+            self.markdown = None;
+            return;
+        }
+        if self.markdown.is_some() {
+            return;
+        }
+        let Some(request) = &self.request else { return };
+        let mut view = Box::new(MarkdownView::new(theme));
+        // Pictures are read from this computer; a repository on another one has none here.
+        let local = !crate::core::ssh::is_remote(&request.root);
+        let folder = request.root.join(&request.path).parent().map(Path::to_path_buf);
+        view.reset(folder.filter(|_| local), local.then(|| request.root.clone()));
+        // Shown in the place of the code, or beside it, it starts where the code was read.
+        if let Some((line, fraction)) = self.markdown_top {
+            view.scroll_to_line(line, fraction);
+        }
+        self.markdown = Some(view);
+    }
+
+    /// The rendered view and the code view beside it scroll together: whichever moved, the other follows.
+    /// Called between showing the one and the other.
+    pub fn markdown_follows_canvas(&mut self) {
+        if self.markdown_mode != Some(MarkdownMode::Split) {
+            return;
+        }
+        let top = self.canvas.top_line_position();
+        if std::mem::take(&mut self.markdown_led) {
+            self.markdown_top = Some(top);
+        } else if self.markdown_top != Some(top) {
+            self.markdown_top = Some(top);
+            if let Some(view) = self.markdown.as_mut() {
+                view.scroll_to_line(top.0, top.1);
+            }
+        }
+    }
+
+    pub fn canvas_follows_markdown(&mut self) {
+        let Some(view) = self.markdown.as_ref() else { return };
+        let (line, fraction) = view.top_line_position();
+        if self.markdown_mode == Some(MarkdownMode::Split) {
+            self.canvas.scroll_to_line_top(line, fraction);
+            // Where it got to, which is not always where it was sent (the end of the text stops it).
+            self.markdown_top = Some(self.canvas.top_line_position());
+        }
+    }
+
+    /// Brings a line of the new side into view in the rendered view, with the caret on it when that view is all
+    /// that shows (beside the code view it follows that one).
+    fn reveal_in_markdown(&mut self, line: usize) {
+        if let (Some(view), Some(MarkdownMode::Rendered)) = (self.markdown.as_mut(), self.markdown_mode) {
+            view.reveal_line(line, true);
+        }
+    }
+
+    /// A link of the Markdown on screen was clicked: the web opens in the browser, a file of the repository here.
+    pub fn open_markdown_link(&mut self, link: &str) {
+        let Some(request) = &self.request else { return };
+        match link_target(&request.path, link) {
+            Some(LinkTarget::Address(address)) => self.events.push(ViewerEvent::OpenAddress(address)),
+            Some(LinkTarget::File(path)) => self.events.push(ViewerEvent::OpenRepositoryFile(path)),
+            None => {}
+        }
+    }
+
     // MARK: Navigation
 
     /// Scrolls to a 1-based line of the new side and tints it.
@@ -474,6 +619,7 @@ impl Viewer {
             return;
         }
         self.canvas.reveal_line_later(line);
+        self.reveal_in_markdown(line.saturating_sub(1));
         self.detached_from_focus = true;
     }
 
@@ -506,6 +652,9 @@ impl Viewer {
     pub fn focus(&mut self, index: usize, animated: bool) {
         self.detached_from_focus = false;
         self.canvas.focus_hunk(index, animated);
+        if let Some(line) = self.canvas.document().and_then(|d| d.hunks().get(index)).map(|h| h.right_start) {
+            self.reveal_in_markdown(line);
+        }
     }
 
     /// At the last change the first press only hints; a second press moves to the next file.
@@ -1389,7 +1538,8 @@ pub fn find_all(line: &str, query: &str, insensitive: bool) -> Vec<Range<usize>>
 
 #[cfg(test)]
 mod tests {
-    use super::find_all;
+    use super::*;
+    use crate::core::diff::TextBuffer;
 
     #[test]
     fn smart_case_find() {
@@ -1398,5 +1548,80 @@ mod tests {
         assert_eq!(find_all("中文 中文", "中文", true), vec![0..6, 7..13]);
         assert_eq!(find_all("aaa", "aa", false), vec![0..2]);
         assert!(find_all("abc", "", true).is_empty());
+    }
+
+    /// Markdown (#42) opens as it reads, a comparison of it as text; each keeps the view last picked for it, and
+    /// the rendered view exists only while something is shown in it.
+    #[test]
+    fn markdown_is_shown_as_it_reads_or_as_text() {
+        let request = |path: &str| DiffRequest {
+            root: PathBuf::from("/nowhere"),
+            path: path.to_string(),
+            old_path: None,
+            kind: None,
+            source: Source::File,
+            ignore_whitespace: false,
+            index_version: None,
+        };
+        let doc = |plain: bool| {
+            let lines = vec!["# Title".to_string(), String::new(), "Text.".to_string()];
+            let mut doc = DiffDocument::new(TextBuffer::new(Vec::new()), TextBuffer::new(lines), Vec::new(), crate::core::syntax::detect("a.md"));
+            doc.is_plain_file = plain;
+            doc
+        };
+        let theme = crate::theme::Theme::new(crate::theme_file::builtin("default").unwrap(), false, 13.0, 13.0);
+        let mut viewer = Viewer { request: Some(request("docs/guide.md")), ..Default::default() };
+        viewer.apply(doc(true), false);
+        assert_eq!(viewer.markdown_mode, Some(MarkdownMode::Rendered));
+        viewer.prepare_markdown(&theme);
+        assert!(viewer.markdown.is_some());
+
+        // The same file read again keeps its view (and so its caret and where it was scrolled to).
+        let view = viewer.markdown.as_deref().map(|v| v as *const MarkdownView);
+        viewer.apply(doc(true), true);
+        viewer.prepare_markdown(&theme);
+        assert_eq!(viewer.markdown.as_deref().map(|v| v as *const MarkdownView), view);
+
+        // A comparison is text until asked otherwise, and remembers what was asked.
+        viewer.request = Some(request("README.md"));
+        viewer.apply(doc(false), false);
+        assert_eq!(viewer.markdown_mode, Some(MarkdownMode::Source));
+        viewer.prepare_markdown(&theme);
+        assert!(viewer.markdown.is_none());
+        assert_eq!(viewer.set_markdown_mode(MarkdownMode::Split), Some(false));
+        viewer.prepare_markdown(&theme);
+        assert!(viewer.markdown.is_some());
+        viewer.request = Some(request("docs/guide.md"));
+        viewer.apply(doc(true), false);
+        assert_eq!(viewer.markdown_mode, Some(MarkdownMode::Rendered));
+        viewer.request = Some(request("CHANGELOG.markdown"));
+        viewer.apply(doc(false), false);
+        assert_eq!(viewer.markdown_mode, Some(MarkdownMode::Split));
+        assert_eq!(viewer.markdown_views, (MarkdownMode::Rendered, MarkdownMode::Split));
+
+        // Any other file is text, with nothing to switch and no view kept for it.
+        viewer.request = Some(request("src/main.rs"));
+        viewer.apply(doc(true), false);
+        assert_eq!(viewer.markdown_mode, None);
+        assert_eq!(viewer.set_markdown_mode(MarkdownMode::Rendered), None);
+        viewer.prepare_markdown(&theme);
+        assert!(viewer.markdown.is_none());
+
+        // A link leads to the web or to a file of the repository.
+        viewer.request = Some(request("docs/guide.md"));
+        viewer.events.clear();
+        viewer.open_markdown_link("../README.md#install");
+        viewer.open_markdown_link("https://example.com");
+        viewer.open_markdown_link("#top");
+        let led: Vec<String> = viewer
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                ViewerEvent::OpenRepositoryFile(path) => Some(format!("file {path}")),
+                ViewerEvent::OpenAddress(address) => Some(format!("address {address}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(led, ["file README.md", "address https://example.com"]);
     }
 }

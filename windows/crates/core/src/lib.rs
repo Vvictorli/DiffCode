@@ -12,6 +12,7 @@ pub mod host;
 pub mod remote;
 pub mod remote_config;
 pub mod syntax;
+pub mod markdown;
 pub mod text_editing;
 pub mod diff;
 pub mod working_tree;

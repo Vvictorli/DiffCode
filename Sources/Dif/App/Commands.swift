@@ -143,6 +143,9 @@ extension AppStore {
             AppCommand(id: "view.fold", title: L("Collapse Unchanged Lines", "折叠未变更的行"), symbol: "arrow.down.and.line.horizontal.and.arrow.up",
                        group: .view) { viewer.toggleFolding() },
             AppCommand(id: "view.wrap", title: L("Soft-Wrap Lines", "自动换行"), symbol: "arrow.turn.down.left", group: .view) { viewer.toggleWrap() },
+            AppCommand(id: "view.markdown", title: L("Switch Markdown View: Rendered / Side by Side / Source", "切换 Markdown 视图：渲染 / 并排 / 源码"),
+                       symbol: "doc.richtext", group: .view, key: "m", modifiers: [.command, .shift],
+                       isEnabled: { viewer.markdownMode != nil }) { viewer.cycleMarkdownMode() },
             AppCommand(id: "view.flat", title: L("Toggle Tree / Flat List", "切换 目录树 / 平铺列表"), symbol: "list.bullet", group: .view) { [weak self] in
                 guard let self else { return }
                 self.settings.flatList.toggle()

@@ -112,6 +112,9 @@ final class Settings {
     var ignoreWhitespace: Bool
     /// Soft-wrap long lines in the viewer instead of scrolling sideways.
     var wrapLines: Bool
+    /// How a Markdown file is shown (#42): on its own, and as a diff. `MarkdownMode` raw values.
+    var markdownFileView: String
+    var markdownDiffView: String
     /// Fold unchanged code in the viewer, leaving `foldContext` lines around each change (#22).
     var foldUnchanged: Bool
     var foldContext: Int
@@ -169,6 +172,8 @@ final class Settings {
         unified = defaults.bool(forKey: "unified")
         ignoreWhitespace = defaults.bool(forKey: "ignoreWhitespace")
         wrapLines = defaults.bool(forKey: "wrapLines")
+        markdownFileView = defaults.string(forKey: "markdownFileView") ?? "rendered"
+        markdownDiffView = defaults.string(forKey: "markdownDiffView") ?? "source"
         foldUnchanged = defaults.bool(forKey: "foldUnchanged")
         foldContext = min(Self.foldContextRange.upperBound,
                           max(Self.foldContextRange.lowerBound, defaults.object(forKey: "foldContext") as? Int ?? 3))
@@ -209,6 +214,8 @@ final class Settings {
         defaults.set(unified, forKey: "unified")
         defaults.set(ignoreWhitespace, forKey: "ignoreWhitespace")
         defaults.set(wrapLines, forKey: "wrapLines")
+        defaults.set(markdownFileView, forKey: "markdownFileView")
+        defaults.set(markdownDiffView, forKey: "markdownDiffView")
         defaults.set(foldUnchanged, forKey: "foldUnchanged")
         defaults.set(foldContext, forKey: "foldContext")
         defaults.set(flatList, forKey: "flatList")

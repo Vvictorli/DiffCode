@@ -1,0 +1,598 @@
+=== paragraphs and blank lines
+One line.
+Second line of the same paragraph.
+
+Another paragraph.
+--->
+para q0 l0 «One line.»
+para q0 l0 «Second line of the same paragraph.»
+blank q0 l0 «»
+para q0 l0 «Another paragraph.»
+
+=== atx headings
+# Title
+## Second level ##
+###### Six
+####### seven is a paragraph
+#hashtag
+#
+  ### indented   
+--->
+h1 marker«# » closing«» q0 l0 «Title»
+h2 marker«## » closing« ##» q0 l0 «Second level ##»
+h6 marker«###### » closing«» q0 l0 «Six»
+para q0 l0 «####### seven is a paragraph»
+para q0 l0 «#hashtag»
+h1 marker«#» closing«» q0 l0 «»
+h3 marker«  ### » closing«   » q0 l0 «indented   »
+  heading line 0 level 1 «Title»
+  heading line 1 level 2 «Second level»
+  heading line 2 level 6 «Six»
+  heading line 5 level 1 «»
+  heading line 6 level 3 «indented»
+
+=== setext headings
+Title
+=====
+
+Second
+------
+not a heading
+--->
+h1 marker«» closing«» q0 l0 «Title»
+setext1 q0 l0 «=====»
+blank q0 l0 «»
+h2 marker«» closing«» q0 l0 «Second»
+setext2 q0 l0 «------»
+para q0 l0 «not a heading»
+  heading line 0 level 1 «Title»
+  heading line 3 level 2 «Second»
+
+=== emphasis
+*emphasis* and **strong** and ***both*** and _under_ and __strong__
+snake_case_word stays, 2*3*4 is emphasis
+** not strong ** and * not em *
+**bold with `code` inside**
+--->
+para q0 l0 «*emphasis* and **strong** and ***both*** and _under_ and __strong__»
+para q0 l0 «snake_case_word stays, 2*3*4 is emphasis»
+para q0 l0 «** not strong ** and * not em *»
+para q0 l0 «**bold with `code` inside**»
+  emphasis «*emphasis*» open«*» close«*»
+  strong «**strong**» open«**» close«**»
+  emphasis «***both***» open«*» close«*»
+  strong «**both**» open«**» close«**»
+  emphasis «_under_» open«_» close«_»
+  strong «__strong__» open«__» close«__»
+  emphasis «*3*» open«*» close«*»
+  strong «**bold with `code` inside**» open«**» close«**»
+  code «`code`» open«`» close«`»
+
+=== emphasis next to chinese
+**注意：**这里是正文
+这是**“引号”**文本，中文**加粗**中文
+*斜体*和~~删除线~~
+--->
+para q0 l0 «**注意：**这里是正文»
+para q0 l0 «这是**“引号”**文本，中文**加粗**中文»
+para q0 l0 «*斜体*和~~删除线~~»
+  strong «**注意：**» open«**» close«**»
+  strong «**“引号”**» open«**» close«**»
+  strong «**加粗**» open«**» close«**»
+  emphasis «*斜体*» open«*» close«*»
+  strike «~~删除线~~» open«~~» close«~~»
+
+=== strikethrough
+~~gone~~ and ~not~ and ~~~three~~~
+--->
+para q0 l0 «~~gone~~ and ~not~ and ~~~three~~~»
+  strike «~~gone~~» open«~~» close«~~»
+
+=== code spans
+`code` and ``with ` tick`` and `unclosed
+`*not emphasis*` and \`not code\`
+--->
+para q0 l0 «`code` and ``with ` tick`` and `unclosed»
+para q0 l0 «`*not emphasis*` and \`not code\`»
+  code «`code`» open«`» close«`»
+  code «``with ` tick``» open«``» close«``»
+  code «`unclosed
+`» open«`» close«`»
+  emphasis «*not emphasis*» open«*» close«*»
+  code «` and \`» open«`» close«`»
+  escape «\`» open«\» close«»
+
+=== escapes
+\*not emphasis\* and \\ and \a
+--->
+para q0 l0 «\*not emphasis\* and \\ and \a»
+  escape «\*» open«\» close«»
+  escape «\*» open«\» close«»
+  escape «\\» open«\» close«»
+
+=== links
+[text](https://example.com) and [with title](https://example.com "The title")
+[ref] and [text][ref] and [collapsed][] and [missing]
+<https://example.com/a> and <me@example.com> and https://example.com/path?x=1, www.example.com.
+[link with **bold**](page.md) and [a [nested] bracket](x)
+[spaces]( <a b.md> )
+
+[ref]: https://example.com/ref "Ref title"
+[collapsed]: /collapsed
+--->
+para q0 l0 «[text](https://example.com) and [with title](https://example.com "The title")»
+para q0 l0 «[ref] and [text][ref] and [collapsed][] and [missing]»
+para q0 l0 «<https://example.com/a> and <me@example.com> and https://example.com/path?x=1, www.example.com.»
+para q0 l0 «[link with **bold**](page.md) and [a [nested] bracket](x)»
+para q0 l0 «[spaces]( <a b.md> )»
+blank q0 l0 «»
+def q0 l0 «[ref]: https://example.com/ref "Ref title"»
+def q0 l0 «[collapsed]: /collapsed»
+  link «[text](https://example.com)» open«[» close«](https://example.com)» url=https://example.com
+  link «[with title](https://example.com "The title")» open«[» close«](https://example.com "The title")» url=https://example.com title=The title
+  link «[ref]» open«[» close«]» url=https://example.com/ref title=Ref title
+  link «[text][ref]» open«[» close«][ref]» url=https://example.com/ref title=Ref title
+  link «[collapsed][]» open«[» close«][]» url=/collapsed
+  autolink «<https://example.com/a>» open«<» close«>» url=https://example.com/a
+  autolink «<me@example.com>» open«<» close«>» url=mailto:me@example.com
+  autolink «https://example.com/path?x=1» open«» close«» url=https://example.com/path?x=1
+  autolink «www.example.com» open«» close«» url=http://www.example.com
+  link «[link with **bold**](page.md)» open«[» close«](page.md)» url=page.md
+  strong «**bold**» open«**» close«**»
+  link «[a [nested] bracket](x)» open«[» close«](x)» url=x
+  link «[spaces]( <a b.md> )» open«[» close«]( <a b.md> )» url=a b.md
+  reference collapsed url=/collapsed
+  reference ref url=https://example.com/ref title=Ref title
+
+=== bare links next to chinese
+详见https://example.com/页面。后面的文字
+(see https://example.com/a_(b))
+--->
+para q0 l0 «详见https://example.com/页面。后面的文字»
+para q0 l0 «(see https://example.com/a_(b))»
+  autolink «https://example.com/页面» open«» close«» url=https://example.com/页面
+  autolink «https://example.com/a_(b)» open«» close«» url=https://example.com/a_(b)
+
+=== images
+![alt text](images/pic.png "Title")
+An inline ![badge](https://img.shields.io/badge/a-b-blue.svg) image and [![linked](a.png)](https://example.com)
+![ref image][pic]
+
+[pic]: docs/pic.png
+--->
+para q0 l0 «![alt text](images/pic.png "Title")»
+para q0 l0 «An inline ![badge](https://img.shields.io/badge/a-b-blue.svg) image and [![linked](a.png)](https://example.com)»
+para q0 l0 «![ref image][pic]»
+blank q0 l0 «»
+def q0 l0 «[pic]: docs/pic.png»
+  image «![alt text](images/pic.png "Title")» open«![» close«](images/pic.png "Title")» url=images/pic.png title=Title
+  image «![badge](https://img.shields.io/badge/a-b-blue.svg)» open«![» close«](https://img.shields.io/badge/a-b-blue.svg)» url=https://img.shields.io/badge/a-b-blue.svg
+  link «[![linked](a.png)](https://example.com)» open«[» close«](https://example.com)» url=https://example.com
+  image «![linked](a.png)» open«![» close«](a.png)» url=a.png
+  image «![ref image][pic]» open«![» close«][pic]» url=docs/pic.png
+  reference pic url=docs/pic.png
+
+=== bullet lists
+- one
+- two
+  continued
+* other list
++ plus
+
+- loose
+
+- items
+--->
+para q0 l1 item«- » marker«-» «one»
+para q0 l1 item«- » marker«-» «two»
+para q0 l1 indent«  » «continued»
+para q0 l1 item«* » marker«*» «other list»
+para q0 l1 item«+ » marker«+» «plus»
+blank q0 l1 «»
+para q0 l1 item«- » marker«-» «loose»
+blank q0 l1 «»
+para q0 l1 item«- » marker«-» «items»
+
+=== nested lists
+- outer
+  - inner
+    - deepest
+  - inner two
+- outer two
+    1. ordered inside
+    2. second
+--->
+para q0 l1 item«- » marker«-» «outer»
+para q0 l2 indent«  » item«- » marker«-» «inner»
+para q0 l3 indent«  » indent«  » item«- » marker«-» «deepest»
+para q0 l2 indent«  » item«- » marker«-» «inner two»
+para q0 l1 item«- » marker«-» «outer two»
+para q0 l2 indent«  » item«  1. » marker«1.» #1 «ordered inside»
+para q0 l2 indent«  » item«  2. » marker«2.» #2 «second»
+
+=== ordered lists
+1. one
+2. two
+10) ten
+3.no space
+--->
+para q0 l1 item«1. » marker«1.» #1 «one»
+para q0 l1 item«2. » marker«2.» #2 «two»
+para q0 l1 item«10) » marker«10)» #10 «ten»
+para q0 l1 «3.no space»
+
+=== task lists
+- [ ] todo
+- [x] done
+- [X] also done
+* [ ]no space after box
+1. [ ] ordered task
+- [ ]
+--->
+para q0 l1 item«- [ ] » marker«-» task«[ ]» «todo»
+para q0 l1 item«- [x] » marker«-» task«[x]» checked «done»
+para q0 l1 item«- [X] » marker«-» task«[X]» checked «also done»
+para q0 l1 item«* » marker«*» «[ ]no space after box»
+para q0 l1 item«1. [ ] » marker«1.» #1 task«[ ]» «ordered task»
+blank q0 l1 item«- [ ]» marker«-» task«[ ]» «»
+
+=== list item paragraphs
+1. first
+
+   second paragraph of the item
+
+       code in the item
+2. next
+lazy line of next
+
+- a
+lazy continuation
+3. a sibling may have any number
+-
+- after an empty item
+--->
+para q0 l1 item«1. » marker«1.» #1 «first»
+blank q0 l1 «»
+para q0 l1 indent«   » «second paragraph of the item»
+blank q0 l1 «»
+code0 q0 l1 indent«   » «code in the item»
+para q0 l1 item«2. » marker«2.» #2 «next»
+para q0 l1 «lazy line of next»
+blank q0 l1 «»
+para q0 l1 item«- » marker«-» «a»
+para q0 l1 «lazy continuation»
+para q0 l1 item«3. » marker«3.» #3 «a sibling may have any number»
+blank q0 l1 item«-» marker«-» «»
+para q0 l1 item«- » marker«-» «after an empty item»
+  block0 indented lines 4..<5 language= closed
+
+=== list interrupting a paragraph
+Text
+- item starts
+
+Text
+2. does not start
+
+Text
+1. starts
+
+Text
+-
+not an empty item, an underline
+--->
+para q0 l0 «Text»
+para q0 l1 item«- » marker«-» «item starts»
+blank q0 l1 «»
+para q0 l0 «Text»
+para q0 l0 «2. does not start»
+blank q0 l0 «»
+para q0 l0 «Text»
+para q0 l1 item«1. » marker«1.» #1 «starts»
+blank q0 l1 «»
+h2 marker«» closing«» q0 l0 «Text»
+setext2 q0 l0 «-»
+para q0 l0 «not an empty item, an underline»
+  heading line 9 level 2 «Text»
+
+=== block quotes
+> quoted
+> second line
+lazy line
+
+> - list in quote
+>   continued
+> > nested quote
+>
+> back
+--->
+para q1 l0 quote«> » «quoted»
+para q1 l0 quote«> » «second line»
+para q1 l0 «lazy line»
+blank q0 l0 «»
+para q1 l1 quote«> » item«- » marker«-» «list in quote»
+para q1 l1 quote«> » indent«  » «continued»
+para q2 l0 quote«> » quote«> » «nested quote»
+blank q1 l0 quote«>» «»
+para q1 l0 quote«> » «back»
+
+=== fenced code
+```swift
+let x = 1 // *not emphasis*
+```
+~~~
+tilde fence
+```
+~~~
+````md
+```inner```
+````
+``` not `a` fence
+--->
+fence+0 q0 l0 «```swift»
+code0 q0 l0 «let x = 1 // *not emphasis*»
+fence-0 q0 l0 «```»
+fence+1 q0 l0 «~~~»
+code1 q0 l0 «tilde fence»
+code1 q0 l0 «```»
+fence-1 q0 l0 «~~~»
+fence+2 q0 l0 «````md»
+code2 q0 l0 «```inner```»
+fence-2 q0 l0 «````»
+para q0 l0 «``` not `a` fence»
+  code «`a`» open«`» close«`»
+  block0 fenced lines 0..<3 language=swift closed
+  block1 fenced lines 3..<7 language= closed
+  block2 fenced lines 7..<10 language=md closed
+
+=== unclosed fence
+```js
+runs to the end
+# not a heading
+--->
+fence+0 q0 l0 «```js»
+code0 q0 l0 «runs to the end»
+code0 q0 l0 «# not a heading»
+  block0 fenced lines 0..<3 language=js
+
+=== fence in a list
+- item
+  ```sh
+  echo hi
+  ```
+- next
+--->
+para q0 l1 item«- » marker«-» «item»
+fence+0 q0 l1 indent«  » «```sh»
+code0 q0 l1 indent«  » «echo hi»
+fence-0 q0 l1 indent«  » «```»
+para q0 l1 item«- » marker«-» «next»
+  block0 fenced lines 1..<4 language=sh closed
+
+=== indented code
+Paragraph
+    not code, a continuation
+
+    code line
+
+    more code
+
+after
+--->
+para q0 l0 «Paragraph»
+para q0 l0 «not code, a continuation»
+blank q0 l0 «»
+code0 q0 l0 «code line»
+code0 q0 l0 «»
+code0 q0 l0 «more code»
+blank q0 l0 «»
+para q0 l0 «after»
+  block0 indented lines 3..<6 language= closed
+
+=== thematic breaks
+---
+***
+_ _ _
+--
+- - -
+text
+***
+--->
+hr q0 l0 «---»
+hr q0 l0 «***»
+hr q0 l0 «_ _ _»
+para q0 l0 «--»
+hr q0 l0 «- - -»
+para q0 l0 «text»
+hr q0 l0 «***»
+
+=== tables
+| Name | Value |
+|------|:-----:|
+| a    | **1** |
+| b \| c | `x` |
+not a row? it is
+
+a | b
+--|--:
+1 | 2
+
+| only header |
+| no delimiter |
+--->
+th0 q0 l0 «| Name | Value |»
+tdelim0 q0 l0 «|------|:-----:|»
+tr0.1 q0 l0 «| a    | **1** |»
+tr0.2 q0 l0 «| b \| c | `x` |»
+tr0.3 q0 l0 «not a row? it is»
+blank q0 l0 «»
+th1 q0 l0 «a | b»
+tdelim1 q0 l0 «--|--:»
+tr1.1 q0 l0 «1 | 2»
+blank q0 l0 «»
+para q0 l0 «| only header |»
+para q0 l0 «| no delimiter |»
+  strong «**1**» open«**» close«**»
+  escape «\|» open«\» close«»
+  code «`x`» open«`» close«`»
+  table0 lines 0..<5 none,center
+    «Name» «Value»
+    «a» «**1**»
+    «b \| c» «`x`»
+    «not a row? it is»
+  table1 lines 6..<9 none,right
+    «a» «b»
+    «1» «2»
+
+=== table needs matching columns
+| a | b |
+|---|
+| 1 | 2 |
+--->
+para q0 l0 «| a | b |»
+para q0 l0 «|---|»
+para q0 l0 «| 1 | 2 |»
+
+=== html
+<p align="center">
+  <img src="docs/icon.png" width="128" alt="The icon">
+</p>
+
+<h1 align="center">Title</h1>
+
+Text with <b>bold</b>, <br> and <kbd>⌘</kbd><kbd>K</kbd> and <a href="https://example.com">a link</a>.
+
+<!-- a comment -->
+<details>
+<summary>More</summary>
+
+Inside *details*.
+
+</details>
+1 < 2 and a<b>c
+--->
+html1 q0 l0 «<p align="center">»
+html1 q0 l0 «<img src="docs/icon.png" width="128" alt="The icon">»
+html1 q0 l0 «</p>»
+blank q0 l0 «»
+html2 q0 l0 «<h1 align="center">Title</h1>»
+blank q0 l0 «»
+para q0 l0 «Text with <b>bold</b>, <br> and <kbd>⌘</kbd><kbd>K</kbd> and <a href="https://example.com">a link</a>.»
+blank q0 l0 «»
+html3 q0 l0 «<!-- a comment -->»
+html4 q0 l0 «<details>»
+html4 q0 l0 «<summary>More</summary>»
+blank q0 l0 «»
+para q0 l0 «Inside *details*.»
+blank q0 l0 «»
+html5 q0 l0 «</details>»
+html5 q0 l0 «1 < 2 and a<b>c»
+  html «<p align="center">» open«» close«» tag=p align=center
+  html «<img src="docs/icon.png" width="128" alt="The icon">» open«» close«» tag=img alt=The icon src=docs/icon.png width=128
+  html «</p>» open«» close«» tag=/p
+  html «<h1 align="center">» open«» close«» tag=h1 align=center
+  html «</h1>» open«» close«» tag=/h1
+  html «<b>» open«» close«» tag=b
+  html «</b>» open«» close«» tag=/b
+  html «<br>» open«» close«» tag=br
+  html «<kbd>» open«» close«» tag=kbd
+  html «</kbd>» open«» close«» tag=/kbd
+  html «<kbd>» open«» close«» tag=kbd
+  html «</kbd>» open«» close«» tag=/kbd
+  html «<a href="https://example.com">» open«» close«» tag=a href=https://example.com
+  html «</a>» open«» close«» tag=/a
+  html «<!-- a comment -->» open«» close«» tag=!--/
+  html «<details>» open«» close«» tag=details
+  html «<summary>» open«» close«» tag=summary
+  html «</summary>» open«» close«» tag=/summary
+  emphasis «*details*» open«*» close«*»
+  html «</details>» open«» close«» tag=/details
+  html «<b>» open«» close«» tag=b
+
+=== front matter
+---
+title: Hello
+tags: [a, b]
+---
+# Heading
+---
+--->
+fence+0 q0 l0 «---»
+code0 q0 l0 «title: Hello»
+code0 q0 l0 «tags: [a, b]»
+fence-0 q0 l0 «---»
+h1 marker«# » closing«» q0 l0 «Heading»
+hr q0 l0 «---»
+  block0 frontMatter lines 0..<4 language=yaml closed
+  heading line 4 level 1 «Heading»
+
+=== no front matter without an end
+---
+title: Hello
+--->
+hr q0 l0 «---»
+para q0 l0 «title: Hello»
+
+=== footnotes
+Text with a note[^1] and another[^note].
+
+[^1]: The first note.
+[^note]: The *second* note.
+--->
+para q0 l0 «Text with a note[^1] and another[^note].»
+blank q0 l0 «»
+fn marker«[^1]: » q0 l0 «The first note.»
+fn marker«[^note]: » q0 l0 «The *second* note.»
+  footnote «[^1]» open«» close«»
+  footnote «[^note]» open«» close«»
+  emphasis «*second*» open«*» close«*»
+
+=== math
+Inline $x^2$ and $$y$$ but $5 and $6 are prices.
+
+$$
+\frac{a}{b}
+$$
+--->
+para q0 l0 «Inline $x^2$ and $$y$$ but $5 and $6 are prices.»
+blank q0 l0 «»
+fence+0 q0 l0 «$$»
+code0 q0 l0 «\frac{a}{b}»
+fence-0 q0 l0 «$$»
+  math «$x^2$» open«$» close«$»
+  math «$$y$$» open«$$» close«$$»
+  block0 math lines 2..<5 language=latex closed
+
+=== hard cases
+*a **b* c**
+**a *b** c*
+[a](b
+![unclosed
+<notatag
+a ] b [ c
+****
+__init__
+--->
+para q0 l0 «*a **b* c**»
+para q0 l0 «**a *b** c*»
+para q0 l0 «[a](b»
+para q0 l0 «![unclosed»
+para q0 l0 «<notatag»
+para q0 l0 «a ] b [ c»
+hr q0 l0 «****»
+para q0 l0 «__init__»
+  emphasis «*a **b* c**» open«*» close«*»
+  emphasis «**b* c*» open«*» close«*»
+  emphasis «*b*» open«*» close«*»
+  emphasis «**a *b** c*» open«*» close«*»
+  emphasis «*a *b**» open«*» close«*»
+  emphasis «*b*» open«*» close«*»
+  strong «__init__» open«__» close«__»
+
+=== crlf
+# Title
+text
+--->
+h1 marker«# » closing«» q0 l0 «Title»
+para q0 l0 «text»
+  heading line 0 level 1 «Title»
+

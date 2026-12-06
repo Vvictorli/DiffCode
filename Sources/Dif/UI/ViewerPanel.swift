@@ -13,6 +13,23 @@ struct CanvasHost: NSViewRepresentable {
     func updateNSView(_ view: CodeScrollContainer, context: Context) {}
 }
 
+/// Hosts the rendered view of a Markdown file (#42). It is made when a Markdown file is first shown as it reads and
+/// let go when the viewer shows something else, so that files of other kinds pay nothing for it.
+struct MarkdownHost: NSViewRepresentable {
+    var settings: Settings
+    var attach: (MarkdownView) -> Void
+
+    func makeNSView(context: Context) -> MarkdownView {
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let view = MarkdownView(theme: MarkdownTheme(dark: dark),
+                                metrics: MarkdownMetrics(codeSize: settings.fontSize, codeFamily: settings.codeFontFamily))
+        attach(view)
+        return view
+    }
+
+    func updateNSView(_ view: MarkdownView, context: Context) {}
+}
+
 /// Right column: the diff or file viewer.
 struct ViewerPanel: View {
     let project: Project
@@ -27,15 +44,34 @@ struct ViewerPanel: View {
                 ConflictBar(project: project, path: request.path)
             }
             if viewer.findVisible { FindBar() }
-            if let doc = viewer.document, case .text = doc.content, !doc.isPlainFile {
-                PaneTitles(left: doc.leftTitle, right: doc.rightTitle, unified: store.settings.unified, dividerX: viewer.dividerX)
-            }
-            ZStack {
-                // Always mounted, so switching between a diff and an image never rebuilds the canvas.
-                CanvasHost { viewer.attach($0) }
-                overlay(viewer)
-                if let hover = viewer.annotationHover {
-                    AnnotationCard(hover: hover, lineHeight: (store.settings.fontSize * 1.5).rounded())
+            GeometryReader { geometry in
+                // A Markdown file can show as it reads (#42): alone, in the place of its text, or beside it.
+                let mode = viewer.markdownMode ?? .source
+                let width = geometry.size.width
+                let rendered = mode == .rendered ? width : mode == .split ? (width / 2).rounded() : 0
+                ZStack(alignment: .topLeading) {
+                    VStack(spacing: 0) {
+                        if let doc = viewer.document, case .text = doc.content, !doc.isPlainFile, mode != .rendered {
+                            PaneTitles(left: doc.leftTitle, right: doc.rightTitle, unified: store.settings.unified, dividerX: viewer.dividerX)
+                        }
+                        ZStack {
+                            // Always mounted, so switching between a diff and an image never rebuilds the canvas.
+                            CanvasHost { viewer.attach($0) }
+                            overlay(viewer)
+                            if let hover = viewer.annotationHover {
+                                AnnotationCard(hover: hover, lineHeight: (store.settings.fontSize * 1.5).rounded())
+                            }
+                        }
+                    }
+                    .frame(width: mode == .split ? width - rendered : width)
+                    if mode != .source {
+                        MarkdownHost(settings: store.settings) { viewer.attachMarkdown($0) }
+                            .frame(width: rendered)
+                            .overlay(alignment: .leading) {
+                                if mode == .split { Rectangle().fill(Color.difHairline).frame(width: 1) }
+                            }
+                            .offset(x: width - rendered)
+                    }
                 }
             }
         }
@@ -201,10 +237,21 @@ private struct ViewerHeader: View {
                         .fixedSize()
                         .help(L("Time to load, diff and highlight this file", "加载、比较并高亮这个文件所用的时间"))
                 }
+                if let mode = viewer.markdownMode, shed < .buttons {
+                    // How a Markdown file shows (#42): its text, both, or as it reads.
+                    IconButton(symbol: "chevron.left.forwardslash.chevron.right", help: L("Markdown Source", "Markdown 源码"),
+                               isActive: mode == .source, size: 11.5) { viewer.setMarkdownMode(.source) }
+                    IconButton(symbol: "rectangle.split.2x1.fill", help: L("Source and Rendered Side by Side", "源码与渲染并排"),
+                               isActive: mode == .split, size: 12.5) { viewer.setMarkdownMode(.split) }
+                    IconButton(symbol: "doc.richtext", help: L("Rendered · edit as it reads (⇧⌘M switches)", "渲染视图 · 所见即所得地编辑（⇧⌘M 切换）"),
+                               isActive: mode == .rendered, size: 12.5) { viewer.setMarkdownMode(.rendered) }
+                    Divider().frame(height: 14)
+                }
+                let showsCode = viewer.markdownMode != .rendered
                 if viewer.isTextDocument, viewer.document?.isPlainFile == false, shed < .buttons {
                     IconButton(symbol: "arrow.up", help: L("Previous Difference (⇧F7)", "上一处差异 (⇧F7)")) { viewer.stepDifference(-1) }
                     IconButton(symbol: "arrow.down", help: L("Next Difference (F7)", "下一处差异 (F7)")) { viewer.stepDifference(1) }
-                    if shed < .toggles {
+                    if shed < .toggles, showsCode {
                         Divider().frame(height: 14)
                         IconButton(symbol: "rectangle.split.2x1", help: L("Side-by-Side (⌥⌘V)", "并排视图 (⌥⌘V)"), isActive: !store.settings.unified) {
                             if store.settings.unified { viewer.toggleUnified() }
@@ -218,7 +265,7 @@ private struct ViewerHeader: View {
                     }
                     Divider().frame(height: 14)
                 }
-                if viewer.isTextDocument, shed < .buttons {
+                if viewer.isTextDocument, shed < .buttons, showsCode {
                     if viewer.isDiff {
                         IconButton(symbol: "arrow.down.and.line.horizontal.and.arrow.up",
                                    help: L("Collapse Unchanged Lines", "折叠未变更的行"), isActive: store.settings.foldUnchanged, size: 12.5) {
@@ -229,7 +276,7 @@ private struct ViewerHeader: View {
                         viewer.toggleWrap()
                     }
                 }
-                if viewer.isTextDocument, shed < .buttons {
+                if viewer.isTextDocument, shed < .buttons, showsCode {
                     let available = viewer.annotating || viewer.canAnnotate
                     IconButton(symbol: "person.text.rectangle", help: L("Annotate with Git Blame", "逐行追溯 (Blame)：每行最后由谁在何时修改"),
                                isActive: viewer.annotating, size: 12.5) {

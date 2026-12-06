@@ -588,6 +588,57 @@ impl CodeCanvas {
         self.replace_text(from, to, text, EditKind::Other, caret);
     }
 
+    // MARK: The text's other view (rendered Markdown, #42)
+
+    /// The caret was moved in the rendered view: this one follows, so that what works from the caret (opening the
+    /// file in an editor at its line) works from either, and a run of typing ends where the caret is moved away.
+    pub fn set_rendered_selection(&mut self, anchor: TextPosition, head: TextPosition) {
+        let Some(editor) = self.editor.as_mut() else { return };
+        if editor.marked().is_some() {
+            return;
+        }
+        editor.close_group();
+        self.set_selection(anchor, head);
+        self.goal_x = None;
+    }
+
+    /// A change made in the rendered view, recorded as the same change typed here would be. `before` is that
+    /// view's selection before the change, which undo comes back to.
+    pub fn apply_rendered_edit(&mut self, from: TextPosition, to: TextPosition, text: &str, kind: EditKind, before: Selection) -> bool {
+        if self.editor.is_none() {
+            return false;
+        }
+        self.commit_composition();
+        self.set_selection(before.anchor, before.head);
+        if self.edit_selection().is_none() {
+            return false;
+        }
+        self.replace_text(from, to, text, kind, None).is_some()
+    }
+
+    /// The rendered view has the keyboard and keeps the caret in sight itself: this one stays where it is, or
+    /// where that one leads it.
+    pub fn leave_caret_to_rendered(&mut self) {
+        self.reveal_pending = false;
+    }
+
+    /// What the canvas has to tell since it was last shown: while another view of the text is all that shows, it
+    /// is asked for here.
+    pub fn take_actions(&mut self) -> Vec<CanvasAction> {
+        std::mem::take(&mut self.actions)
+    }
+
+    /// What an input method is composing while the rendered view has the keyboard; the caret here is where that
+    /// view's is.
+    pub fn compose(&mut self, text: &str, caret: Option<usize>) -> bool {
+        self.handle_preedit(text, caret)
+    }
+
+    /// Text from the keyboard or an input method while the rendered view has the keyboard: ends a composition.
+    pub fn commit_text(&mut self, text: &str) -> bool {
+        self.handle_text(text)
+    }
+
     /// Typed text, over the selection if there is one.
     fn type_text(&mut self, text: &str) {
         let Some(sel) = self.edit_selection() else { return };

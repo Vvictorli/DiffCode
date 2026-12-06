@@ -186,6 +186,14 @@ pub fn commands(app: &App) -> Vec<Command> {
             .sep(),
         Command::new("view.whitespace", l("Ignore Whitespace", "忽略空白差异"), Icon::TextWholeWord, View, |a| a.toggle_whitespace())
             .key(Char('w'), CTRL_ALT),
+        Command::new(
+            "view.markdown",
+            l("Switch Markdown View: Rendered / Side by Side / Source", "切换 Markdown 视图：渲染 / 并排 / 源码"),
+            Icon::DocumentText,
+            View,
+            |a| a.cycle_markdown_mode(),
+        )
+        .key(Char('m'), CTRL_SHIFT),
         Command::new("view.wrap", l("Soft-Wrap Lines", "自动换行"), Icon::TextWrap, View, |a| a.toggle_wrap()),
         Command::new("view.fold", l("Collapse Unchanged Lines", "折叠未变更的行"), Icon::ArrowMinimizeVertical, View, |a| a.toggle_folding()),
         Command::new("view.flat", l("Toggle Tree / Flat List", "切换 目录树 / 平铺列表"), Icon::List, View, |a| {
@@ -354,7 +362,7 @@ pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
         return;
     }
     let in_text = ui.focus_is_text();
-    let in_editor = app.focus == Some(ids::canvas()) && app.viewer.canvas.editor.is_some();
+    let in_editor = app.viewer_has_focus() && app.viewer.canvas.editor.is_some();
     match (key, mods) {
         // In text, Ctrl+Z is the text's own; in the editor, its undo first, then the last rollback or delete.
         (Key::Char('z'), CTRL) => {

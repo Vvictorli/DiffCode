@@ -3045,6 +3045,23 @@ final class CodeCanvasView: NSView {
     }
 
     /// 1-based line number of the selection start (or the top visible line) on the new side.
+    /// The line of the right side at the top of the view, and how far into it the top is (0 up to 1), for the
+    /// rendered view beside this one to follow (#42). A row of removed lines stands for the next line still there.
+    func topLinePosition() -> (line: Int, fraction: CGFloat) {
+        guard let doc = document, !doc.right.lines.isEmpty else { return (0, 0) }
+        let scroll = resolveScroll()
+        let count = paneRowCount(.right)
+        var row = min(max(0, rowAt(.right, y: scroll.right)), max(0, count - 1))
+        let height = max(1, rowY(.right, row + 1) - rowY(.right, row))
+        var fraction = (scroll.right - rowY(.right, row)) / height
+        while row < count - 1, let found = source(pane: .right, row: row), found.side != .right {
+            row += 1
+            fraction = 0
+        }
+        guard let found = source(pane: .right, row: row), found.side == .right else { return (doc.right.lines.count - 1, 0) }
+        return (found.line, min(max(fraction, 0), 0.999))
+    }
+
     func currentLineNumber() -> Int {
         if let sel = selection, let src = source(pane: sel.pane, row: sel.lower.row) { return src.line + 1 }
         let scroll = resolveScroll()
@@ -3262,6 +3279,8 @@ final class CodeScrollContainer: NSView {
     private var animationTimer: Timer?
     /// Called when the user scrolls by hand, so keyboard navigation can re-anchor to the viewport.
     var onUserScroll: (() -> Void)?
+    /// Called whenever the view shows another part of the text, for a view beside it to follow.
+    var onScrolled: (() -> Void)?
     /// Where the left side now ends (nil unless side by side), for the titles above the sides to follow.
     var onDividerPlaced: ((CGFloat?) -> Void)?
 
@@ -3346,6 +3365,7 @@ final class CodeScrollContainer: NSView {
 
     @objc private func clipBoundsChanged() {
         canvas.scrollOrigin = scrollView.contentView.bounds.origin
+        onScrolled?()
     }
 
     @objc private func liveScrollStarted() {

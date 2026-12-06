@@ -68,6 +68,7 @@ extension ViewerModel {
         diffTask?.cancel()
         diffTask = nil
         if let editor {
+            markdownView?.textView.commitComposition()
             container?.canvas.commitComposition()
             let key = Self.historyKey(editor.root, editor.path)
             if let history = editor.history {
@@ -109,6 +110,7 @@ extension ViewerModel {
     // MARK: Canvas
 
     func canvasDidEdit(_ canvas: CodeCanvasView) {
+        syncMarkdown(takingCaret: true)
         updateDirty()
         refreshConflicts()
         if let doc = document, hunkCount != doc.hunks.count { hunkCount = doc.hunks.count }
@@ -125,7 +127,7 @@ extension ViewerModel {
         let timer = Timer(timeInterval: Self.saveDelay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let editor = self.editor else { return }
-                if editor.marked != nil { self.scheduleSave(); return }
+                if editor.marked != nil || self.markdownView?.textView.hasMarkedText() == true { self.scheduleSave(); return }
                 self.saveEdits()
             }
         }
@@ -153,6 +155,7 @@ extension ViewerModel {
         saveTimer?.invalidate()
         saveTimer = nil
         guard let editor, let request else { return true }
+        markdownView?.textView.commitComposition()
         container?.canvas.commitComposition()
         guard editor.isDirty else { return true }
         guard let data = editor.encoded() else {
@@ -280,6 +283,7 @@ extension ViewerModel {
         let caret = canvas.editSelection ?? (TextPosition(row: 0, column: 0), TextPosition(row: 0, column: 0))
         canvas.performEdit(anchorLine: caret.head.row) { [editor.takeDiskVersion(text, data: data, selection: caret)] }
         canvas.setSelection(caret)
+        syncMarkdown()
         updateDirty()
         if let doc = document, hunkCount != doc.hunks.count { hunkCount = doc.hunks.count }
         scheduleDiff()
@@ -352,6 +356,7 @@ extension ViewerModel {
                 self.container?.canvas.focusedHunk = nil
             }
             self.diffRevision += 1
+            self.syncMarkdown()
             self.onDocumentChanged?()
             if self.findVisible, !self.findQuery.isEmpty { self.runFind(reveal: false) }
         }
