@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.16.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.16.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>Markdown 页面上的公式。</b><code>$…$</code>、<code>$$…$$</code> 或 <code>math</code> 代码块里的 TeX 公式直接原生画出来：分数、根号、求和与积分、矩阵、<code>cases</code>、<code>aligned</code>，以及 <code>\tag{…}</code> 编号。光标放进公式，上方显示源码，公式随输入实时更新；写不对的公式用红色显示，并说明原因。</li>
+  <li><b>Mermaid 图。</b>流程图、时序图、类图、状态图、ER 图、饼图和甘特图都原生画出来，配色跟随页面的浅色或深色——背后同样没有浏览器引擎。光标放进去，同样显示源码、实时预览。</li>
+  <li><b>表格直接在格子里改。</b>点一下单元格就能输入。<kbd>⇥</kbd> / <kbd>⇧⇥</kbd> 到下一格、上一格（在最后一格按 <kbd>⇥</kbd> 加一行），<kbd>↩</kbd> 到下一行，方向键在格子之间移动、移出表格。右键单元格可以插入或删除行和列、设置对齐。</li>
+  <li><b>粘贴或拖入图片。</b>截图后直接 <kbd>⌘V</kbd>，图片存进文件旁边的 <code>assets/</code>，并在光标处插入链接；拖进页面的图片文件，在仓库里的直接链接原位置，仓库外的先复制进 <code>assets/</code>。网络图片在设置里选「加载」后才显示。「提交历史」里某次提交的 Markdown，显示的是那次提交里的图片。</li>
+  <li><b>大纲和导出。</b><kbd>⌘F12</kbd> 列出所有标题，可以过滤、跳转。「文件」菜单里的「导出为 HTML…」「导出为 PDF…」导出一份独立的文件，图片、公式和图都在里面。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Formulas on the Markdown page.</b> TeX math in <code>$…$</code>, <code>$$…$$</code> or a <code>math</code> block is drawn natively: fractions, roots, sums and integrals, matrices, <code>cases</code>, <code>aligned</code>, and numbers from <code>\tag{…}</code>. Put the caret in a formula and its source opens above it, with the formula following as you type; one that cannot be read shows in red, with why.</li>
+  <li><b>Mermaid diagrams.</b> Flowcharts, sequence, class, state, entity–relationship, pie and Gantt diagrams are drawn natively, in the page's colours, light or dark — with no browser engine behind them. The caret in one opens its source in the same way.</li>
+  <li><b>Type in a table's cells.</b> Click a cell and type. <kbd>⇥</kbd> and <kbd>⇧⇥</kbd> go to the next and previous cell (<kbd>⇥</kbd> in the last one adds a row), <kbd>↩</kbd> goes down, and the arrows move from cell to cell and out of the table. Right-click a cell to put in or take out rows and columns, or align a column.</li>
+  <li><b>Pictures, pasted or dropped.</b> Paste a screenshot with <kbd>⌘V</kbd> and it is saved in <code>assets/</code> beside the file and linked where the caret is; a picture file dropped on the page is linked where it is when it is in the repository, or copied into <code>assets/</code> first. Pictures on the web show once you choose <i>Load</i> for them in Settings. In the Log, a commit's Markdown shows that commit's own pictures.</li>
+  <li><b>Outline and export.</b> <kbd>⌘F12</kbd> lists the headings to filter and jump to. <i>Export as HTML…</i> and <i>Export as PDF…</i> in the File menu write a copy that stands on its own, pictures, formulas and diagrams included.</li>
+</ul>
+</body>
+</html>
