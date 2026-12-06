@@ -656,6 +656,7 @@ impl Painter for LinuxPainter<'_> {
 
     fn fill_ellipse(&mut self, center: Point, rx: f32, ry: f32, color: Color) {
         self.source(color);
+        self.cr.new_path();
         self.cr.save().ok();
         self.cr.translate(center.x as f64, center.y as f64);
         self.cr.scale(rx.max(0.0) as f64, ry.max(0.0) as f64);
@@ -667,6 +668,7 @@ impl Painter for LinuxPainter<'_> {
     fn stroke_ellipse(&mut self, center: Point, rx: f32, ry: f32, width: f32, color: Color) {
         self.source(color);
         self.cr.set_line_width(width as f64);
+        self.cr.new_path();
         self.cr.save().ok();
         self.cr.translate(center.x as f64, center.y as f64);
         self.cr.scale(rx.max(0.0) as f64, ry.max(0.0) as f64);
@@ -683,6 +685,9 @@ impl Painter for LinuxPainter<'_> {
         self.source(color);
         self.cr.move_to(origin.x as f64, (origin.y + l.pad) as f64);
         pangocairo::functions::show_layout(self.cr, &l.layout);
+        // The path is not part of what restore puts back: without this, the next arc would be joined to the
+        // text's corner by a line.
+        self.cr.new_path();
         self.cr.restore().ok();
     }
 
@@ -792,6 +797,30 @@ mod tests {
     #[test]
     fn clusters_are_where_the_carets_are() {
         crate::check_clusters(&LinuxBackend::new());
+    }
+
+    /// Something drawn after a text starts where it is drawn: a ring after a word is a ring, with no line from
+    /// the word to it (cairo keeps the point the text was drawn from).
+    #[test]
+    fn a_ring_drawn_after_text_is_only_a_ring() {
+        let backend = LinuxBackend::new();
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 200, 200).expect("surface");
+        {
+            let cr = cairo::Context::new(&surface).expect("context");
+            let mut painter = LinuxPainter::new(&cr, &backend);
+            let word = layout("word", TextStyle::new(Font::ui(13.0)));
+            painter.text(word.as_ref(), Point::new(10.0, 170.0), Color::hexa(0, 1.0));
+            painter.stroke_ellipse(Point::new(180.0, 20.0), 3.0, 3.0, 1.0, Color::hexa(0, 1.0));
+            painter.fill_ellipse(Point::new(20.0, 20.0), 3.0, 3.0, Color::hexa(0, 1.0));
+        }
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let data = surface.take_data().expect("pixels");
+        let alpha = |x: usize, y: usize| data[y * stride + x * 4 + 3];
+        // Halfway between the word and each ring.
+        assert_eq!(alpha(95, 95), 0, "nothing between the word and the ring");
+        assert_eq!(alpha(15, 95), 0, "nothing between the word and the dot");
+        assert!(alpha(183, 20) > 0, "the ring is drawn");
     }
 
     #[test]
