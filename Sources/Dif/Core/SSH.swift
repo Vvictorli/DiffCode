@@ -277,7 +277,8 @@ enum SSH {
 
     /// Runs `command` on the computer, in the shell of one of its connections.
     static func run(_ command: String, on target: SSHTarget, input: Data? = nil) async throws -> SSHReply {
-        try await SSHConnection.shared(target).run(request(command, input: input))
+        if !SSHOrder.isWriting { await SSHOrder.settled(target) }
+        return try await SSHConnection.shared(target).run(request(command, input: input))
     }
 
     /// `git <args>` in `directory` there, with `environment` added to git's own.
@@ -455,6 +456,37 @@ final class SSHSession: @unchecked Sendable {
         let data = Data(pending.prefix(count))
         pending.removeFirst(count)
         return data
+    }
+}
+
+/// Writes to the files of another computer, in the order they were asked for (#13). A request asked after a write
+/// waits for it, whichever connection either goes through: typing is saved without holding up the window, and still a
+/// commit, a checkout or a read asked next sees what was written.
+enum SSHOrder {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var last: [SSHTarget: Task<Void, Never>] = [:]
+
+    /// Set while a write runs: its own requests go ahead.
+    @TaskLocal static var isWriting = false
+
+    /// Asks for a write now: `body` runs once the writes asked before it on `target` are done, and whatever is asked
+    /// after this call returns waits for it. Synchronous, so that nothing asked next can slip ahead.
+    static func enqueue<T: Sendable>(on target: SSHTarget, _ body: @escaping @Sendable () async -> T) -> Task<T, Never> {
+        lock.withLock {
+            let previous = last[target]
+            let task = Task<T, Never> {
+                await previous?.value
+                return await $isWriting.withValue(true) { await body() }
+            }
+            last[target] = Task { _ = await task.value }
+            return task
+        }
+    }
+
+    /// Waits for the writes asked so far on `target`.
+    static func settled(_ target: SSHTarget) async {
+        let pending = lock.withLock { last[target] }
+        await pending?.value
     }
 }
 

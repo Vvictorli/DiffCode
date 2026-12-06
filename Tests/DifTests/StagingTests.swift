@@ -3,9 +3,12 @@ import XCTest
 
 /// The staging-area mode (#35), against real repositories: the two lists, staging and unstaging files and lines,
 /// taking that back, and committing the index.
-final class StagingTests: XCTestCase {
-    private var root: URL!
-    private let fm = FileManager.default
+class StagingTests: XCTestCase {
+    var root: URL!
+    let fm = FileManager.default
+    /// What the operations are given: the folder itself here, the same folder on "another computer" in
+    /// `RemoteStagingTests`.
+    var repo: URL { root }
 
     override func setUp() async throws {
         root = fm.temporaryDirectory.appendingPathComponent("dif-staging-tests-\(UUID().uuidString)")
@@ -42,11 +45,11 @@ final class StagingTests: XCTestCase {
     }
 
     private func output(_ arguments: [String]) async throws -> String {
-        try await Git.runString(arguments, in: root)
+        try await Git.runString(arguments, in: repo)
     }
 
     private func status() async throws -> RepoStatus {
-        try await Git.status(in: root, staging: true)
+        try await Git.status(in: repo, staging: true)
     }
 
     private func entry(_ path: String, _ stage: FileChange.Stage, in status: RepoStatus) throws -> FileChange {
@@ -102,17 +105,17 @@ final class StagingTests: XCTestCase {
 
         // Unstaging a.txt loses the staged version from the index, until it is put back.
         var s = try await status()
-        let unstaged = try await WorkingTree.unstage([try entry("a.txt", .staged, in: s)], in: root)
+        let unstaged = try await WorkingTree.unstage([try entry("a.txt", .staged, in: s)], in: repo)
         s = try await status()
         XCTAssertTrue(s.staged.isEmpty)
-        var record = WorkingTree.Record(root: root)
+        var record = WorkingTree.Record(root: repo)
         record.index = unstaged
         _ = await WorkingTree.undo(record)
         let shown = try await output(["show", ":a.txt"])
         XCTAssertEqual(shown, "staged\n")
 
         s = try await status()
-        let staged = try await WorkingTree.stage([try entry("new.txt", .unstaged, in: s), try entry("a.txt", .unstaged, in: s)], in: root)
+        let staged = try await WorkingTree.stage([try entry("new.txt", .unstaged, in: s), try entry("a.txt", .unstaged, in: s)], in: repo)
         s = try await status()
         XCTAssertEqual(s.staged.map(\.path).sorted(), ["a.txt", "new.txt"])
         XCTAssertTrue(s.unstaged.isEmpty)
@@ -137,7 +140,7 @@ final class StagingTests: XCTestCase {
         // Stage only the first change: the lines of line 3, on both sides.
         var s = try await status()
         let first: Set<ChangeLine> = [ChangeLine(removed: true, line: 2, text: "line 3"), ChangeLine(removed: false, line: 2, text: "LINE 3")]
-        _ = try await WorkingTree.moveLines(first, of: try entry("a.txt", .unstaged, in: s), in: root)
+        _ = try await WorkingTree.moveLines(first, of: try entry("a.txt", .unstaged, in: s), in: repo)
         var index = try await output(["show", ":a.txt"])
         XCTAssertTrue(index.contains("LINE 3\n"))
         XCTAssertTrue(index.contains("line 26\n"))
@@ -146,10 +149,10 @@ final class StagingTests: XCTestCase {
         // Stage the other, then unstage the first again.
         s = try await status()
         let second: Set<ChangeLine> = [ChangeLine(removed: true, line: 25, text: "line 26"), ChangeLine(removed: false, line: 25, text: "LINE 26")]
-        _ = try await WorkingTree.moveLines(second, of: try entry("a.txt", .unstaged, in: s), in: root)
+        _ = try await WorkingTree.moveLines(second, of: try entry("a.txt", .unstaged, in: s), in: repo)
         s = try await status()
         XCTAssertTrue(s.unstaged.isEmpty, "all of it is staged")
-        _ = try await WorkingTree.moveLines(first, of: try entry("a.txt", .staged, in: s), in: root)
+        _ = try await WorkingTree.moveLines(first, of: try entry("a.txt", .staged, in: s), in: repo)
         index = try await output(["show", ":a.txt"])
         XCTAssertTrue(index.contains("line 3\n"))
         XCTAssertTrue(index.contains("LINE 26\n"))
@@ -158,7 +161,7 @@ final class StagingTests: XCTestCase {
         s = try await status()
         do {
             _ = try await WorkingTree.moveLines([ChangeLine(removed: false, line: 2, text: "nothing like it")],
-                                                of: try entry("a.txt", .unstaged, in: s), in: root)
+                                                of: try entry("a.txt", .unstaged, in: s), in: repo)
             XCTFail("should refuse")
         } catch is WorkingTree.Failure {}
     }
@@ -169,7 +172,7 @@ final class StagingTests: XCTestCase {
         try write("new.txt", "a\nb\nc\n")
         let s = try await status()
         _ = try await WorkingTree.moveLines([ChangeLine(removed: false, line: 0, text: "a"), ChangeLine(removed: false, line: 2, text: "c")],
-                                            of: try entry("new.txt", .unstaged, in: s), in: root)
+                                            of: try entry("new.txt", .unstaged, in: s), in: repo)
         let out2 = try await output(["show", ":new.txt"])
         XCTAssertEqual(out2, "a\nc\n")
     }
@@ -179,24 +182,24 @@ final class StagingTests: XCTestCase {
         // Before the first commit, the index is compared with nothing.
         try git("add", "a.txt")
         try write("b.txt", "b\n")
-        let first = try await WorkingTree.stagedDiff(amend: false, in: root)
+        let first = try await WorkingTree.stagedDiff(amend: false, in: repo)
         XCTAssertTrue(first.contains("+a"))
         XCTAssertFalse(first.contains("+b"))
-        let root1 = try await WorkingTree.commitIndex(message: "Add a", amend: false, in: root)
+        let root1 = try await WorkingTree.commitIndex(message: "Add a", amend: false, in: repo)
         XCTAssertTrue(root1.isRoot)
         XCTAssertEqual(root1.fileCount, 1)
         let out3 = try await output(["ls-files"])
         XCTAssertEqual(out3, "a.txt\n", "b.txt was not staged")
 
         do {
-            _ = try await WorkingTree.commitIndex(message: "Nothing", amend: false, in: root)
+            _ = try await WorkingTree.commitIndex(message: "Nothing", amend: false, in: repo)
             XCTFail("nothing staged")
         } catch is WorkingTree.Failure {}
 
         try git("add", "b.txt")
-        let amendDiff = try await WorkingTree.stagedDiff(amend: true, in: root)
+        let amendDiff = try await WorkingTree.stagedDiff(amend: true, in: repo)
         XCTAssertTrue(amendDiff.contains("+a") && amendDiff.contains("+b"), "the whole amended commit")
-        let amended = try await WorkingTree.commitIndex(message: "Add a and b", amend: true, in: root)
+        let amended = try await WorkingTree.commitIndex(message: "Add a and b", amend: true, in: repo)
         XCTAssertEqual(amended.amended, root1.hash)
         let out4 = try await output(["log", "--format=%s"])
         XCTAssertEqual(out4, "Add a and b\n")
@@ -209,7 +212,7 @@ final class StagingTests: XCTestCase {
         try git("add", "a.txt")
         try write("a.txt", "newer\n")
         let s = try await status()
-        let (record, failure) = try await WorkingTree.rollbackToIndex([try entry("a.txt", .unstaged, in: s)], in: root)
+        let (record, failure) = try await WorkingTree.rollbackToIndex([try entry("a.txt", .unstaged, in: s)], in: repo)
         XCTAssertNil(failure)
         XCTAssertEqual(try read("a.txt"), "staged\n")
         _ = await WorkingTree.undo(record)
@@ -230,7 +233,7 @@ final class StagingTests: XCTestCase {
         // a.txt's unstaged half goes back to what is staged; b.txt's staged half takes all of it back to HEAD.
         var s = try await status()
         let (record, failure) = try await WorkingTree.rollbackStaging([try entry("a.txt", .unstaged, in: s), try entry("b.txt", .staged, in: s),
-                                                                      try entry("b.txt", .unstaged, in: s)], in: root)
+                                                                      try entry("b.txt", .unstaged, in: s)], in: repo)
         XCTAssertNil(failure)
         XCTAssertEqual(try read("a.txt"), "staged\n")
         XCTAssertEqual(try read("b.txt"), "bee\n")
@@ -252,7 +255,7 @@ final class StagingTests: XCTestCase {
         try commitAll("Initial import")
         try git("rm", "-q", "a.txt")
         let s = try await status()
-        _ = try await WorkingTree.moveLines([ChangeLine(removed: true, line: 1, text: "two")], of: try entry("a.txt", .staged, in: s), in: root)
+        _ = try await WorkingTree.moveLines([ChangeLine(removed: true, line: 1, text: "two")], of: try entry("a.txt", .staged, in: s), in: repo)
         let index = try await output(["show", ":a.txt"])
         XCTAssertEqual(index, "two\n")
         let mode = try await output(["ls-files", "-s", "a.txt"])
@@ -265,7 +268,7 @@ final class StagingTests: XCTestCase {
         try commitAll("Initial import")
         try git("rm", "-q", "gone.txt")
         try git("mv", "a.txt", "b.txt")
-        let files = await Git.listFiles(in: root)
+        let files = await Git.listFiles(in: repo)
         XCTAssertEqual(files.sorted(), ["b.txt", "gone.txt"])
     }
 
@@ -298,13 +301,31 @@ final class StagingTests: XCTestCase {
         try git("add", "a.txt")
         try write("a.txt", "ONE\nTWO\n")
 
-        let staged = await DiffLoader.load(DiffRequest(root: root, path: "a.txt", kind: .modified, source: .staged(base: "HEAD")))
+        let staged = await DiffLoader.load(DiffRequest(root: repo, path: "a.txt", kind: .modified, source: .staged(base: "HEAD")))
         XCTAssertEqual(staged.left.lines, ["one", "two"])
         XCTAssertEqual(staged.right.lines, ["ONE", "two"])
         XCTAssertNil(staged.editing, "the index is not edited here")
-        let unstaged = await DiffLoader.load(DiffRequest(root: root, path: "a.txt", kind: .modified, source: .worktree(base: Git.indexRev)))
+        let unstaged = await DiffLoader.load(DiffRequest(root: repo, path: "a.txt", kind: .modified, source: .worktree(base: Git.indexRev)))
         XCTAssertEqual(unstaged.left.lines, ["ONE", "two"])
         XCTAssertEqual(unstaged.right.lines, ["ONE", "TWO"])
         XCTAssertEqual(unstaged.hunks.count, 1)
+    }
+}
+
+/// The same, on a repository on another computer (#13), with a local shell standing in for ssh as in `SSHTests`.
+final class RemoteStagingTests: StagingTests {
+    private static var savedLauncher: (@Sendable (SSHTarget) -> (executable: String, arguments: [String]))?
+
+    override var repo: URL { .ssh(SSHTarget(user: "test", host: "stand-in"), path: root.path) }
+
+    override func setUp() async throws {
+        if Self.savedLauncher == nil { Self.savedLauncher = SSH.launcher }
+        SSH.launcher = { _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
+        try await super.setUp()
+    }
+
+    override func tearDown() async throws {
+        try await super.tearDown()
+        if let saved = Self.savedLauncher { SSH.launcher = saved }
     }
 }

@@ -5,7 +5,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::git;
-use crate::working_tree::{make_backup_directory, stamp, Backup, Entry, Record, Result};
+use crate::host::{self, Expectation, WriteOutcome};
+use crate::lf;
+use crate::text_codec;
+use crate::working_tree::{self, make_backup_directory, stamp, Backup, Entry, Failure, Record, Result};
 
 /// The line that leaves out exactly `path` (relative to the repository's folder, forward slashes): anchored with a
 /// leading slash, so a file of the same name in another folder stays; a folder ends in a slash; the characters
@@ -52,13 +55,16 @@ pub fn appending(patterns: &[String], data: &[u8]) -> Option<Vec<u8>> {
 /// work tree; through the share for a WSL repository).
 pub fn exclude_file(root: &Path) -> Result<PathBuf> {
     let out = git::run_string(root, ["rev-parse", "--git-path", "info/exclude"])?;
-    let path = git::path_from_git(root, out.trim_end_matches(['\r', '\n']));
-    Ok(if path.is_absolute() { path } else { root.join(path) })
+    Ok(git::resolved_path_from_git(root, out.trim_end_matches(['\r', '\n'])))
 }
 
-/// Adds `patterns` to the ignore file at `file`, made if missing, keeping a copy of what it held so that undoing gives
-/// it back. None when it already has all of them. Written in place, so a linked file stays linked.
-pub fn add_patterns(patterns: &[String], file: &Path) -> Result<Option<Record>> {
+/// Adds `patterns` to the ignore file at `file` (of the repository at `root`), made if missing, keeping a copy of what
+/// it held so that undoing gives it back. None when it already has all of them. Written in place, so a linked file
+/// stays linked.
+pub fn add_patterns(patterns: &[String], file: &Path, root: &Path) -> Result<Option<Record>> {
+    if crate::ssh::is_remote(file) {
+        return add_patterns_there(patterns, file, root);
+    }
     let old = match std::fs::read(file) {
         Ok(data) => Some(data),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -82,6 +88,42 @@ pub fn add_patterns(patterns: &[String], file: &Path) -> Result<Option<Record>> 
     record.entries.push(Entry { path: name, backup, after: stamp(file) });
     record.directory = Some(directory);
     Ok(Some(record))
+}
+
+/// `add_patterns` on another computer (#13): written only over what was read, the copy kept there.
+fn add_patterns_there(patterns: &[String], file: &Path, root: &Path) -> Result<Option<Record>> {
+    let at = crate::ssh::location(file).ok_or_else(|| Failure::new("Not on another computer."))?;
+    let (parent_path, name) = at.path.rsplit_once('/').map(|(p, n)| (if p.is_empty() { "/" } else { p }, n.to_string())).unwrap_or(("/", at.path.clone()));
+    let parent = at.sibling(parent_path);
+    let old = host::read(file);
+    let Some(new) = appending(patterns, old.as_deref().unwrap_or_default()) else { return Ok(None) };
+    let directory = working_tree::make_backup_directory_for(root)?;
+    let mut record = Record::new(&parent);
+    record.directory = Some(directory.clone());
+    let result = (|| -> Result<()> {
+        let backup = match &old {
+            Some(_) => working_tree::back_up(std::slice::from_ref(&name), &parent, &directory, true)?.into_iter().next().flatten(),
+            None => None,
+        };
+        let expected = old.as_deref().map_or(Expectation::Absent, |d| Expectation::Checksum(text_codec::posix_checksum(d)));
+        match host::write(file, &new, &expected) {
+            WriteOutcome::Written => {}
+            WriteOutcome::Changed(_) | WriteOutcome::Gone => {
+                return Err(Failure::new(lf!("{name} changed meanwhile. Try again.", "{name} 刚刚被改过，请再试一次。")));
+            }
+            WriteOutcome::Failed(message) => return Err(Failure::new(message)),
+        }
+        let after = working_tree::stamps(std::slice::from_ref(&name), &parent).into_iter().next().flatten();
+        record.entries.push(Entry { path: name.clone(), backup: backup.map(Backup::Copy), after });
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(Some(record)),
+        Err(error) => {
+            record.discard();
+            Err(error)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -147,10 +189,10 @@ mod tests {
         write(&root, "lib/.wiscode/c.txt");
         write(&root, "notes.md");
         let file = root.join(".gitignore");
-        let record = add_patterns(&[pattern(".wiscode", true)], &file).unwrap().unwrap();
+        let record = add_patterns(&[pattern(".wiscode", true)], &file, &root).unwrap().unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "/.wiscode/\n");
         assert_eq!(untracked(&root), [".gitignore", "lib/.wiscode/c.txt", "notes.md"]);
-        assert!(add_patterns(&["/.wiscode/".into()], &file).unwrap().is_none());
+        assert!(add_patterns(&["/.wiscode/".into()], &file, &root).unwrap().is_none());
         let (_, skipped) = undo(&record);
         assert_eq!(skipped, 0);
         assert!(!file.exists(), "the .gitignore made for it is gone again");
@@ -174,7 +216,7 @@ mod tests {
             write(&root, name);
         }
         let file = root.join(".gitignore");
-        let record = add_patterns(&patterns, &file).unwrap().unwrap();
+        let record = add_patterns(&patterns, &file, &root).unwrap().unwrap();
         let expected: &[&str] = if cfg!(windows) { &[".gitignore", "x.md"] } else { &[".gitignore", "aXb.txt", "x.md"] };
         assert_eq!(untracked(&root), expected);
         let _ = undo(&record);
@@ -197,7 +239,7 @@ mod tests {
         let from_linked = exclude_file(&linked).unwrap();
         assert_eq!(from_linked.canonicalize().unwrap(), exclude.canonicalize().unwrap());
         write(&linked, "scratch/y.txt");
-        let record = add_patterns(&["/scratch/".into()], &from_linked).unwrap().unwrap();
+        let record = add_patterns(&["/scratch/".into()], &from_linked, &linked).unwrap().unwrap();
         assert!(untracked(&linked).iter().all(|p| !p.starts_with("scratch/")));
         assert!(!linked.join(".gitignore").exists());
         record.discard();

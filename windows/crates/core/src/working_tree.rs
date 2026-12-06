@@ -8,8 +8,12 @@ use std::time::SystemTime;
 
 use crate::diff::{self, join_repo_path, DiffRequest, Hunk, Source};
 use crate::git::{self, ChangeKind, FileChange};
+use crate::host::{self, Expectation, WriteOutcome};
 use crate::lang::l;
+use crate::ssh;
 use crate::text_codec;
+
+mod remote;
 
 /// Why an operation did nothing, in words for the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,12 +119,22 @@ pub fn revert_hunk_bytes(hunk: &Hunk, old: &[u8], new: &[u8]) -> Option<Vec<u8>>
 pub struct Stamp {
     pub size: u64,
     pub modified: SystemTime,
+    /// On another computer (#13), where times are whole seconds: the CRC `cksum` gives for it.
+    pub crc: Option<u32>,
 }
 
 /// Does not follow symbolic links: a link is a file in its own right here.
 pub fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::symlink_metadata(path).ok()?;
-    Some(Stamp { size: meta.len(), modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) })
+    Some(Stamp { size: meta.len(), modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), crc: None })
+}
+
+/// The stamps of `paths` (relative to `root`) now, wherever the repository is; None where nothing is there.
+pub fn stamps(paths: &[String], root: &Path) -> Vec<Option<Stamp>> {
+    if ssh::is_remote(root) {
+        return remote::stamps(paths, root);
+    }
+    paths.iter().map(|p| stamp(&join_repo_path(root, p))).collect()
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +144,8 @@ pub enum Backup {
     /// The file itself, moved to the Recycle Bin: undoing moves it back. None when it went there but could not be
     /// found again, so it cannot be undone (and undo says so rather than claim it came back).
     Recycled(Option<recycle::Item>),
+    /// On another computer (#13), which has no Recycle Bin: the file itself, moved into the record's folder there.
+    Aside(PathBuf),
 }
 
 #[derive(Clone, Debug)]
@@ -165,9 +181,12 @@ impl Record {
     }
 
     pub fn discard(&self) {
-        for dir in self.directory.iter().chain(self.more_directories.iter()) {
+        let (there, here): (Vec<PathBuf>, Vec<PathBuf>) =
+            self.directory.iter().chain(self.more_directories.iter()).cloned().partition(|d| ssh::is_remote(d));
+        for dir in here {
             let _ = std::fs::remove_dir_all(dir);
         }
+        remote::discard(there);
     }
 }
 
@@ -182,6 +201,47 @@ pub fn make_backup_directory() -> Result<PathBuf> {
     let dir = diff::scratch_directory().join("undo").join(diff::unique_name());
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// A folder for one operation's copies, on the same computer as the repository at `root`.
+pub fn make_backup_directory_for(root: &Path) -> Result<PathBuf> {
+    if ssh::is_remote(root) { remote::make_backup_directory(root) } else { make_backup_directory() }
+}
+
+/// Copies of `paths` (relative to `root`) in `directory`, named by their place in the list; None for a path with
+/// nothing there. `following_links`: a link's target is copied rather than the link.
+pub fn back_up(paths: &[String], root: &Path, directory: &Path, following_links: bool) -> Result<Vec<Option<PathBuf>>> {
+    if ssh::is_remote(root) {
+        return remote::back_up(paths, root, directory, following_links);
+    }
+    paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let full = join_repo_path(root, path);
+            if stamp(&full).is_none() {
+                return Ok(None);
+            }
+            let copy = directory.join(index.to_string());
+            if following_links {
+                std::fs::copy(&full, &copy)?;
+            } else {
+                copy_file(&full, &copy)?;
+            }
+            Ok(Some(copy))
+        })
+        .collect()
+}
+
+/// Removes the files at `paths` (relative to `root`), wherever the repository is.
+pub fn remove_files(paths: &[String], root: &Path) -> Result<()> {
+    if ssh::is_remote(root) {
+        return remote::remove_files(paths, root);
+    }
+    for path in paths {
+        std::fs::remove_file(join_repo_path(root, path))?;
+    }
+    Ok(())
 }
 
 /// Runs `git <arguments> -- <paths>` in as many batches as the command line needs. Paths are taken literally:
@@ -232,12 +292,6 @@ fn paths_in_head(paths: &[String], root: &Path) -> HashSet<String> {
         }
     }
     found
-}
-
-fn copy_into(source: &Path, directory: &Path, name: &str) -> Result<PathBuf> {
-    let copy = directory.join(name);
-    copy_file(source, &copy)?;
-    Ok(copy)
 }
 
 /// Copies a file, or a symbolic link as a link.
@@ -302,29 +356,29 @@ pub fn rollback(changes: &[FileChange], root: &Path) -> Result<(Record, Option<F
     }
 
     // Keep a copy of everything about to be overwritten or removed.
-    let directory = make_backup_directory()?;
+    let directory = make_backup_directory_for(root)?;
     record.directory = Some(directory.clone());
-    for (index, path) in restore.iter().chain(remove.iter()).enumerate() {
-        let full = join_repo_path(root, path);
-        let backup = if stamp(&full).is_some() {
-            Some(Backup::Copy(copy_into(&full, &directory, &index.to_string())?))
-        } else {
-            None
-        };
-        record.entries.push(Entry { path: path.clone(), backup, after: None });
+    let saved: Vec<String> = restore.iter().chain(remove.iter()).cloned().collect();
+    match back_up(&saved, root, &directory, false) {
+        Ok(copies) => {
+            for (path, copy) in saved.iter().zip(copies) {
+                record.entries.push(Entry { path: path.clone(), backup: copy.map(Backup::Copy), after: None });
+            }
+        }
+        Err(error) => {
+            record.discard();
+            return Err(error);
+        }
     }
 
     let failure = (|| -> Result<()> {
         git_paths(&["checkout", "HEAD"], &restore, root, &[])?;
         git_paths(&["rm", "--cached", "-f", "-q", "--ignore-unmatch"], &unstage, root, &[])?;
-        for path in &remove {
-            std::fs::remove_file(join_repo_path(root, path))?;
-        }
-        Ok(())
+        remove_files(&remove, root)
     })()
     .err();
-    for entry in &mut record.entries {
-        entry.after = stamp(&join_repo_path(root, &entry.path));
+    for (entry, after) in record.entries.iter_mut().zip(stamps(&saved, root)) {
+        entry.after = after;
     }
     Ok((record, failure))
 }
@@ -347,11 +401,7 @@ pub fn revert_hunk(
     };
     let root = &request.root;
     let path = request.full_path();
-    let is_file = std::fs::symlink_metadata(&path).map(|m| m.file_type().is_file()).unwrap_or(false);
-    if !is_file {
-        return Ok(HunkResult::Stale);
-    }
-    let Ok(new) = std::fs::read(&path) else { return Ok(HunkResult::Stale) };
+    let Some(new) = host::read_regular(&path) else { return Ok(HunkResult::Stale) };
     let Some(old) = git::blob(base, request.old_path.as_deref().unwrap_or(&request.path), root) else {
         return Ok(HunkResult::Stale);
     };
@@ -371,20 +421,41 @@ pub fn revert_hunk(
         return Ok(HunkResult::Stale);
     }
 
-    let directory = make_backup_directory()?;
-    let copy = copy_into(&path, &directory, "0")?;
+    let directory = make_backup_directory_for(root)?;
     let mut record = Record::new(root);
-    record.entries.push(Entry { path: request.path.clone(), backup: Some(Backup::Copy(copy)), after: None });
-    record.directory = Some(directory);
+    record.directory = Some(directory.clone());
+    let one = std::slice::from_ref(&request.path);
+    match back_up(one, root, &directory, false) {
+        Ok(copies) => record.entries.push(Entry {
+            path: request.path.clone(),
+            backup: copies.into_iter().next().flatten().map(Backup::Copy),
+            after: None,
+        }),
+        Err(error) => {
+            record.discard();
+            return Err(error);
+        }
+    }
 
     // Written in place: the file keeps its permissions, and whatever is watching it sees an edit, not a replacement.
-    write_in_place(&path, &result)?;
+    // Only over the bytes the change was worked out from.
+    match host::write(&path, &result, &Expectation::Checksum(text_codec::posix_checksum(&new))) {
+        WriteOutcome::Written => {}
+        WriteOutcome::Changed(_) | WriteOutcome::Gone => {
+            record.discard();
+            return Ok(HunkResult::Stale);
+        }
+        WriteOutcome::Failed(message) => {
+            record.discard();
+            return Err(Failure::new(message));
+        }
+    }
 
     // With the last hunk gone the file is HEAD's again; drop anything still staged for it, so it leaves the list.
     if result == old && request.old_path.is_none() && base == "HEAD" {
         let _ = git_paths(&["checkout", "HEAD"], std::slice::from_ref(&request.path), root, &[]);
     }
-    record.entries[0].after = stamp(&path);
+    record.entries[0].after = stamps(one, root).into_iter().next().flatten();
     Ok(HunkResult::Reverted(record))
 }
 
@@ -401,7 +472,8 @@ pub fn write_in_place(path: &Path, data: &[u8]) -> std::io::Result<()> {
 
 // MARK: - Delete
 
-/// Moves new files (untracked, or added and never committed) to the Recycle Bin.
+/// Moves new files (untracked, or added and never committed) to the Recycle Bin; on another computer (#13), which has
+/// none, into a folder of copies there, where they stay until the operation can no longer be undone.
 /// Returns what was moved and the paths that could not be.
 pub fn trash(changes: &[FileChange], root: &Path) -> Result<(Record, Vec<String>)> {
     let candidates: Vec<&FileChange> =
@@ -415,6 +487,19 @@ pub fn trash(changes: &[FileChange], root: &Path) -> Result<(Record, Vec<String>
     git_paths(&["rm", "--cached", "-f", "-q", "--ignore-unmatch"], &staged, root, &[])?;
     record.restage_present = staged;
 
+    if ssh::is_remote(root) {
+        let directory = make_backup_directory_for(root)?;
+        record.directory = Some(directory.clone());
+        let paths: Vec<String> = targets.iter().map(|c| c.path.clone()).collect();
+        let (moved, not_moved) = remote::move_away(&paths, root, &directory)?;
+        for (path, place) in paths.into_iter().zip(moved) {
+            if let Some(place) = place {
+                record.entries.push(Entry { path, backup: Some(Backup::Aside(place)), after: None });
+            }
+        }
+        failed.extend(not_moved);
+        return Ok((record, failed));
+    }
     let existing: Vec<(String, PathBuf)> = targets
         .iter()
         .map(|c| (c.path.clone(), join_repo_path(root, &c.path)))
@@ -436,9 +521,9 @@ pub fn trash(changes: &[FileChange], root: &Path) -> Result<(Record, Vec<String>
 /// Takes an operation back. A file that has changed since the operation is left as it is and counted as skipped.
 /// Returns the new stamp of every restored path (None where the file is gone again) and the number skipped.
 pub fn undo(record: &Record) -> (Vec<(String, Option<Stamp>)>, usize) {
-    let mut restored = Vec::new();
-    let mut skipped = 0;
-    for entry in &record.entries {
+    let remote = ssh::is_remote(&record.root);
+    let (mut restored, mut skipped) = if remote { remote::undo_there(record) } else { (Vec::new(), 0) };
+    for entry in record.entries.iter().filter(|_| !remote) {
         let path = join_repo_path(&record.root, &entry.path);
         if stamp(&path) != entry.after {
             skipped += 1;
@@ -447,6 +532,7 @@ pub fn undo(record: &Record) -> (Vec<(String, Option<Stamp>)>, usize) {
         let outcome = (|| -> std::io::Result<bool> {
             match &entry.backup {
                 Some(Backup::Recycled(None)) => Ok(false),
+                Some(Backup::Aside(_)) => Ok(false),
                 Some(Backup::Recycled(Some(item))) => {
                     if let Some(parent) = path.parent() {
                         std::fs::create_dir_all(parent)?;
@@ -480,18 +566,25 @@ pub fn undo(record: &Record) -> (Vec<(String, Option<Stamp>)>, usize) {
         // The index as it was, where nothing has changed it since.
         let (given, left) = crate::staging::restore_index(index, &record.root);
         skipped += left;
-        for path in given {
-            if !restored.iter().any(|(p, _)| *p == path) {
-                let now = stamp(&join_repo_path(&record.root, &path));
-                restored.push((path, now));
-            }
-        }
+        let given: Vec<String> = given.into_iter().filter(|path| !restored.iter().any(|(p, _)| p == path)).collect();
+        let now = stamps(&given, &record.root);
+        restored.extend(given.into_iter().zip(now));
         return (restored, skipped);
     }
-    let present: Vec<String> =
-        record.restage_present.iter().filter(|p| stamp(&join_repo_path(&record.root, p)).is_some()).cloned().collect();
-    let absent: Vec<String> =
-        record.restage_absent.iter().filter(|p| stamp(&join_repo_path(&record.root, p)).is_none()).cloned().collect();
+    let present: Vec<String> = record
+        .restage_present
+        .iter()
+        .zip(stamps(&record.restage_present, &record.root))
+        .filter(|(_, s)| s.is_some())
+        .map(|(p, _)| p.clone())
+        .collect();
+    let absent: Vec<String> = record
+        .restage_absent
+        .iter()
+        .zip(stamps(&record.restage_absent, &record.root))
+        .filter(|(_, s)| s.is_none())
+        .map(|(p, _)| p.clone())
+        .collect();
     let all: Vec<String> = present.into_iter().chain(absent).collect();
     let _ = git_paths(&["add", "-A"], &all, &record.root, &[]);
     (restored, skipped)

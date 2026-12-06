@@ -40,6 +40,101 @@ enum HostFiles {
         return reply.output
     }
 
+    // MARK: Writing
+
+    /// What the file must hold for `write` to go ahead.
+    enum Expectation: Equatable, Sendable {
+        case anything
+        /// Nothing there yet.
+        case absent
+        /// What POSIX `cksum` prints for it (`TextCodec.posixChecksum`).
+        case checksum(String)
+    }
+
+    enum WriteOutcome: Equatable, Sendable {
+        case written
+        /// The file no longer holds what was expected: what it holds now. Nothing was written.
+        case changed(Data)
+        /// It was expected to be there, and is not.
+        case gone
+        case failed(String)
+    }
+
+    /// Writes `data` over the file at `url` in place, so that it keeps its permissions and a link stays a link, and
+    /// never empty on the way: the new bytes over the old, then cut to length. Only while the file holds what `expected`
+    /// says; otherwise what it holds comes back. A missing folder is made.
+    static func write(_ data: Data, to url: URL, expecting expected: Expectation) async -> WriteOutcome {
+        guard url.isSSH else { return writeHere(data, to: url, expecting: expected) }
+        return await startWrite(data, to: url, expecting: expected).value
+    }
+
+    /// `write` on another computer (#13), asked for now: in one command there, after the writes asked before it, and
+    /// before whatever is asked of that computer once this returns.
+    static func startWrite(_ data: Data, to url: URL, expecting expected: Expectation) -> Task<WriteOutcome, Never> {
+        guard let target = url.sshTarget else {
+            return Task { writeHere(data, to: url, expecting: expected) }
+        }
+        let f = SSH.quote(url.path)
+        var script = "f=\(f)\n[ -d \"$f\" ] && exit 5\n"
+        switch expected {
+        case .anything:
+            break
+        case .absent:
+            script += "if [ -e \"$f\" ] || [ -L \"$f\" ]; then cat -- \"$f\" 2>/dev/null; exit 9; fi\n"
+        case .checksum(let sum):
+            script += "[ -f \"$f\" ] || exit 3\nset -- $(cksum <\"$f\")\n[ \"$1 $2\" = \(SSH.quote(sum)) ] || { cat -- \"$f\"; exit 9; }\n"
+        }
+        script += """
+        d=$(dirname -- "$f"); [ -d "$d" ] || mkdir -p -- "$d" || exit 4
+        cat 1<>"$f" || exit 4
+        dd if=/dev/null of="$f" bs=1 seek=\(data.count) count=0 2>/dev/null || exit 4
+        """
+        let command = script
+        return SSHOrder.enqueue(on: target) {
+            do {
+                let reply = try await SSH.run(command, on: target, input: data)
+                switch reply.status {
+                case 0: return .written
+                case 9: return .changed(reply.output)
+                case 3: return .gone
+                case 5: return .failed(L("It is a folder.", "那是一个文件夹。"))
+                default:
+                    let said = reply.errorText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return .failed(said.isEmpty ? L("It could not be written.", "无法写入。") : said)
+                }
+            } catch {
+                return .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private static func writeHere(_ data: Data, to url: URL, expecting expected: Expectation) -> WriteOutcome {
+        let fm = FileManager.default
+        var isDirectory: ObjCBool = false
+        let exists = fm.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        if exists, isDirectory.boolValue { return .failed(L("It is a folder.", "那是一个文件夹。")) }
+        switch expected {
+        case .anything:
+            break
+        case .absent:
+            if exists { return .changed((try? Data(contentsOf: url)) ?? Data()) }
+        case .checksum(let sum):
+            guard exists, let current = try? Data(contentsOf: url) else { return .gone }
+            if TextCodec.posixChecksum(current) != sum { return .changed(current) }
+        }
+        do {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil) }
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: data)
+            try handle.truncate(atOffset: UInt64(data.count))
+            return .written
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
     /// Whether something is there (a link is followed).
     static func exists(_ url: URL) async -> Bool {
         guard let target = url.sshTarget else { return FileManager.default.fileExists(atPath: url.path) }

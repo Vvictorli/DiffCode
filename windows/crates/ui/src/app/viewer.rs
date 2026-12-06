@@ -14,6 +14,7 @@ use crate::core::diff::{self, Content, DiffDocument, DiffRequest, Hunk, Side, So
 use crate::core::editor_session::{EditorSession, History, Selection, Unsaved};
 use crate::core::git::ChangeKind;
 use crate::core::history;
+use crate::core::host::{Expectation, WriteOutcome};
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::core::remote::{ConflictBlock, ConflictChoice};
@@ -100,6 +101,10 @@ pub struct Viewer {
     histories: Vec<(String, History)>,
     /// Typing that could not be written when its file was left, kept until the file is opened again.
     unsaved_texts: Vec<UnsavedText>,
+    /// Writes to files on other computers (#13) sent and not yet all answered, by editing session.
+    remote_writes: HashMap<u64, RemoteWrites>,
+    /// Files whose writes there were answered no, since quitting started waiting for the answers.
+    pub remote_writes_refused: Vec<String>,
 
     // Annotate.
     /// Every file opened shows who last changed each line, until it is turned off.
@@ -144,6 +149,8 @@ impl Default for Viewer {
             diff_generation: 0,
             histories: Vec::new(),
             unsaved_texts: Vec::new(),
+            remote_writes: HashMap::new(),
+            remote_writes_refused: Vec::new(),
             annotating: false,
             is_blaming: false,
             blame_at: None,
@@ -155,6 +162,16 @@ impl Default for Viewer {
 
 fn history_key(root: &Path, path: &str) -> String {
     format!("{}\u{0}{path}", root.display())
+}
+
+/// One editing session's writes to a file on another computer (#13).
+struct RemoteWrites {
+    name: String,
+    /// The number of the last write sent: its answer is the one that tells.
+    latest: u64,
+    on_their_way: usize,
+    /// What the file is known to hold (as read, or as written and answered).
+    confirmed: Option<[u8; 32]>,
 }
 
 fn toast(events: &mut Vec<ViewerEvent>, text: String) {
@@ -198,10 +215,6 @@ impl Viewer {
     /// Not a file in conflict: its conflicts have buttons of their own, which take a whole conflict at a time.
     pub fn can_revert_hunks(&self) -> bool {
         let (Some(request), Some(doc)) = (&self.request, self.document()) else { return false };
-        // Changing files on another computer comes later (#13).
-        if crate::core::ssh::is_remote(&request.root) {
-            return false;
-        }
         if self.is_loading || !request.is_against_head() || !matches!(doc.content, Content::Text) || doc.is_plain_file || doc.hunks().is_empty() {
             return false;
         }
@@ -303,7 +316,30 @@ impl Viewer {
             return;
         };
         let base_moved = base != self.loaded_stamp;
+        if crate::core::ssh::is_remote(&editor.root) {
+            // Read there (#13). A write on its way is answered first, and its answer tells whether the file changed.
+            if !self.remote_writes.is_empty() {
+                return;
+            }
+            let (path, id, sent) = (editor.full_path(), editor.id, editor.remote_writes_sent());
+            self.jobs.spawn(
+                move || crate::core::host::read(&path),
+                move |viewer: &mut Viewer, data: Option<Vec<u8>>| {
+                    let same = viewer.canvas.editor.as_ref().is_some_and(|e| e.id == id && e.remote_writes_sent() == sent);
+                    if same && viewer.request.as_ref() == Some(&request) && !viewer.is_loading && viewer.remote_writes.is_empty() {
+                        viewer.compare_with_file(data, current, base_moved);
+                    }
+                },
+            );
+            return;
+        }
         let data = read_file(&editor.full_path());
+        self.compare_with_file(data, current, base_moved);
+    }
+
+    /// `data`, just read from the file being edited (None when it is gone), against what was last read or written.
+    fn compare_with_file(&mut self, data: Option<Vec<u8>>, current: String, base_moved: bool) {
+        let Some(editor) = self.canvas.editor.as_ref() else { return };
         if let Some(data) = &data {
             if editor.matches_disk(data) {
                 // The file holds what was read or written here.
@@ -841,6 +877,10 @@ impl Viewer {
             self.update_dirty();
             return true;
         }
+        if crate::core::ssh::is_remote(&editor.root) {
+            self.save_remotely(data);
+            return true;
+        }
         let path = editor.full_path();
         let Some(current) = read_file(&path) else {
             toast(&mut self.events, l("Not saved: the file is gone", "没有保存：文件已经不在了"));
@@ -867,6 +907,104 @@ impl Viewer {
             self.blame_at = Some(Instant::now() + BLAME_DELAY);
         }
         true
+    }
+
+    /// Writing to another computer (#13) without making the window wait: the text counts as written at once, and
+    /// whatever is asked of that computer next waits for the write. The checks a save here makes are made there, in the
+    /// same command: if the file no longer holds what was last read or written, nothing is written and its version comes
+    /// back, to replace the text as a step Ctrl+Z takes back.
+    fn save_remotely(&mut self, data: Vec<u8>) {
+        let Some(request) = self.request.clone() else { return };
+        let typing = match (self.canvas.editor.as_ref(), self.canvas.document()) {
+            (Some(editor), Some(doc)) => editor.unsaved(doc),
+            _ => None,
+        };
+        let Some(editor) = self.canvas.editor.as_mut() else { return };
+        let path = editor.full_path();
+        let Some(at) = crate::core::ssh::location(&path) else { return };
+        let confirmed = editor.confirmed_fingerprint();
+        let (expected, number) = editor.begin_remote_write(&data);
+        let (id, key) = (editor.id, history_key(&editor.root, &editor.path));
+        let name = crate::core::util::file_name(&editor.path).to_string();
+        // Asked for here, on this thread: nothing asked of that computer from now on can slip ahead of it.
+        let turn = crate::core::ssh::ask_write(&at.target);
+        let writes = self.remote_writes.entry(id).or_insert(RemoteWrites { name: name.clone(), latest: 0, on_their_way: 0, confirmed });
+        writes.latest = number;
+        writes.on_their_way += 1;
+        self.signature = Some(signature(&request, self.loaded_stamp.as_deref()));
+        self.update_dirty();
+        self.events.push(ViewerEvent::FileWritten(request.root.clone()));
+        if self.annotating {
+            self.blame_at = Some(Instant::now() + BLAME_DELAY);
+        }
+        let expected = Expectation::Checksum(expected);
+        self.jobs.spawn(
+            move || {
+                let outcome = crate::core::host::write_in_turn(&path, &data, &expected, Some(turn));
+                (outcome, data)
+            },
+            move |viewer: &mut Viewer, (outcome, data): (WriteOutcome, Vec<u8>)| {
+                viewer.remote_write_answered(outcome, &data, id, number, typing, key);
+            },
+        );
+    }
+
+    fn remote_write_answered(&mut self, outcome: WriteOutcome, data: &[u8], id: u64, number: u64, typing: Option<Unsaved>, key: String) {
+        let Some(writes) = self.remote_writes.get_mut(&id) else { return };
+        writes.on_their_way -= 1;
+        if outcome == WriteOutcome::Written {
+            writes.confirmed = Some(text_codec::fingerprint(data));
+        }
+        let (latest, confirmed, name) = (writes.latest, writes.confirmed, writes.name.clone());
+        if writes.on_their_way == 0 {
+            self.remote_writes.remove(&id);
+        }
+        let editor = self.canvas.editor.as_mut().filter(|e| e.id == id);
+        if outcome == WriteOutcome::Written {
+            if let Some(editor) = editor {
+                editor.remote_write_confirmed(data);
+            }
+            return;
+        }
+        // A later write is on its way, made over this one: its answer is the one that tells.
+        if number != latest {
+            return;
+        }
+        self.remote_writes_refused.push(name.clone());
+        let Some(editor) = editor else {
+            // The file is off screen by now: the typing is kept, for when it is opened again.
+            let Some(typing) = typing else { return };
+            self.histories.retain(|(k, _)| *k != key);
+            self.unsaved_texts.retain(|u| u.key != key);
+            let unsaved = if confirmed.is_some() { typing.over(confirmed) } else { typing };
+            self.unsaved_texts.push(UnsavedText { key, name: name.clone(), unsaved, announced: true });
+            toast(
+                &mut self.events,
+                lf!(
+                    "Changes to {name} could not be saved · they are kept and come back when you open it again",
+                    "“{name}”的修改没能保存，已暂存；再次打开它时会恢复"
+                ),
+            );
+            return;
+        };
+        editor.remote_writes_failed();
+        self.update_dirty();
+        match outcome {
+            WriteOutcome::Changed(current) if Some(text_codec::fingerprint(&current)) != confirmed => {
+                // Changed there by something else meanwhile.
+                self.take_disk_version(&current);
+            }
+            // Still what it was: an earlier write did not go through. This one is sent again.
+            WriteOutcome::Changed(_) => self.schedule_save(),
+            WriteOutcome::Gone => toast(&mut self.events, l("Not saved: the file is gone", "没有保存：文件已经不在了")),
+            WriteOutcome::Failed(message) => toast(&mut self.events, lf!("Not saved: {message}", "保存失败：{message}")),
+            WriteOutcome::Written => {}
+        }
+    }
+
+    /// Writes to other computers still on their way (#13), by file name.
+    pub fn remote_writes_on_their_way(&self) -> Vec<String> {
+        self.remote_writes.values().filter(|w| w.on_their_way > 0).map(|w| w.name.clone()).collect()
     }
 
     /// The file changed underneath unsaved typing: its version replaces the text, as a step Ctrl+Z takes back.

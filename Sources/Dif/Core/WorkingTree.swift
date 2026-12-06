@@ -66,13 +66,15 @@ enum WorkingTree {
     struct Stamp: Equatable {
         var size: Int64
         var modified: Date
+        /// On another computer (#13), where times are whole seconds: the CRC `cksum` gives for it.
+        var checksum: String?
     }
 
     struct Entry {
         var path: String
         /// Where the earlier contents are kept; nil when there was no file.
         var backup: URL?
-        /// `backup` is the file itself, moved to the Trash: undoing moves it back.
+        /// `backup` is the file itself, moved to the Trash (or aside, on another computer): undoing moves it back.
         var moved = false
         /// What the operation left at `path`; nil when it left nothing.
         var after: Stamp?
@@ -94,7 +96,7 @@ enum WorkingTree {
         var index: IndexSnapshot?
 
         func discard() {
-            for directory in [directory].compactMap({ $0 }) + moreDirectories { try? FileManager.default.removeItem(at: directory) }
+            WorkingTree.discardBackups([directory].compactMap { $0 } + moreDirectories)
         }
     }
 
@@ -173,7 +175,6 @@ enum WorkingTree {
     /// Throws when nothing could be done. If git fails part of the way, what was done is returned
     /// together with the error, so that it can still be undone.
     static func rollback(_ changes: [FileChange], in root: URL) async throws -> (record: Record, failure: Error?) {
-        let fm = FileManager.default
         let targets = changes.filter { $0.kind != .untracked && !$0.isSubmodule }
         guard !targets.isEmpty else {
             throw Failure(message: L("Nothing here can be rolled back.", "这里没有可以回滚的内容。"))
@@ -204,29 +205,28 @@ enum WorkingTree {
         }
 
         // Keep a copy of everything about to be overwritten or removed.
-        let directory = try makeBackupDirectory()
+        let directory = try await makeBackupDirectory(for: root)
         record.directory = directory
-        for (index, path) in (restore + remove).enumerated() {
-            let url = root.appendingPathComponent(path)
-            var backup: URL?
-            if stamp(url) != nil {
-                let copy = directory.appendingPathComponent(String(index))
-                try fm.copyItem(at: url, to: copy)
-                backup = copy
+        let saved = restore + remove
+        do {
+            for (path, backup) in zip(saved, try await backUp(saved, in: root, to: directory)) {
+                record.entries.append(Entry(path: path, backup: backup))
             }
-            record.entries.append(Entry(path: path, backup: backup))
+        } catch {
+            record.discard()
+            throw error
         }
 
         var failure: Error?
         do {
             try await git(["checkout", "HEAD"], paths: restore, in: root)
             try await git(["rm", "--cached", "-f", "-q", "--ignore-unmatch"], paths: unstage, in: root)
-            for path in remove { try fm.removeItem(at: root.appendingPathComponent(path)) }
+            try await removeFiles(remove, in: root)
         } catch {
             failure = error
         }
-        for index in record.entries.indices {
-            record.entries[index].after = stamp(root.appendingPathComponent(record.entries[index].path))
+        for (index, after) in await stamps(record.entries.map(\.path), in: root).enumerated() {
+            record.entries[index].after = after
         }
         return (record, failure)
     }
@@ -242,12 +242,9 @@ enum WorkingTree {
         guard case .worktree(let base) = request.source else {
             throw Failure(message: L("Only local changes can be rolled back.", "只有本地变更可以回滚。"))
         }
-        let fm = FileManager.default
         let root = request.root
         let url = root.appendingPathComponent(request.path)
-        guard let attributes = try? fm.attributesOfItem(atPath: url.path),
-              attributes[.type] as? FileAttributeType == .typeRegular,
-              let new = try? Data(contentsOf: url),
+        guard let new = await HostFiles.readRegular(url),
               let old = await Git.blob(rev: base, path: request.oldPath ?? request.path, in: root) else { return .stale }
         if HunkPatch.isUTF16(old) || HunkPatch.isUTF16(new) {
             throw Failure(message: L("UTF-16 files can only be rolled back as a whole.", "UTF-16 文件只能整个回滚。"))
@@ -258,28 +255,41 @@ enum WorkingTree {
               HunkPatch.lineRanges(new).count == expectedRight.count,
               let result = HunkPatch.revert(hunk, old: old, new: new), result != new else { return .stale }
 
-        let directory = try makeBackupDirectory()
-        let copy = directory.appendingPathComponent("0")
-        try fm.copyItem(at: url, to: copy)
-        var record = Record(root: root, entries: [Entry(path: request.path, backup: copy)], directory: directory)
+        let directory = try await makeBackupDirectory(for: root)
+        var record = Record(root: root, directory: directory)
+        do {
+            let copy = try await backUp([request.path], in: root, to: directory)[0]
+            record.entries = [Entry(path: request.path, backup: copy)]
+        } catch {
+            record.discard()
+            throw error
+        }
 
         // Written in place: the file keeps its permissions, and whatever is watching it sees an edit, not a replacement.
-        let handle = try FileHandle(forWritingTo: url)
-        try handle.truncate(atOffset: 0)
-        try handle.write(contentsOf: result)
-        try handle.close()
+        // Only over the bytes the change was worked out from.
+        switch await HostFiles.write(result, to: url, expecting: .checksum(TextCodec.posixChecksum(new))) {
+        case .written:
+            break
+        case .changed, .gone:
+            record.discard()
+            return .stale
+        case .failed(let message):
+            record.discard()
+            throw Failure(message: message)
+        }
 
         // With the last hunk gone the file is HEAD's again; drop anything still staged for it, so it leaves the list.
         if result == old, request.oldPath == nil, base == "HEAD" {
             try? await git(["checkout", "HEAD"], paths: [request.path], in: root)
         }
-        record.entries[0].after = stamp(url)
+        record.entries[0].after = await stamps([request.path], in: root)[0]
         return .reverted(record)
     }
 
     // MARK: Delete
 
-    /// Moves new files (untracked, or added and never committed) to the Trash.
+    /// Moves new files (untracked, or added and never committed) to the Trash; on another computer (#13), which has
+    /// none, into a folder of copies, where they stay until the operation can no longer be undone.
     /// Returns what was moved and the paths that could not be.
     static func trash(_ changes: [FileChange], in root: URL) async throws -> (record: Record, failed: [String]) {
         let fm = FileManager.default
@@ -293,6 +303,17 @@ enum WorkingTree {
         try await git(["rm", "--cached", "-f", "-q", "--ignore-unmatch"], paths: staged, in: root)
         record.restagePresent = staged
 
+        if root.isSSH {
+            let directory = try await makeBackupDirectory(for: root)
+            record.directory = directory
+            let paths = targets.map(\.path)
+            let (moved, notMoved) = try await moveAway(paths, in: root, to: directory)
+            for (path, place) in zip(paths, moved) {
+                if let place { record.entries.append(Entry(path: path, backup: place, moved: true)) }
+            }
+            failed += notMoved
+            return (record, failed)
+        }
         for change in targets {
             let url = root.appendingPathComponent(change.path)
             guard stamp(url) != nil else { continue }
@@ -315,12 +336,17 @@ enum WorkingTree {
         let output = try await Git.run(["rev-parse", "--git-path", "info/exclude"], in: root)
         let path = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         // Relative to the work tree, or absolute from a linked one.
+        if let target = root.sshTarget {
+            return path.hasPrefix("/") ? .ssh(target, path: path) : root.appendingPathComponent(path).standardized
+        }
         return (path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)).standardizedFileURL
     }
 
-    /// Adds `patterns` to the ignore file at `url`, made if missing, keeping a copy of what it held so that undoing
-    /// gives it back. nil when it already has all of them. Written in place, so a linked file stays linked.
-    static func addIgnorePatterns(_ patterns: [String], to url: URL) throws -> Record? {
+    /// Adds `patterns` to the ignore file at `url` (of the repository at `root`), made if missing, keeping a copy of
+    /// what it held so that undoing gives it back. nil when it already has all of them. Written in place, so a linked
+    /// file stays linked.
+    static func addIgnorePatterns(_ patterns: [String], to url: URL, in root: URL) async throws -> Record? {
+        if url.isSSH { return try await addIgnorePatternsThere(patterns, to: url, in: root) }
         let fm = FileManager.default
         let old = fm.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
         guard let new = GitIgnore.appending(patterns, to: old ?? Data()) else { return nil }
@@ -337,6 +363,31 @@ enum WorkingTree {
         return Record(root: parent, entries: [Entry(path: url.lastPathComponent, backup: backup, after: stamp(url))], directory: directory)
     }
 
+    /// `addIgnorePatterns` on another computer (#13): written only over what was read, the copy kept there.
+    private static func addIgnorePatternsThere(_ patterns: [String], to url: URL, in root: URL) async throws -> Record? {
+        let parent = url.deletingLastPathComponent(), name = url.lastPathComponent
+        let old = await HostFiles.read(url)
+        guard let new = GitIgnore.appending(patterns, to: old ?? Data()) else { return nil }
+        let directory = try await makeBackupDirectory(for: root)
+        var record = Record(root: parent, directory: directory)
+        do {
+            let backup = old == nil ? nil : try await backUp([name], in: parent, to: directory, followingLinks: true)[0]
+            switch await HostFiles.write(new, to: url, expecting: old.map { .checksum(TextCodec.posixChecksum($0)) } ?? .absent) {
+            case .written:
+                break
+            case .changed, .gone:
+                throw Failure(message: L("\(name) changed meanwhile. Try again.", "\(name) 刚刚被改过，请再试一次。"))
+            case .failed(let message):
+                throw Failure(message: message)
+            }
+            record.entries = [Entry(path: name, backup: backup, after: await stamps([name], in: parent)[0])]
+        } catch {
+            record.discard()
+            throw error
+        }
+        return record
+    }
+
     // MARK: Undo
 
     /// Takes an operation back. A file that has changed since the operation is left as it is and counted as skipped.
@@ -345,7 +396,8 @@ enum WorkingTree {
         let fm = FileManager.default
         var restored: [String: Stamp?] = [:]
         var skipped = 0
-        for entry in record.entries {
+        if record.root.isSSH { (restored, skipped) = await undoThere(record) }
+        for entry in record.entries where !record.root.isSSH {
             let url = record.root.appendingPathComponent(entry.path)
             guard stamp(url) == entry.after else {
                 skipped += 1
@@ -379,12 +431,13 @@ enum WorkingTree {
             let untouched = index.before.filter { path, _ in now[path] == index.after[path] }
             skipped += index.before.count - untouched.count
             if (try? await setIndexEntries(untouched, in: record.root)) != nil {
-                for path in untouched.keys where restored[path] == nil { restored[path] = .some(stamp(record.root.appendingPathComponent(path))) }
+                let paths = untouched.keys.filter { restored[$0] == nil }
+                for (path, now) in zip(paths, await stamps(paths, in: record.root)) { restored[path] = .some(now) }
             }
             return (restored, skipped)
         }
-        let present = record.restagePresent.filter { stamp(record.root.appendingPathComponent($0)) != nil }
-        let absent = record.restageAbsent.filter { stamp(record.root.appendingPathComponent($0)) == nil }
+        let present = zip(record.restagePresent, await stamps(record.restagePresent, in: record.root)).filter { $0.1 != nil }.map(\.0)
+        let absent = zip(record.restageAbsent, await stamps(record.restageAbsent, in: record.root)).filter { $0.1 == nil }.map(\.0)
         try? await git(["add", "-A"], paths: present + absent, in: record.root)
         return (restored, skipped)
     }

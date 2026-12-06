@@ -24,6 +24,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var quitConfirmed = false
     /// Restart (Settings, after a language change): once the quit goes through, DiffCode opens again.
     var relaunchAfterQuit = false
+    /// Quitting waited once for the writes to other computers still on their way (#13).
+    private var waitedForRemoteWrites = false
+    /// That wait, while it lasts: the quit carries on when it ends.
+    private var remoteWritesWait: Task<Void, Never>?
 
     /// The store of the window in front: the key window's (or that of the window its sheet or panel belongs to), else
     /// the main window's. Menus and shortcuts act on it.
@@ -139,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // A restart that has to ask first goes ahead only on a yes: a no calls it off along with the quit.
         let restarting = relaunchAfterQuit
         guard !quitConfirmed else { return .terminateNow }
+        // Asked again while the writes to other computers are being waited for: the wait asks when it ends.
+        guard remoteWritesWait == nil else { return .terminateCancel }
         // Typing not yet written goes to the file; if it cannot (or could not, in a file left since), ask rather than
         // lose it. Every window's; the question goes to the first window that has some.
         var unsaved: [DialogRequest.Item] = []
@@ -147,6 +153,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let items = unsavedTexts(in: store)
             if !items.isEmpty { asking = asking ?? store }
             unsaved += items
+        }
+        // Writes to other computers (#13) still on their way are answered first; one answered no is asked about.
+        if !waitedForRemoteWrites, stores.contains(where: { !$0.viewer.remoteWritesOnTheirWay.isEmpty }) {
+            waitedForRemoteWrites = true
+            stores.forEach { $0.viewer.remoteWritesRefused = [] }
+            remoteWritesWait = Task { @MainActor [weak self] in
+                guard let self else { return }
+                for store in self.stores { _ = await store.viewer.waitForRemoteWrites(timeout: 15) }
+                self.remoteWritesWait = nil
+                NSApp.terminate(nil)
+            }
+            return .terminateCancel
+        }
+        if waitedForRemoteWrites {
+            waitedForRemoteWrites = false
+            for store in stores {
+                let names = store.viewer.remoteWritesRefused + store.viewer.remoteWritesOnTheirWay
+                for name in names where !unsaved.contains(where: { $0.title == name }) {
+                    unsaved.append(DialogRequest.Item(title: name, symbol: "doc.text"))
+                    asking = asking ?? store
+                }
+            }
         }
         if let store = asking {
             relaunchAfterQuit = false

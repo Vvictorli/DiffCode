@@ -212,26 +212,25 @@ extension WorkingTree {
         guard !targets.isEmpty else {
             throw Failure(message: L("Nothing here can be rolled back.", "这里没有可以回滚的内容。"))
         }
-        let directory = try makeBackupDirectory()
+        let directory = try await makeBackupDirectory(for: root)
         var record = Record(root: root, directory: directory)
-        for (index, change) in targets.enumerated() {
-            let url = root.appendingPathComponent(change.path)
-            var backup: URL?
-            if stamp(url) != nil {
-                let copy = directory.appendingPathComponent(String(index))
-                try FileManager.default.copyItem(at: url, to: copy)
-                backup = copy
+        let paths = targets.map(\.path)
+        do {
+            for (path, backup) in zip(paths, try await backUp(paths, in: root, to: directory)) {
+                record.entries.append(Entry(path: path, backup: backup))
             }
-            record.entries.append(Entry(path: change.path, backup: backup))
+        } catch {
+            record.discard()
+            throw error
         }
         var failure: Error?
         do {
-            try await git(["checkout"], paths: targets.map(\.path), in: root)
+            try await git(["checkout"], paths: paths, in: root)
         } catch {
             failure = error
         }
-        for index in record.entries.indices {
-            record.entries[index].after = stamp(root.appendingPathComponent(record.entries[index].path))
+        for (index, after) in await stamps(paths, in: root).enumerated() {
+            record.entries[index].after = after
         }
         return (record, failure)
     }

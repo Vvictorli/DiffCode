@@ -718,9 +718,90 @@ impl Connection {
     }
 }
 
-/// Runs `command` on the computer, in the shell of one of its connections. Blocks.
+/// Runs `command` on the computer, in the shell of one of its connections. Blocks, after the writes asked before it.
 pub fn run(target: &Target, command: &str, input: Option<&[u8]>) -> Result<Reply, Error> {
+    if !WRITING.get() {
+        wait_for_writes(target);
+    }
     connection(target).run(&request(command, input))
+}
+
+// MARK: Writes in order
+
+/// Writes to the files of another computer, in the order they were asked for (#13). A request asked after a write
+/// waits for it, whichever connection either goes through: typing is saved without holding up the window, and still
+/// a commit, a checkout or a read asked next sees what was written. Writes are numbered as they are asked for; `done`
+/// is the last of an unbroken run of finished ones.
+#[derive(Default)]
+struct Order {
+    asked: u64,
+    done: u64,
+    finished: std::collections::BTreeSet<u64>,
+}
+
+fn order() -> &'static (Mutex<HashMap<Target, Order>>, Condvar) {
+    static ORDER: OnceLock<(Mutex<HashMap<Target, Order>>, Condvar)> = OnceLock::new();
+    ORDER.get_or_init(|| (Mutex::new(HashMap::new()), Condvar::new()))
+}
+
+thread_local! {
+    /// Set while a write runs on this thread: its own requests go ahead.
+    static WRITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A write asked for: whatever is asked of the computer from now on waits for it. Finished when it has run, or when it
+/// is dropped without running.
+pub struct WriteTurn {
+    target: Target,
+    number: u64,
+}
+
+/// Asks for a write now (on the thread the asking happens on, so that nothing asked next can slip ahead of it).
+pub fn ask_write(target: &Target) -> WriteTurn {
+    let mut map = order().0.lock().unwrap();
+    let entry = map.entry(target.clone()).or_default();
+    entry.asked += 1;
+    WriteTurn { target: target.clone(), number: entry.asked }
+}
+
+impl WriteTurn {
+    /// Runs `body` once the writes asked before this one are done. Blocks.
+    pub fn run<T>(self, body: impl FnOnce() -> T) -> T {
+        {
+            let (lock, changed) = order();
+            let mut map = lock.lock().unwrap();
+            while map.get(&self.target).map_or(0, |o| o.done) + 1 < self.number {
+                map = changed.wait(map).unwrap();
+            }
+        }
+        WRITING.set(true);
+        let result = body();
+        WRITING.set(false);
+        result
+    }
+}
+
+impl Drop for WriteTurn {
+    fn drop(&mut self) {
+        let (lock, changed) = order();
+        let mut map = lock.lock().unwrap();
+        let entry = map.entry(self.target.clone()).or_default();
+        entry.finished.insert(self.number);
+        while entry.finished.remove(&(entry.done + 1)) {
+            entry.done += 1;
+        }
+        changed.notify_all();
+    }
+}
+
+/// Waits for the writes asked so far on `target`.
+fn wait_for_writes(target: &Target) {
+    let (lock, changed) = order();
+    let mut map = lock.lock().unwrap();
+    let wanted = map.get(target).map_or(0, |o| o.asked);
+    while map.get(target).map_or(0, |o| o.done) < wanted {
+        map = changed.wait(map).unwrap();
+    }
 }
 
 /// `git <args>` in `directory` there, with `env` added to git's own. Blocks.
@@ -926,7 +1007,7 @@ pub(crate) mod tests {
         assert!(crate::host::remote_stamp(&root, "new.txt").is_some());
         assert_eq!(status.operation, None);
 
-        // The diff is made here from what is there, and cannot be edited yet.
+        // The diff is made here from what is there, and can be edited: written there, over what was read.
         let doc = crate::diff::load(&crate::diff::DiffRequest {
             root: root.clone(),
             path: "src/a b.txt".into(),
@@ -937,7 +1018,9 @@ pub(crate) mod tests {
             index_version: None,
         });
         assert_eq!(doc.hunks().len(), 2);
-        assert!(doc.editing.as_ref().unwrap().read_only_reason.is_some());
+        let editing = doc.editing.as_ref().unwrap();
+        assert_eq!(editing.read_only_reason, None);
+        assert!(editing.checksum.is_some());
 
         // A whole file, then part of another: the scratch files are made there.
         crate::commit::commit("Add new", &[change("new.txt")], false, &root).unwrap();
@@ -1023,7 +1106,37 @@ pub(crate) mod tests {
             index_version: None,
         });
         assert_eq!(doc.hunks().len(), 1);
-        assert!(doc.editing.as_ref().unwrap().read_only_reason.is_some());
+        assert_eq!(doc.editing.as_ref().unwrap().read_only_reason, None, "a file there can be edited");
+
+        // Written there over what was read (the tools there check it), rolled back, and undone.
+        use crate::host::{Expectation, WriteOutcome};
+        use crate::text_codec::posix_checksum;
+        let file = crate::diff::join_repo_path(&root, "a.txt");
+        let over = |data: &[u8]| Expectation::Checksum(posix_checksum(data));
+        assert_eq!(crate::host::write(&file, b"one\ntwo\nthree\n", &over(b"one\ntwo\n")), WriteOutcome::Written);
+        assert_eq!(crate::host::write(&file, b"w\n", &over(b"one\ntwo\n")), WriteOutcome::Changed(b"one\ntwo\nthree\n".to_vec()));
+        assert_eq!(crate::host::write(&file, b"one\nTWO\n", &over(b"one\ntwo\nthree\n")), WriteOutcome::Written);
+        assert_eq!(crate::host::read(&file).as_deref(), Some(&b"one\nTWO\n"[..]));
+        let changes = crate::git::status(&root, None).unwrap().changes;
+        let (record, failure) = crate::working_tree::rollback(&changes, &root).unwrap();
+        assert!(failure.is_none(), "{failure:?}");
+        let copies = location(record.directory.as_ref().unwrap()).unwrap().path;
+        assert!(copies.contains("/.git/diffcode-undo/"), "{copies}");
+        assert_eq!(there("cat a.txt"), "one\n");
+        assert_eq!(crate::working_tree::undo(&record).1, 0);
+        assert_eq!(there("cat a.txt"), "one\nTWO\n");
+
+        // A new file deleted, kept aside there, and brought back.
+        there("printf 'x\\n' >new.txt");
+        let untracked: Vec<_> = crate::git::status(&root, None).unwrap().changes.into_iter().filter(|c| c.path == "new.txt").collect();
+        assert_eq!(untracked.len(), 1);
+        let (deleted, failed) = crate::working_tree::trash(&untracked, &root).unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(!crate::host::exists(&crate::diff::join_repo_path(&root, "new.txt")));
+        assert_eq!(crate::working_tree::undo(&deleted).1, 0);
+        assert_eq!(there("cat new.txt"), "x\n");
+        record.discard();
+        deleted.discard();
         let _ = run(&target, &format!("rm -rf -- {}", quote(&path)), None);
 
         if let Ok(unknown) = std::env::var("DIF_SSH_TEST_UNKNOWN_HOST") {

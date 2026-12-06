@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use crate::lang::l;
 use crate::ssh::{self, quote};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +51,103 @@ pub fn read_regular(path: &Path) -> Option<Vec<u8>> {
     let p = quote(&at.path);
     let reply = ssh::run(&at.target, &format!("[ -f {p} ] && [ ! -L {p} ] || exit 3; cat -- {p}"), None).ok()?;
     (reply.status == 0).then_some(reply.output)
+}
+
+// MARK: Writing
+
+/// What the file must hold for `write` to go ahead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expectation {
+    Anything,
+    /// Nothing there yet.
+    Absent,
+    /// What POSIX `cksum` prints for it (`text_codec::posix_checksum`).
+    Checksum(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteOutcome {
+    Written,
+    /// The file no longer holds what was expected: what it holds now. Nothing was written.
+    Changed(Vec<u8>),
+    /// It was expected to be there, and is not.
+    Gone,
+    Failed(String),
+}
+
+/// Writes `data` over the file at `path` in place, so that it keeps its permissions and a link stays a link, and never
+/// empty on the way: the new bytes over the old, then cut to length. Only while the file holds what `expected` says;
+/// otherwise what it holds comes back. A missing folder is made. Blocks.
+pub fn write(path: &Path, data: &[u8], expected: &Expectation) -> WriteOutcome {
+    let turn = ssh::location(path).map(|at| ssh::ask_write(&at.target));
+    write_in_turn(path, data, expected, turn)
+}
+
+/// `write`, with its turn among the writes to another computer (#13) asked for already, where the write was asked
+/// for (see `ssh::ask_write`); None for a file on this computer.
+pub fn write_in_turn(path: &Path, data: &[u8], expected: &Expectation, turn: Option<ssh::WriteTurn>) -> WriteOutcome {
+    let (Some(at), Some(turn)) = (ssh::location(path), turn) else { return write_here(path, data, expected) };
+    let mut script = format!("f={}\n[ -d \"$f\" ] && exit 5\n", quote(&at.path));
+    match expected {
+        Expectation::Anything => {}
+        Expectation::Absent => script.push_str("if [ -e \"$f\" ] || [ -L \"$f\" ]; then cat -- \"$f\" 2>/dev/null; exit 9; fi\n"),
+        Expectation::Checksum(sum) => script.push_str(&format!(
+            "[ -f \"$f\" ] || exit 3\nset -- $(cksum <\"$f\")\n[ \"$1 $2\" = {} ] || {{ cat -- \"$f\"; exit 9; }}\n",
+            quote(sum)
+        )),
+    }
+    script.push_str(&format!(
+        "d=$(dirname -- \"$f\"); [ -d \"$d\" ] || mkdir -p -- \"$d\" || exit 4\n\
+         cat 1<>\"$f\" || exit 4\n\
+         dd if=/dev/null of=\"$f\" bs=1 seek={} count=0 2>/dev/null || exit 4",
+        data.len()
+    ));
+    let reply = turn.run(|| ssh::run(&at.target, &script, Some(data)));
+    match reply {
+        Ok(r) if r.status == 0 => WriteOutcome::Written,
+        Ok(r) if r.status == 9 => WriteOutcome::Changed(r.output),
+        Ok(r) if r.status == 3 => WriteOutcome::Gone,
+        Ok(r) if r.status == 5 => WriteOutcome::Failed(l("It is a folder.", "那是一个文件夹。")),
+        Ok(r) => {
+            let said = r.error_text().trim().to_string();
+            WriteOutcome::Failed(if said.is_empty() { l("It could not be written.", "无法写入。") } else { said })
+        }
+        Err(error) => WriteOutcome::Failed(error.message()),
+    }
+}
+
+fn write_here(path: &Path, data: &[u8], expected: &Expectation) -> WriteOutcome {
+    let meta = std::fs::metadata(path).ok();
+    if meta.as_ref().is_some_and(|m| m.is_dir()) {
+        return WriteOutcome::Failed(l("It is a folder.", "那是一个文件夹。"));
+    }
+    match expected {
+        Expectation::Anything => {}
+        Expectation::Absent => {
+            if std::fs::symlink_metadata(path).is_ok() {
+                return WriteOutcome::Changed(std::fs::read(path).unwrap_or_default());
+            }
+        }
+        Expectation::Checksum(sum) => {
+            let Some(current) = meta.and_then(|_| std::fs::read(path).ok()) else { return WriteOutcome::Gone };
+            if crate::text_codec::posix_checksum(&current) != *sum {
+                return WriteOutcome::Changed(current);
+            }
+        }
+    }
+    let result = (|| -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if std::fs::symlink_metadata(path).is_err() {
+            std::fs::File::create(path)?;
+        }
+        crate::working_tree::write_in_place(path, data)
+    })();
+    match result {
+        Ok(()) => WriteOutcome::Written,
+        Err(error) => WriteOutcome::Failed(error.to_string()),
+    }
 }
 
 /// Whether something is there (a link is followed).
@@ -337,6 +435,68 @@ mod tests {
 
     fn there(path: &Path) -> PathBuf {
         Location { target: Target::parse("test@stand-in-files").unwrap(), path: path.to_string_lossy().into_owned() }.to_path()
+    }
+
+    #[test]
+    fn a_write_there_goes_ahead_only_over_what_was_expected() {
+        stand_in();
+        let dir = folder();
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        let remote = there(&dir);
+        let file = crate::diff::join_repo_path(&remote, "a.txt");
+        let sum = |text: &str| Expectation::Checksum(crate::text_codec::posix_checksum(text.as_bytes()));
+        assert_eq!(write(&file, b"two, longer\n", &sum("one\n")), WriteOutcome::Written);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two, longer\n");
+        assert_eq!(write(&file, b"3\n", &sum("two, longer\n")), WriteOutcome::Written, "cut to length");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "3\n");
+        // Changed meanwhile: nothing is written, and what is there comes back.
+        assert_eq!(write(&file, b"mine\n", &sum("one\n")), WriteOutcome::Changed(b"3\n".to_vec()));
+        assert_eq!(write(&crate::diff::join_repo_path(&remote, "missing.txt"), b"x", &sum("x")), WriteOutcome::Gone);
+        let new = crate::diff::join_repo_path(&remote, "deep/er/new.txt");
+        assert_eq!(write(&new, b"new\n", &Expectation::Absent), WriteOutcome::Written);
+        assert_eq!(std::fs::read_to_string(dir.join("deep/er/new.txt")).unwrap(), "new\n");
+        assert_eq!(write(&new, b"again\n", &Expectation::Absent), WriteOutcome::Changed(b"new\n".to_vec()));
+        assert_eq!(write(&file, b"", &Expectation::Anything), WriteOutcome::Written);
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"");
+        assert!(matches!(write(&crate::diff::join_repo_path(&remote, "deep"), b"x", &Expectation::Anything), WriteOutcome::Failed(_)));
+
+        // Through a link, keeping the target's permissions.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(dir.join("run.sh"), "#!/bin/sh\necho one\n").unwrap();
+        std::fs::set_permissions(dir.join("run.sh"), std::fs::Permissions::from_mode(0o750)).unwrap();
+        std::os::unix::fs::symlink("run.sh", dir.join("alias.sh")).unwrap();
+        let alias = crate::diff::join_repo_path(&remote, "alias.sh");
+        assert_eq!(write(&alias, b"#!/bin/sh\necho two\n", &Expectation::Anything), WriteOutcome::Written);
+        assert_eq!(std::fs::read_to_string(dir.join("run.sh")).unwrap(), "#!/bin/sh\necho two\n");
+        assert_eq!(std::fs::read_link(dir.join("alias.sh")).unwrap(), Path::new("run.sh"));
+        assert_eq!(std::fs::metadata(dir.join("run.sh")).unwrap().permissions().mode() & 0o777, 0o750);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_is_asked_after_a_write_sees_it() {
+        stand_in();
+        let dir = folder();
+        std::fs::write(dir.join("a.txt"), "0\n").unwrap();
+        let file = crate::diff::join_repo_path(&there(&dir), "a.txt");
+        let target = ssh::location(&file).unwrap().target;
+        // Asked one after another without waiting, as typing is saved; each read asked next sees the write before it.
+        let mut expected = crate::text_codec::posix_checksum(b"0\n");
+        let mut writes = Vec::new();
+        for step in 1..=20 {
+            let data = format!("{step}\n").repeat(step).into_bytes();
+            let turn = ssh::ask_write(&target);
+            let (path, bytes, sum) = (file.clone(), data.clone(), Expectation::Checksum(expected.clone()));
+            writes.push(std::thread::spawn(move || write_in_turn(&path, &bytes, &sum, Some(turn))));
+            expected = crate::text_codec::posix_checksum(&data);
+            if step % 5 == 0 {
+                assert_eq!(read(&file), Some(data), "after write {step}");
+            }
+        }
+        for write in writes {
+            assert_eq!(write.join().unwrap(), WriteOutcome::Written);
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

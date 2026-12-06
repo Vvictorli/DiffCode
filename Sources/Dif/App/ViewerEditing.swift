@@ -91,7 +91,7 @@ extension ViewerModel {
         if isDirty { isDirty = false }
     }
 
-    private static func historyKey(_ root: URL, _ path: String) -> String { root.path + "\u{0}" + path }
+    static func historyKey(_ root: URL, _ path: String) -> String { root.projectKey + "\u{0}" + path }
 
     /// Whether the viewer is editing `path` of the repository at `root` and has changed it since it was opened.
     func isEditing(root: URL, path: String) -> Bool {
@@ -166,6 +166,10 @@ extension ViewerModel {
             updateDirty()
             return true
         }
+        if editor.root.isSSH {
+            saveRemotely(data, editor: editor, request: request)
+            return true
+        }
         guard let current = Self.readFile(editor.url) else {
             onToast?(L("Not saved: the file is gone", "没有保存：文件已经不在了"))
             return false
@@ -193,6 +197,72 @@ extension ViewerModel {
         // Who changed what is worked out again from the file as written.
         if annotating { scheduleAnnotations() }
         return true
+    }
+
+    /// Writing to another computer (#13) without making the window wait: the text counts as written at once, and
+    /// whatever is asked of that computer next waits for the write. The checks a save here makes are made there,
+    /// in the same command: if the file no longer holds what was last read or written, nothing is written and its
+    /// version comes back, to replace the text as a step ⌘Z takes back.
+    private func saveRemotely(_ data: Data, editor: EditorSession, request: DiffRequest) {
+        let (expected, number, typing) = editor.beginRemoteWrite(data)
+        let write = HostFiles.startWrite(data, to: editor.url, expecting: .checksum(expected))
+        let name = (editor.path as NSString).lastPathComponent
+        remoteWritesOnTheirWay.append(name)
+        signature = Self.signature(for: request, base: loadedStamp)
+        updateDirty()
+        onFileWritten?(request.root)
+        if annotating { scheduleAnnotations() }
+        Task { @MainActor [weak self] in
+            let outcome = await write.value
+            if case .written = outcome { editor.remoteWriteConfirmed(data) }
+            guard let self else { return }
+            if let index = self.remoteWritesOnTheirWay.firstIndex(of: name) { self.remoteWritesOnTheirWay.remove(at: index) }
+            // A later write is on its way, made over this one: its answer is the one that tells.
+            guard outcome != .written, number == editor.remoteWritesSent else { return }
+            self.remoteWriteFailed(outcome, editor: editor, typing: typing, name: name)
+        }
+    }
+
+    private func remoteWriteFailed(_ outcome: HostFiles.WriteOutcome, editor: EditorSession, typing: EditorSession.Unsaved?, name: String) {
+        let confirmed = editor.confirmed
+        editor.remoteWritesFailed()
+        remoteWritesRefused.append(name)
+        guard self.editor === editor else {
+            // The file is off screen by now: the typing is kept, for when it is opened again.
+            guard let typing else { return }
+            let key = Self.historyKey(editor.root, editor.path)
+            histories.removeAll { $0.key == key }
+            unsavedTexts.removeAll { $0.key == key }
+            unsavedTexts.append((key, name, confirmed.map { typing.over($0.fingerprint) } ?? typing, true))
+            onToast?(L("Changes to \(name) could not be saved · they are kept and come back when you open it again",
+                       "“\(name)”的修改没能保存，已暂存；再次打开它时会恢复"))
+            return
+        }
+        updateDirty()
+        switch outcome {
+        case .changed(let current) where TextCodec.fingerprint(current) != confirmed?.fingerprint:
+            // Changed there by something else meanwhile.
+            takeDiskVersion(current)
+        case .changed:
+            // Still what it was: an earlier write did not go through. This one is sent again.
+            scheduleSave()
+        case .gone:
+            onToast?(L("Not saved: the file is gone", "没有保存：文件已经不在了"))
+        case .failed(let message):
+            onToast?(L("Not saved: \(message)", "保存失败：\(message)"))
+        case .written:
+            break
+        }
+    }
+
+    /// Waits for the writes to other computers still on their way, `timeout` seconds at most. Returns whether all
+    /// were answered.
+    func waitForRemoteWrites(timeout: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !remoteWritesOnTheirWay.isEmpty, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return remoteWritesOnTheirWay.isEmpty
     }
 
     /// The file changed underneath unsaved typing: its version replaces the text, as a step ⌘Z takes back.

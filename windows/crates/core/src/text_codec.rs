@@ -217,6 +217,45 @@ pub fn fingerprint(data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// What POSIX `cksum` prints for `data`, "crc size": every computer has `cksum`, so a file on another one (#13) can
+/// be checked there against what was last read or written here without sending it back.
+pub fn posix_checksum(data: &[u8]) -> String {
+    let (crc, size) = posix_crc(data);
+    format!("{crc} {size}")
+}
+
+/// The CRC `cksum` gives for `data`, and its size.
+pub fn posix_crc(data: &[u8]) -> (u32, usize) {
+    let mut crc: u32 = 0;
+    for &byte in data {
+        crc = (crc << 8) ^ CRC_TABLE[((crc >> 24) ^ byte as u32) as usize];
+    }
+    // Then the length, low byte first, as few bytes as it takes.
+    let mut length = data.len();
+    while length > 0 {
+        crc = (crc << 8) ^ CRC_TABLE[((crc >> 24) ^ (length & 0xFF) as u32) as usize];
+        length >>= 8;
+    }
+    (!crc, data.len())
+}
+
+/// The CRC-32 of ISO/IEC 8802-3, most significant bit first, as `cksum` uses it.
+static CRC_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut index = 0;
+    while index < 256 {
+        let mut c = (index as u32) << 24;
+        let mut bit = 0;
+        while bit < 8 {
+            c = if c & 0x8000_0000 != 0 { (c << 1) ^ 0x04C1_1DB7 } else { c << 1 };
+            bit += 1;
+        }
+        table[index] = c;
+        index += 1;
+    }
+    table
+};
+
 /// Splits on `\n`, dropping a trailing `\r` from each line. A final newline does not
 /// produce an extra empty line, matching how git counts lines.
 pub fn split_lines(text: &str) -> Vec<String> {
@@ -248,6 +287,34 @@ pub fn split_lines(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_checksum_is_what_cksum_prints() {
+        let mut samples: Vec<Vec<u8>> =
+            vec![Vec::new(), vec![0], b"a".to_vec(), b"hello\n".to_vec(), vec![0xFF; 255], vec![7; 256], vec![1; 65_536], vec![2; 70_000]];
+        let mut seed: u32 = 12345;
+        for size in [3usize, 100, 4097, 300_000] {
+            samples.push((0..size).map(|_| { seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345); (seed >> 16) as u8 }).collect());
+        }
+        assert_eq!(posix_checksum(b""), "4294967295 0");
+        assert_eq!(posix_checksum(b"hello\n"), "3015617425 6");
+        let Ok(mut probe) = std::process::Command::new("cksum").stdin(std::process::Stdio::null()).output() else { return };
+        probe.stdout.clear();
+        for data in samples {
+            use std::io::Write;
+            let mut child = std::process::Command::new("cksum")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            let input = data.clone();
+            let writer = std::thread::spawn(move || stdin.write_all(&input));
+            let output = child.wait_with_output().unwrap();
+            writer.join().unwrap().unwrap();
+            assert_eq!(posix_checksum(&data), String::from_utf8_lossy(&output.stdout).trim(), "{} bytes", data.len());
+        }
+    }
+
     use super::*;
 
     #[test]

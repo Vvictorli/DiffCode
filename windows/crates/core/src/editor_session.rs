@@ -85,10 +85,19 @@ pub struct Unsaved {
     fingerprint: Option<[u8; 32]>,
 }
 
+impl Unsaved {
+    /// The same typing, over a file that held `fingerprint` (a write sent there was not answered yes).
+    pub fn over(self, fingerprint: Option<[u8; 32]>) -> Unsaved {
+        Unsaved { fingerprint, ..self }
+    }
+}
+
 pub const UNDO_LIMIT: usize = 300;
 
 #[derive(Debug)]
 pub struct EditorSession {
+    /// Tells this session from a later one of the same file, for answers that arrive after it ended.
+    pub id: u64,
     pub root: PathBuf,
     pub path: String,
     format: TextFormat,
@@ -98,6 +107,13 @@ pub struct EditorSession {
     pub ignore_whitespace: bool,
     /// What the file held when it was last read or written here.
     disk_fingerprint: Option<[u8; 32]>,
+    /// For a file on another computer (#13), written without waiting for the answer: what `cksum` prints for it once
+    /// the writes on their way are done, which the next write checks there first.
+    disk_checksum: Option<String>,
+    /// What the file there is known to hold: as read, or as written and answered (fingerprint, checksum).
+    confirmed: Option<([u8; 32], String)>,
+    /// Writes sent there; an answer to an earlier one than the last says less than the last one's will.
+    remote_writes_sent: u64,
     /// Counts changes to the text, to tell whether what is on screen has been written and whether a diff is current.
     version: u64,
     saved_version: u64,
@@ -121,7 +137,9 @@ impl EditorSession {
         if info.read_only_reason.is_some() || !matches!(document.content, Content::Text) || document.right.is_empty() {
             return None;
         }
+        static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Some(EditorSession {
+            id: SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             root,
             path,
             format: info.format.clone(),
@@ -129,6 +147,9 @@ impl EditorSession {
             base: info.base.clone(),
             ignore_whitespace,
             disk_fingerprint: info.fingerprint,
+            disk_checksum: info.checksum.clone(),
+            confirmed: info.fingerprint.zip(info.checksum.clone()),
+            remote_writes_sent: 0,
             version: 0,
             saved_version: 0,
             has_edits: false,
@@ -307,6 +328,7 @@ impl EditorSession {
         self.close_group();
         self.take_format(doc, text);
         self.did_write(data);
+        self.found_on_disk(data);
         outcome
     }
 
@@ -320,6 +342,7 @@ impl EditorSession {
         self.redo_stack.clear();
         self.group_open = false;
         self.did_write(data);
+        self.found_on_disk(data);
         outcome
     }
 
@@ -437,7 +460,54 @@ impl EditorSession {
     /// `data` is now what the file holds and what is on screen.
     pub fn did_write(&mut self, data: &[u8]) {
         self.disk_fingerprint = Some(text_codec::fingerprint(data));
+        if self.disk_checksum.is_some() {
+            self.disk_checksum = Some(text_codec::posix_checksum(data));
+        }
         self.saved_version = self.version;
+    }
+
+    // MARK: Writing on another computer (#13)
+
+    /// Read there just now: what the file holds, whatever was written before.
+    fn found_on_disk(&mut self, data: &[u8]) {
+        if self.disk_checksum.is_some() {
+            self.confirmed = Some((text_codec::fingerprint(data), text_codec::posix_checksum(data)));
+        }
+    }
+
+    pub fn disk_checksum(&self) -> Option<&str> {
+        self.disk_checksum.as_deref()
+    }
+
+    pub fn confirmed_fingerprint(&self) -> Option<[u8; 32]> {
+        self.confirmed.as_ref().map(|c| c.0)
+    }
+
+    pub fn remote_writes_sent(&self) -> u64 {
+        self.remote_writes_sent
+    }
+
+    /// A write of `data` is sent, and from now on the text counts as written (take `unsaved` first, in case the write
+    /// fails once the text is off screen). Returns what the file must hold for it to go ahead, and the write's number.
+    pub fn begin_remote_write(&mut self, data: &[u8]) -> (String, u64) {
+        let expected = self.disk_checksum.clone().unwrap_or_else(|| text_codec::posix_checksum(&[]));
+        self.did_write(data);
+        self.remote_writes_sent += 1;
+        (expected, self.remote_writes_sent)
+    }
+
+    /// The write of `data` went through.
+    pub fn remote_write_confirmed(&mut self, data: &[u8]) {
+        self.confirmed = Some((text_codec::fingerprint(data), text_codec::posix_checksum(data)));
+    }
+
+    /// The writes sent did not go through: the file holds what it was last known to, and the text is unsaved again.
+    pub fn remote_writes_failed(&mut self) {
+        if let Some((fingerprint, checksum)) = &self.confirmed {
+            self.disk_fingerprint = Some(*fingerprint);
+            self.disk_checksum = Some(checksum.clone());
+        }
+        self.saved_version = u64::MAX;
     }
 
     /// Typing was undone back to what the file holds: nothing to write after all.
@@ -556,6 +626,37 @@ mod tests {
 
     fn at(row: usize, column: usize) -> TextPosition {
         TextPosition::new(row, column)
+    }
+
+    #[test]
+    fn a_session_there_keeps_what_the_file_holds_and_takes_it_back_when_a_write_is_refused() {
+        let mut d = doc(&["a"], &["a", "b"]);
+        let read = b"a\nb".to_vec();
+        d.editing = Some(EditInfo {
+            fingerprint: Some(text_codec::fingerprint(&read)),
+            checksum: Some(text_codec::posix_checksum(&read)),
+            ..Default::default()
+        });
+        let mut s = EditorSession::new(&d, PathBuf::from("ssh://me@server/r"), "f.kt".into(), false).unwrap();
+        assert_eq!(s.disk_checksum(), Some(text_codec::posix_checksum(&read).as_str()));
+        s.replace(&mut d, at(1, 1), at(1, 1), "!", EditKind::Typing, Selection::caret(at(1, 1)));
+        let typed = s.encoded(&d).unwrap();
+        assert_eq!(typed, b"a\nb!");
+        assert!(s.unsaved(&d).is_some());
+        let (expected, number) = s.begin_remote_write(&typed);
+        assert_eq!((expected.as_str(), number), (text_codec::posix_checksum(&read).as_str(), 1));
+        assert!(!s.is_dirty(), "counted as written once sent");
+        assert_eq!(s.disk_checksum(), Some(text_codec::posix_checksum(&typed).as_str()));
+        s.remote_writes_failed();
+        assert!(s.is_dirty());
+        assert_eq!(s.disk_checksum(), Some(text_codec::posix_checksum(&read).as_str()), "back to what the file holds");
+        let (again, number) = s.begin_remote_write(&typed);
+        assert_eq!((again, number), (text_codec::posix_checksum(&read), 2));
+        s.remote_write_confirmed(&typed);
+        assert_eq!(s.confirmed_fingerprint(), Some(text_codec::fingerprint(&typed)));
+        // A file on this computer has no checksum to keep.
+        let local = EditorSession::new(&doc(&["a"], &["a", "b"]), PathBuf::from("/r"), "f.kt".into(), false).unwrap();
+        assert_eq!(local.disk_checksum(), None);
     }
 
     #[test]

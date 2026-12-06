@@ -288,6 +288,10 @@ pub struct App {
     pub keymap_filter: crate::text_field::TextField,
     /// The user agreed to quit and lose what could not be saved.
     pub quit_confirmed: bool,
+    /// Quitting waits for the writes to other computers still on their way (#13), until then at the latest.
+    quit_after_remote_writes: Option<Instant>,
+    /// Quitting waited once for those writes: the next try asks about any that were answered no.
+    waited_for_remote_writes: bool,
     /// The window is closing: its shells are ending, which is no reason to forget that the terminals were shown (#40).
     closing: bool,
     /// No Git was found: the window shows how to get it.
@@ -380,6 +384,8 @@ impl App {
             pending_clipboard: None,
             keymap_filter: Default::default(),
             quit_confirmed: false,
+            quit_after_remote_writes: None,
+            waited_for_remote_writes: false,
             closing: false,
             git_missing: false,
             views: Default::default(),
@@ -601,6 +607,19 @@ impl App {
                 self.toast = None;
             } else {
                 next = Some(next.map_or(toast.until, |n| n.min(toast.until)));
+            }
+        }
+        if let Some(deadline) = self.quit_after_remote_writes {
+            if self.viewer.remote_writes_on_their_way().is_empty() || Instant::now() >= deadline {
+                // Answered (or waited for long enough): the quit carries on, asking about what was not saved.
+                self.quit_after_remote_writes = None;
+                self.waited_for_remote_writes = true;
+                if self.quit_requested() {
+                    self.quit_agreed();
+                }
+            } else {
+                let soon = Instant::now() + Duration::from_millis(50);
+                next = Some(next.map_or(soon, |n| n.min(soon)));
             }
         }
         next
@@ -2322,6 +2341,10 @@ impl App {
         if self.quit_confirmed {
             return true;
         }
+        // Asked again while the writes to other computers are being waited for: the wait asks when it ends.
+        if self.quit_after_remote_writes.is_some() {
+            return false;
+        }
         let mut unsaved: Vec<dialog::DialogItem> = self
             .viewer
             .unsaved_names()
@@ -2332,6 +2355,21 @@ impl App {
             if let Some(path) = self.viewer.request.as_ref().map(|r| r.path.clone()) {
                 let name = crate::core::util::file_name(&path).to_string();
                 unsaved.insert(0, dialog::DialogItem { title: name, icon: Some(crate::icons::Icon::DocumentText), ..Default::default() });
+            }
+        }
+        // Writes to other computers (#13) still on their way are answered first; one answered no is asked about.
+        if !self.waited_for_remote_writes && !self.viewer.remote_writes_on_their_way().is_empty() {
+            self.viewer.remote_writes_refused.clear();
+            self.quit_after_remote_writes = Some(Instant::now() + Duration::from_secs(15));
+            return false;
+        }
+        if std::mem::take(&mut self.waited_for_remote_writes) {
+            let mut names = std::mem::take(&mut self.viewer.remote_writes_refused);
+            names.extend(self.viewer.remote_writes_on_their_way());
+            for name in names {
+                if !unsaved.iter().any(|item| item.title == name) {
+                    unsaved.push(dialog::DialogItem { title: name, icon: Some(crate::icons::Icon::DocumentText), ..Default::default() });
+                }
             }
         }
         let restarting = self.restarting;

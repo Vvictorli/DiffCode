@@ -66,6 +66,10 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored var loadedStamp: String?
     @ObservationIgnored var onFileWritten: ((URL) -> Void)?
     @ObservationIgnored var observers: [NSObjectProtocol] = []
+    /// Writes to files on other computers (#13) sent and not yet answered, by file name.
+    @ObservationIgnored var remoteWritesOnTheirWay: [String] = []
+    /// Files whose writes there were answered no, since quitting started waiting for the answers.
+    @ObservationIgnored var remoteWritesRefused: [String] = []
 
     // Annotate (see ViewerAnnotate.swift).
     /// Annotations are on: every file opened shows who last changed each line, until they are turned off.
@@ -94,7 +98,7 @@ final class ViewerModel: CodeCanvasDelegate {
     /// Not a file in conflict: its conflicts have buttons of their own, which take a whole conflict at a time.
     var canRevertHunks: Bool {
         guard let request, let doc = document, !isLoading, request.isAgainstHead, case .text = doc.content,
-              !doc.isPlainFile, !doc.hunks.isEmpty, !request.root.isSSH else { return false }
+              !doc.isPlainFile, !doc.hunks.isEmpty else { return false }
         return request.kind == .modified || request.kind == .renamed
     }
 
@@ -163,7 +167,23 @@ final class ViewerModel: CodeCanvasDelegate {
         guard current != signature else { return }
         guard let editor, document === editor.document else { reload(); return }
         let baseMoved = base != loadedStamp
-        let data = Self.readFile(editor.url)
+        guard editor.root.isSSH else {
+            compareWithFile(Self.readFile(editor.url), editor: editor, current: current, baseMoved: baseMoved)
+            return
+        }
+        // Read there (#13). A write on its way is answered first, and its answer tells whether the file changed.
+        guard remoteWritesOnTheirWay.isEmpty else { return }
+        let sent = editor.remoteWritesSent
+        Task { @MainActor [weak self] in
+            let data = await HostFiles.read(editor.url)
+            guard let self, self.editor === editor, self.request == request, !self.isLoading,
+                  editor.remoteWritesSent == sent, self.remoteWritesOnTheirWay.isEmpty else { return }
+            self.compareWithFile(data, editor: editor, current: current, baseMoved: baseMoved)
+        }
+    }
+
+    /// `data`, just read from the file being edited (nil when it is gone), against what was last read or written.
+    private func compareWithFile(_ data: Data?, editor: EditorSession, current: String, baseMoved: Bool) {
         if let data, TextCodec.fingerprint(data) == editor.diskFingerprint {
             // The file holds what was read or written here.
             if baseMoved {

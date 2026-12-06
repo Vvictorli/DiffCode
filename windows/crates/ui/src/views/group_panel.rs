@@ -236,13 +236,10 @@ fn row_menu(app: &mut App, folder: &Path, row: &ChangeRow) -> Vec<MenuItem> {
             items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_history_of_path(&path, id)));
         }
         items.push(MenuItem::separator());
-        // Nothing is changed on another computer yet (#13).
-        let targets = targets.into_iter().filter(|(id, _)| !app.is_remote(*id)).collect();
         add_edit_items(targets, &mut items);
         reveal_items(app, id, &file.path, &mut items);
         return items;
     }
-    let targets = targets.into_iter().filter(|(id, _)| !app.is_remote(*id)).collect();
     add_edit_items(targets, &mut items);
     let r = row.clone();
     items.push(MenuItem::new(if row.expanded { l("Collapse", "折叠") } else { l("Expand", "展开") }, move |app| app.toggle_group_row(&r)));

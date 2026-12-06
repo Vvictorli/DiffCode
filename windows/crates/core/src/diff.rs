@@ -122,6 +122,8 @@ pub struct EditInfo {
     pub crlf: Option<Vec<bool>>,
     /// Fingerprint of the bytes the right side was read from.
     pub fingerprint: Option<[u8; 32]>,
+    /// For a file on another computer (#13): what `cksum` prints for those bytes, which writing there checks first.
+    pub checksum: Option<String>,
     /// The left side's bytes, to diff against as the text changes; None when there is no left side.
     pub base: Option<Vec<u8>>,
     /// Why the right side stays read-only, when it does.
@@ -1143,15 +1145,19 @@ fn make_worktree_side(
     base: Option<Vec<u8>>,
 ) -> (TextBuffer, EditInfo) {
     let mut info = EditInfo::default();
-    if crate::ssh::is_remote(path) {
-        // Changing files on another computer comes later (#13): no edits there yet.
-        info.read_only_reason = Some(l("Over SSH · read-only for now", "在另一台电脑上 · 暂时只读"));
-        return (make_buffer(Some(data), language), info);
-    }
-    let is_link = std::fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false);
-    if is_link {
+    // On another computer (#13) asked there; the file is written there in place, as here.
+    let remote = crate::ssh::is_remote(path);
+    let there = if remote { crate::host::info(path) } else { None };
+    let is_link = match &there {
+        Some(i) => i.kind == crate::host::Kind::Link,
+        None => !remote && std::fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false),
+    };
+    let writable = if remote { there.as_ref().is_some_and(|i| i.writable) } else { is_writable(path) };
+    if remote && there.is_none() {
+        info.read_only_reason = Some(l("Could not be checked over SSH · read-only", "无法通过 SSH 检查这个文件 · 只读"));
+    } else if is_link {
         info.read_only_reason = Some(l("A symbolic link · read-only", "符号链接 · 只读"));
-    } else if !is_writable(path) {
+    } else if !writable {
         info.read_only_reason = Some(l("No permission to write it · read-only", "没有写入权限 · 只读"));
     } else if data.len() > text_editing::MAX_EDITABLE_BYTES {
         info.read_only_reason = Some(l("Larger than 4 MB · read-only", "文件超过 4 MB · 只读"));
@@ -1162,6 +1168,9 @@ fn make_worktree_side(
             info.format = text.format;
             info.crlf = text.crlf;
             info.fingerprint = Some(text_codec::fingerprint(data));
+            if remote {
+                info.checksum = Some(text_codec::posix_checksum(data));
+            }
             info.base = base;
             let (spans, states) = syntax::highlight_tracking(&text.lines, language);
             let mut buffer = TextBuffer::new(text.lines);

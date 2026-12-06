@@ -148,6 +148,29 @@ enum TextCodec {
         Data(SHA256.hash(data: data))
     }
 
+    /// What POSIX `cksum` prints for `data`, "crc size": every computer has `cksum`, so a file on another one (#13) can
+    /// be checked there against what was last read or written here without sending it back.
+    static func posixChecksum(_ data: Data) -> String {
+        var crc: UInt32 = 0
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            for byte in raw { crc = (crc << 8) ^ crcTable[Int((crc >> 24) ^ UInt32(byte))] }
+        }
+        // Then the length, low byte first, as few bytes as it takes.
+        var length = data.count
+        while length > 0 {
+            crc = (crc << 8) ^ crcTable[Int((crc >> 24) ^ UInt32(length & 0xFF))]
+            length >>= 8
+        }
+        return "\(~crc) \(data.count)"
+    }
+
+    /// The CRC-32 of ISO/IEC 8802-3, most significant bit first, as `cksum` uses it.
+    private static let crcTable: [UInt32] = (0..<256).map { index in
+        var c = UInt32(index) << 24
+        for _ in 0..<8 { c = c & 0x8000_0000 != 0 ? (c << 1) ^ 0x04C1_1DB7 : c << 1 }
+        return c
+    }
+
     /// Splits on `\n`, dropping a trailing `\r` from each line. A final newline does not
     /// produce an extra empty line, matching how git counts lines.
     static func splitLines(_ text: String) -> [String] {

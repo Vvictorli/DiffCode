@@ -67,6 +67,8 @@ struct EditInfo {
     var crlf: [Bool]?
     /// Fingerprint of the bytes the right side was read from.
     var fingerprint = Data()
+    /// For a file on another computer (#13): what `cksum` prints for those bytes, which writing there checks first.
+    var checksum: String?
     /// The left side's bytes, to diff against as the text changes; nil when there is no left side.
     var base: Data?
     /// Why the right side stays read-only, when it does.
@@ -758,13 +760,15 @@ enum DiffLoader {
     /// and highlighted keeping the lexer states that editing needs. Otherwise read as any other side, with the reason.
     private static func makeWorktreeSide(_ data: Data, _ language: LanguageSpec, url: URL, base: Data?) async -> (TextBuffer, EditInfo?) {
         var info = EditInfo()
+        // On another computer (#13) asked there; the file is written there in place, as here.
+        let remote = url.isSSH ? await HostFiles.info(url) : nil
         let type = url.isSSH ? nil : (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
-        if url.isSSH {
-            // Editing a file on another computer comes in a later step of #13.
-            info.readOnlyReason = L("Over SSH · read-only for now", "在另一台电脑上 · 暂时只读")
-        } else if type == .typeSymbolicLink {
+        let writable = url.isSSH ? remote?.writable == true : FileManager.default.isWritableFile(atPath: url.path)
+        if url.isSSH, remote == nil {
+            info.readOnlyReason = L("Could not be checked over SSH · read-only", "无法通过 SSH 检查这个文件 · 只读")
+        } else if type == .typeSymbolicLink || remote?.kind == .link {
             info.readOnlyReason = L("A symbolic link · read-only", "符号链接 · 只读")
-        } else if !FileManager.default.isWritableFile(atPath: url.path) {
+        } else if !writable {
             // Read-only permissions, or locked in the Finder.
             info.readOnlyReason = L("No permission to write it · read-only", "没有写入权限 · 只读")
         } else if data.count > TextEditing.maxEditableBytes {
@@ -776,6 +780,7 @@ enum DiffLoader {
                 info.format = text.format
                 info.crlf = text.crlf
                 info.fingerprint = TextCodec.fingerprint(data)
+                if url.isSSH { info.checksum = TextCodec.posixChecksum(data) }
                 info.base = base
                 let buffer = TextBuffer(lines: text.lines)
                 let colours = Highlighter.highlightTracking(text.lines, language: language)

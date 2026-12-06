@@ -68,13 +68,15 @@ final class GitIgnoreTests: XCTestCase {
         try write("lib/.wiscode/c.txt")  // the same name elsewhere stays
         try write("notes.md")
         let url = root.appendingPathComponent(".gitignore")
-        let record = try XCTUnwrap(try WorkingTree.addIgnorePatterns([GitIgnore.pattern(for: ".wiscode", isDirectory: true)], to: url))
+        let added = try await WorkingTree.addIgnorePatterns([GitIgnore.pattern(for: ".wiscode", isDirectory: true)], to: url, in: root)
+        let record = try XCTUnwrap(added)
         defer { record.discard() }
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "/.wiscode/\n")
         let left = try await untracked()
         XCTAssertEqual(left, [".gitignore", "lib/.wiscode/c.txt", "notes.md"])
         // Again: nothing to add.
-        XCTAssertNil(try WorkingTree.addIgnorePatterns(["/.wiscode/"], to: url))
+        let again = try await WorkingTree.addIgnorePatterns(["/.wiscode/"], to: url, in: root)
+        XCTAssertNil(again)
 
         let result = await WorkingTree.undo(record)
         XCTAssertEqual(result.skipped, 0)
@@ -90,7 +92,8 @@ final class GitIgnoreTests: XCTestCase {
         try write("x.md")
         let url = root.appendingPathComponent(".gitignore")
         let patterns = [GitIgnore.pattern(for: "a*b.txt", isDirectory: false), GitIgnore.pattern(for: "[x].md", isDirectory: false)]
-        let record = try XCTUnwrap(try WorkingTree.addIgnorePatterns(patterns, to: url))
+        let added = try await WorkingTree.addIgnorePatterns(patterns, to: url, in: root)
+        let record = try XCTUnwrap(added)
         defer { record.discard() }
         let left = try await untracked()
         XCTAssertEqual(left, [".gitignore", "aXb.txt", "x.md"])
@@ -100,7 +103,8 @@ final class GitIgnoreTests: XCTestCase {
         try write(".gitignore", "*.log")
         try write("tmp/x.txt")
         let url = root.appendingPathComponent(".gitignore")
-        let record = try XCTUnwrap(try WorkingTree.addIgnorePatterns(["/tmp/"], to: url))
+        let added = try await WorkingTree.addIgnorePatterns(["/tmp/"], to: url, in: root)
+        let record = try XCTUnwrap(added)
         defer { record.discard() }
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "*.log\n/tmp/\n")
         _ = await WorkingTree.undo(record)
@@ -120,7 +124,8 @@ final class GitIgnoreTests: XCTestCase {
         XCTAssertEqual(fromLinked.resolvingSymlinksInPath().path, exclude.resolvingSymlinksInPath().path)
 
         try write("linked/scratch/y.txt")
-        let record = try XCTUnwrap(try WorkingTree.addIgnorePatterns(["/scratch/"], to: fromLinked))
+        let added = try await WorkingTree.addIgnorePatterns(["/scratch/"], to: fromLinked, in: linked)
+        let record = try XCTUnwrap(added)
         defer { record.discard() }
         let status = try await Git.status(in: linked)
         XCTAssertFalse(status.changes.contains { $0.path.hasPrefix("scratch/") })

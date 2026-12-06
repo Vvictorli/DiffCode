@@ -54,24 +54,36 @@ fn rollback_work(targets: Vec<FileChange>, root: PathBuf, staging: bool) -> Work
 }
 
 fn delete_work(targets: Vec<FileChange>, root: PathBuf) -> Work {
+    // On another computer (#13) there is no Recycle Bin: the files are deleted, kept aside there while it can be undone.
+    let remote = crate::core::ssh::is_remote(&root);
     Box::new(move || {
         let (record, failed) = working_tree::trash(&targets, &root)?;
         if record.entries.is_empty() {
             if let Some(first) = failed.first() {
                 let name = file_name(first);
-                return Err(Failure::new(lf!("“{name}” could not be moved to the Recycle Bin.", "“{name}”无法移到回收站。")));
+                return Err(Failure::new(if remote {
+                    lf!("“{name}” could not be deleted.", "无法删除“{name}”。")
+                } else {
+                    lf!("“{name}” could not be moved to the Recycle Bin.", "“{name}”无法移到回收站。")
+                }));
             }
         }
         let moved = record.entries.len();
-        let mut summary = if moved == 1 {
-            let name = file_name(&record.entries[0].path);
-            lf!("Moved {name} to the Recycle Bin", "已把 {name} 移到回收站")
-        } else {
-            lf!("Moved {moved} files to the Recycle Bin", "已把 {moved} 个文件移到回收站")
+        let mut summary = match (moved == 1, remote) {
+            (true, true) => {
+                let name = file_name(&record.entries[0].path);
+                lf!("Deleted {name}", "已删除 {name}")
+            }
+            (false, true) => lf!("Deleted {moved} files", "已删除 {moved} 个文件"),
+            (true, false) => {
+                let name = file_name(&record.entries[0].path);
+                lf!("Moved {name} to the Recycle Bin", "已把 {name} 移到回收站")
+            }
+            (false, false) => lf!("Moved {moved} files to the Recycle Bin", "已把 {moved} 个文件移到回收站"),
         };
         if !failed.is_empty() {
             let n = failed.len();
-            summary.push_str(&lf!(" · {n} could not be moved", " · {n} 个未能移动"));
+            summary.push_str(&if remote { lf!(" · {n} could not be deleted", " · {n} 个未能删除") } else { lf!(" · {n} could not be moved", " · {n} 个未能移动") });
         }
         Ok(Outcome { record, summary, failure: None })
     })
@@ -210,9 +222,6 @@ impl App {
     // MARK: Rollback
 
     pub fn rollback(&mut self, changes: Vec<FileChange>, id: ProjectId, confirm: bool) {
-        if self.refuses_remote_edit(id) {
-            return;
-        }
         let targets: Vec<FileChange> = changes.into_iter().filter(can_rollback).collect();
         if targets.is_empty() {
             return;
@@ -268,9 +277,6 @@ impl App {
     /// Rolls back files, of one project or of several (a group's list), without asking: one Ctrl+Z takes all of it
     /// back.
     pub fn rollback_now(&mut self, parts: Vec<(ProjectId, Vec<FileChange>)>) {
-        if parts.iter().any(|(id, _)| self.refuses_remote_edit(*id)) {
-            return;
-        }
         // Typing not yet written goes to the file first, so the backup Ctrl+Z restores from has it.
         if self.is_applying_edit || !self.viewer.save_edits() {
             return;
@@ -291,9 +297,6 @@ impl App {
     /// Puts one change of the diff on screen back the way the left side has it. No question asked: Ctrl+Z undoes it.
     pub fn rollback_hunk(&mut self, index: usize) {
         let Some(id) = self.selected else { return };
-        if self.refuses_remote_edit(id) {
-            return;
-        }
         let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
         let Some(request) = self.viewer.request.clone().filter(|r| r.root == url) else { return };
         if !self.viewer.can_revert_hunks() || self.is_applying_edit {
@@ -361,9 +364,6 @@ impl App {
     // MARK: Delete
 
     pub fn delete(&mut self, changes: Vec<FileChange>, id: ProjectId, confirm: bool) {
-        if self.refuses_remote_edit(id) {
-            return;
-        }
         let targets: Vec<FileChange> = changes.into_iter().filter(can_delete).collect();
         if targets.is_empty() {
             return;
@@ -374,6 +374,26 @@ impl App {
         };
         if !confirm {
             run(self);
+            return;
+        }
+        if let Some(host) = self.project(id).and_then(|p| crate::core::ssh::location(&p.url)).map(|at| at.target.label()) {
+            // On another computer (#13) there is no Recycle Bin: what is deleted is kept aside there while it can be undone.
+            let title = if targets.len() == 1 {
+                let name = targets[0].name();
+                lf!("Delete “{name}” on {host}?", "删除 {host} 上的“{name}”？")
+            } else {
+                let n = targets.len();
+                lf!("Delete {n} files on {host}?", "删除 {host} 上的 {n} 个文件？")
+            };
+            self.ask(
+                DialogRequest::new(DialogStyle::Destructive, Icon::Delete, title, l("Delete", "删除"))
+                    .message(l(
+                        "New files only. There is no Recycle Bin over SSH: Ctrl+Z brings them back while DiffCode stays open.",
+                        "只会删除新增的文件。SSH 上没有回收站：DiffCode 退出之前，可以用 Ctrl+Z 恢复。",
+                    ))
+                    .with_files(&targets, 8)
+                    .confirm(run),
+            );
             return;
         }
         let title = if targets.len() == 1 {
@@ -397,9 +417,6 @@ impl App {
     /// Moves new files, of one project or of several (a group's list), to the Recycle Bin without asking: one Ctrl+Z
     /// brings all of them back.
     pub fn delete_now(&mut self, parts: Vec<(ProjectId, Vec<FileChange>)>) {
-        if parts.iter().any(|(id, _)| self.refuses_remote_edit(*id)) {
-            return;
-        }
         if self.is_applying_edit || !self.viewer.save_edits() {
             return;
         }
@@ -411,7 +428,11 @@ impl App {
             self.move_selection(&targets, id);
             work.push((id, delete_work(targets, root)));
         }
-        let summary = lf!("Moved {total} files in {repos} repositories to the Recycle Bin", "已把 {repos} 个仓库里的 {total} 个文件移到回收站");
+        let summary = if work.iter().any(|(id, _)| self.is_remote(*id)) {
+            lf!("Deleted {total} files in {repos} repositories", "已删除 {repos} 个仓库里的 {total} 个文件")
+        } else {
+            lf!("Moved {total} files in {repos} repositories to the Recycle Bin", "已把 {repos} 个仓库里的 {total} 个文件移到回收站")
+        };
         self.perform(l("Could not delete", "删除失败"), summary, work);
     }
 
@@ -620,9 +641,6 @@ impl App {
     /// `.git/info/exclude`, each as a line that leaves out exactly it; Ctrl+Z or the toast's Undo gives the file back
     /// as it was.
     pub fn add_to_ignore(&mut self, items: Vec<(String, bool)>, file: IgnoreFile, id: ProjectId) {
-        if self.refuses_remote_edit(id) {
-            return;
-        }
         let patterns: Vec<String> = items.iter().map(|(path, dir)| crate::core::gitignore::pattern(path, *dir)).collect();
         let Some(root) = self.project(id).map(|p| p.url.clone()) else { return };
         if patterns.is_empty() || self.is_applying_edit || !self.viewer.save_edits() {
@@ -643,7 +661,7 @@ impl App {
                     IgnoreFile::Gitignore => root.join(".gitignore"),
                     IgnoreFile::Exclude => crate::core::gitignore::exclude_file(&root)?,
                 };
-                crate::core::gitignore::add_patterns(&patterns, &target)
+                crate::core::gitignore::add_patterns(&patterns, &target, &root)
             },
             move |app: &mut App, result: Result<Option<Record>, Failure>| {
                 app.is_applying_edit = false;
@@ -664,19 +682,9 @@ impl App {
         );
     }
 
-    /// Changing files on another computer comes later (#13): says so, and true when project `id` is such a repository.
-    pub fn refuses_remote_edit(&mut self, id: ProjectId) -> bool {
-        if !self.is_remote(id) {
-            return false;
-        }
-        self.show_toast(l("Not available for repositories over SSH yet", "通过 SSH 添加的仓库暂时还不支持这个操作"));
-        true
-    }
-
-    /// The menu items that add `items` to `.gitignore` or to `.git/info/exclude`; nothing when there are none, or the
-    /// repository is on another computer (#13).
+    /// The menu items that add `items` to `.gitignore` or to `.git/info/exclude`; nothing when there are none.
     pub fn ignore_menu_items(&self, items: Vec<(String, bool)>, id: ProjectId) -> Vec<super::MenuItem> {
-        if items.is_empty() || self.is_remote(id) {
+        if items.is_empty() {
             return Vec::new();
         }
         let n = items.len();

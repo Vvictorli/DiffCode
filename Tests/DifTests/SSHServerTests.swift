@@ -45,7 +45,45 @@ final class SSHServerTests: XCTestCase {
         let doc = await DiffLoader.load(DiffRequest(root: remote, path: "new.txt", oldPath: nil, kind: .untracked,
                                                     source: .worktree(base: "HEAD")))
         XCTAssertEqual(doc.right.lines, ["x", "y"])
-        XCTAssertNotNil(doc.editing?.readOnlyReason, "files there are read-only for now")
+        XCTAssertNil(doc.editing?.readOnlyReason, "a file there can be edited")
+
+        // Written there over what was read (the tools there check it), rolled back, and undone.
+        let url = remote.appendingPathComponent("new.txt")
+        let written = await HostFiles.write(Data("x\ny\nz\n".utf8), to: url,
+                                            expecting: .checksum(TextCodec.posixChecksum(Data("x\ny\n".utf8))))
+        XCTAssertEqual(written, .written)
+        let refused = await HostFiles.write(Data("w\n".utf8), to: url, expecting: .checksum(TextCodec.posixChecksum(Data("x\ny\n".utf8))))
+        XCTAssertEqual(refused, .changed(Data("x\ny\nz\n".utf8)))
+        let shorter = await HostFiles.write(Data("x\n".utf8), to: url, expecting: .checksum(TextCodec.posixChecksum(Data("x\ny\nz\n".utf8))))
+        XCTAssertEqual(shorter, .written)
+        let read = await HostFiles.read(url)
+        XCTAssertEqual(read, Data("x\n".utf8))
+
+        _ = try await SSH.run("cd \(folder) && printf 'one\\nTWO\\n' > a.txt", on: host)
+        let changed = try await Git.status(in: remote, gitDirectory: gitDirectory).changes
+        let modified = try XCTUnwrap(changed.first { $0.path == "a.txt" })
+        let (record, failure) = try await WorkingTree.rollback([modified], in: remote)
+        XCTAssertNil(failure)
+        XCTAssertTrue(record.directory?.path.contains("/.git/diffcode-undo/") ?? false)
+        let rolled = await HostFiles.read(remote.appendingPathComponent("a.txt"))
+        XCTAssertEqual(rolled, Data("one\ntwo\n".utf8))
+        let undone = await WorkingTree.undo(record)
+        XCTAssertEqual(undone.skipped, 0)
+        let back = await HostFiles.read(remote.appendingPathComponent("a.txt"))
+        XCTAssertEqual(back, Data("one\nTWO\n".utf8))
+
+        let listed = try await Git.status(in: remote, gitDirectory: gitDirectory).changes
+        let untracked = try XCTUnwrap(listed.first { $0.path == "new.txt" })
+        let (deleted, failed) = try await WorkingTree.trash([untracked], in: remote)
+        XCTAssertEqual(failed, [])
+        let gone = await HostFiles.exists(url)
+        XCTAssertFalse(gone)
+        let restored = await WorkingTree.undo(deleted)
+        XCTAssertEqual(restored.skipped, 0)
+        let again = await HostFiles.read(url)
+        XCTAssertEqual(again, Data("x\n".utf8))
+        record.discard()
+        deleted.discard()
     }
 
     /// `DIF_SSH_TEST_UNKNOWN_HOST`: a destination whose key is not in known_hosts; `DIF_SSH_TEST_REFUSED_HOST`: one that

@@ -535,10 +535,6 @@ pub(super) fn hover_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, row_h: f32,
 
 /// "Rollback…" and "Delete…" for whatever the menu applies to: the selection if the row is in it, else the row.
 fn add_edit_items(app: &App, id: ProjectId, row: &ChangeRow, items: &mut Vec<MenuItem>) {
-    // Nothing is changed on another computer yet (#13).
-    if app.is_remote(id) {
-        return;
-    }
     let targets = app.edit_targets(&row.id, id);
     let rollback: Vec<FileChange> = targets.iter().filter(|c| can_rollback(c)).cloned().collect();
     let delete: Vec<FileChange> = targets.iter().filter(|c| can_delete(c)).cloned().collect();

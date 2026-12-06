@@ -12,7 +12,7 @@ use crate::git::{self, ChangeKind, FileChange, EMPTY_TREE, INDEX_REV};
 use crate::lang::l;
 use crate::lf;
 use crate::text_codec;
-use crate::working_tree::{self, git_paths, make_backup_directory, stamp, Backup, Entry, Failure, Record, Result};
+use crate::working_tree::{self, git_paths, Backup, Entry, Failure, Record, Result};
 
 /// The index entries of some paths, before and after an operation: `path → "mode,hash"`, None for a path the index
 /// did not have.
@@ -236,24 +236,24 @@ pub fn rollback_to_index(changes: &[FileChange], root: &Path) -> Result<(Record,
     if targets.is_empty() {
         return Err(Failure::new(l("Nothing here can be rolled back.", "这里没有可以回滚的内容。")));
     }
-    let directory = make_backup_directory()?;
+    let directory = working_tree::make_backup_directory_for(root)?;
     let mut record = Record::new(root);
     record.directory = Some(directory.clone());
-    for (index, change) in targets.iter().enumerate() {
-        let full = join_repo_path(root, &change.path);
-        let backup = if stamp(&full).is_some() {
-            let copy = directory.join(index.to_string());
-            working_tree::copy_file(&full, &copy)?;
-            Some(Backup::Copy(copy))
-        } else {
-            None
-        };
-        record.entries.push(Entry { path: change.path.clone(), backup, after: None });
-    }
     let paths: Vec<String> = targets.iter().map(|c| c.path.clone()).collect();
+    match working_tree::back_up(&paths, root, &directory, false) {
+        Ok(copies) => {
+            for (path, copy) in paths.iter().zip(copies) {
+                record.entries.push(Entry { path: path.clone(), backup: copy.map(Backup::Copy), after: None });
+            }
+        }
+        Err(error) => {
+            record.discard();
+            return Err(error);
+        }
+    }
     let failure = git_paths(&["checkout"], &paths, root, &[]).err();
-    for entry in &mut record.entries {
-        entry.after = stamp(&join_repo_path(root, &entry.path));
+    for (entry, after) in record.entries.iter_mut().zip(working_tree::stamps(&paths, root)) {
+        entry.after = after;
     }
     Ok((record, failure))
 }

@@ -52,6 +52,13 @@ final class EditorSession {
     let ignoreWhitespace: Bool
     /// What the file held when it was last read or written here.
     private(set) var diskFingerprint: Data
+    /// For a file on another computer (#13), written without waiting for the answer: what `cksum` prints for it
+    /// once the writes on their way are done, which the next write checks there first.
+    private(set) var diskChecksum: String?
+    /// What the file there is known to hold: as read, or as written and answered.
+    private(set) var confirmed: (fingerprint: Data, checksum: String)?
+    /// Writes sent there; an answer to an earlier one than the last says less than the last one's will.
+    private(set) var remoteWritesSent = 0
 
     /// Counts changes to the text, to tell whether what is on screen has been written and whether a diff is still current.
     private(set) var version = 0
@@ -91,6 +98,8 @@ final class EditorSession {
         crlf = info.crlf
         base = info.base
         diskFingerprint = info.fingerprint
+        diskChecksum = info.checksum
+        confirmed = info.checksum.map { (info.fingerprint, $0) }
     }
 
     // MARK: Editing
@@ -173,6 +182,7 @@ final class EditorSession {
         crlf = text.crlf
         if crlf != nil, crlf!.count != buffer.lines.count { crlf = nil }
         didWrite(data)
+        foundOnDisk(data)
         return outcome
     }
 
@@ -187,6 +197,7 @@ final class EditorSession {
         redoStack.removeAll()
         groupOpen = false
         didWrite(data)
+        foundOnDisk(data)
         return outcome
     }
 
@@ -226,6 +237,11 @@ final class EditorSession {
         fileprivate let redo: [Group]
         /// What the file held when it was last read or written.
         fileprivate let fingerprint: Data
+
+        /// The same typing, over a file that held `fingerprint` (a write sent there was not answered yes).
+        func over(_ fingerprint: Data) -> Unsaved {
+            Unsaved(lines: lines, format: format, crlf: crlf, undo: undo, redo: redo, fingerprint: fingerprint)
+        }
     }
 
     var unsaved: Unsaved? {
@@ -306,11 +322,45 @@ final class EditorSession {
     /// `data` is now what the file holds and what is on screen.
     func didWrite(_ data: Data) {
         diskFingerprint = TextCodec.fingerprint(data)
+        if diskChecksum != nil { diskChecksum = TextCodec.posixChecksum(data) }
         savedVersion = version
     }
 
     /// Typing was undone back to what the file holds: nothing to write after all.
     func markSaved() { savedVersion = version }
+
+    // MARK: Writing on another computer (#13)
+
+    /// Read there just now: what the file holds, whatever was written before.
+    private func foundOnDisk(_ data: Data) {
+        guard diskChecksum != nil else { return }
+        confirmed = (TextCodec.fingerprint(data), TextCodec.posixChecksum(data))
+    }
+
+    /// A write of `data` is sent, and from now on the text counts as written. Returns what the file must hold for
+    /// it to go ahead, the write's number, and the typing as it was, in case the write fails once the text is
+    /// off screen.
+    func beginRemoteWrite(_ data: Data) -> (expected: String, number: Int, unsaved: Unsaved?) {
+        let expected = diskChecksum ?? TextCodec.posixChecksum(Data())
+        let typing = unsaved
+        didWrite(data)
+        remoteWritesSent += 1
+        return (expected, remoteWritesSent, typing)
+    }
+
+    /// The write of `data` went through.
+    func remoteWriteConfirmed(_ data: Data) {
+        confirmed = (TextCodec.fingerprint(data), TextCodec.posixChecksum(data))
+    }
+
+    /// The writes sent did not go through: the file holds what it was last known to, and the text is unsaved again.
+    func remoteWritesFailed() {
+        if let confirmed {
+            diskFingerprint = confirmed.fingerprint
+            diskChecksum = confirmed.checksum
+        }
+        savedVersion = -1
+    }
 
     // MARK: Offsets for the input method
 
