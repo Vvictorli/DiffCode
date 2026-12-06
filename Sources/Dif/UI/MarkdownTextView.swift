@@ -123,6 +123,13 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         isContinuousSpellCheckingEnabled = false
         isGrammarCheckingEnabled = false
         smartInsertDeleteEnabled = false
+        // What is on disk is what was typed: no suggestions to accept (Tab moves list items here), no rewriting.
+        isAutomaticTextCompletionEnabled = false
+        inlinePredictionType = .no
+        if #available(macOS 15.0, *) {
+            writingToolsBehavior = .none
+            mathExpressionCompletionType = .no
+        }
         usesFindBar = false
         isVerticallyResizable = true
         isHorizontallyResizable = false
@@ -1184,14 +1191,9 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         return NSRect(x: proposed.minX, y: proposed.minY + ((proposed.height - height) / 2).rounded(), width: proposed.width, height: height)
     }
 
-    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-        super.drawInsertionPoint(in: caretRect(for: rect), color: color, turnedOn: flag)
-    }
-
-    override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) {
-        // Wide enough to take the caret away again wherever it was drawn.
-        super.setNeedsDisplay(rect.insetBy(dx: -2, dy: -2), avoidAdditionalLayout: flag)
-    }
+    // No drawInsertionPoint(in:color:turnedOn:) override: with one, AppKit leaves its caret view aside and draws the
+    // caret into the page on every blink, which on macOS 27 held about 115 MB of graphics memory for as long as the
+    // page had the caret. The caret view gets the height of the text it stands in from fitInsertionIndicator().
 
     /// No caret before it was put somewhere: a file just opened is a page, and its first line may not even show.
     override var shouldDrawInsertionPoint: Bool { caretPlaced && super.shouldDrawInsertionPoint }

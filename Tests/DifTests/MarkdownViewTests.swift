@@ -597,6 +597,26 @@ final class MarkdownViewTests: XCTestCase {
         XCTAssertTrue(view.scrollView.documentVisibleRect.contains(heading), "the heading shows")
     }
 
+    /// The system shows the caret with a view of its own. An override of drawInsertionPoint(in:color:turnedOn:) makes
+    /// AppKit draw it into the page on every blink instead, which held about 115 MB of graphics memory on macOS 27.
+    @MainActor
+    func testTheCaretIsTheSystemsOwnView() {
+        let selector = #selector(NSTextView.drawInsertionPoint(in:color:turnedOn:))
+        XCTAssertEqual(class_getMethodImplementation(MarkdownTextView.self, selector), class_getMethodImplementation(NSTextView.self, selector))
+    }
+
+    /// Nothing offers text to accept or rewrites what was typed: Tab moves list items here.
+    @MainActor
+    func testNothingSuggestsOrRewritesText() {
+        let text = Harness("Some words").text
+        XCTAssertEqual(text.inlinePredictionType, .no)
+        XCTAssertFalse(text.isAutomaticTextCompletionEnabled)
+        if #available(macOS 15.0, *) {
+            XCTAssertEqual(text.writingToolsBehavior, .none)
+            XCTAssertEqual(text.mathExpressionCompletionType, .no)
+        }
+    }
+
     @MainActor
     func testTheMatchFindIsAtOpensWhatHidesIt() {
         let source = "See [the guide](https://example.com/DiffCode) and DiffCode."
