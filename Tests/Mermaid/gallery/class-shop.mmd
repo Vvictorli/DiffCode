@@ -1,0 +1,43 @@
+---
+title: A small shop
+---
+classDiagram
+    direction LR
+    class Shape~T~{
+        <<interface>>
+        +area() double*
+        +scale(double factor)$
+    }
+    class Customer {
+        +String name
+        -List~Order~ orders
+        +placeOrder(Cart cart) Order
+    }
+    class Order {
+        +int id
+        +Date placed
+        +total() Money
+    }
+    class LineItem {
+        +int quantity
+        +Money price
+    }
+    class Product {
+        <<entity>>
+        +String sku
+        +String title
+    }
+    Customer "1" --> "*" Order : places
+    Order "1" *-- "1..*" LineItem : contains
+    LineItem "*" --> "1" Product
+    Product ..|> Shape
+    namespace Billing {
+        class Invoice {
+            +Money due
+            +send()
+        }
+        class Payment
+    }
+    Order --> Invoice
+    Invoice o-- Payment
+    note for Payment "settled by the bank\nwithin three days"

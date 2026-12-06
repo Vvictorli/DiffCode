@@ -324,6 +324,28 @@ extension MarkdownTextView {
         return true
     }
 
+    /// Pictures pasted or dropped: picture files, or a picture itself (a screenshot) when there is no text with it, go
+    /// where `MarkdownAssets` puts them, and the Markdown that shows them goes in at `location` (the selection when
+    /// nil). Returns whether there were pictures to put in.
+    func insertPictures(from pasteboard: NSPasteboard, at location: Int? = nil) -> Bool {
+        guard isEditable, !hasMarkedText(), let folder = images.base else { return false }
+        let files = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        var png: Data?
+        if files.isEmpty, pasteboard.string(forType: .string) == nil {
+            if let data = pasteboard.data(forType: .png) {
+                png = data
+            } else if let image = NSImage(pasteboard: pasteboard), let tiff = image.tiffRepresentation {
+                png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+            }
+        }
+        // Other files are not pictures to show: they go in as what the text view makes of them.
+        guard png != nil || (!files.isEmpty && files.allSatisfy(MarkdownAssets.isPicture)),
+              let markdown = MarkdownAssets.place(files: files, png: png, folder: folder, root: images.root) else { return false }
+        let range = location.map { NSRange(location: $0, length: 0) } ?? selectedRange()
+        replace(range, with: markdown, select: NSRange(location: range.location + (markdown as NSString).length, length: 0))
+        return true
+    }
+
     /// An address pasted over selected words makes them a link to it.
     func pasteLink() -> Bool {
         guard isEditable, !hasMarkedText() else { return false }

@@ -1,0 +1,83 @@
+classDiagram
+    class Repository {
+        +Path root
+        +open(Path path)$ Repository
+        +status() List~Change~
+        +log(int limit) List~Commit~
+        +diff(Commit a, Commit b) Diff
+    }
+    class Commit {
+        +Oid id
+        +String message
+        +Signature author
+        +parents() List~Commit~
+    }
+    class Change {
+        +Path path
+        +ChangeKind kind
+    }
+    class ChangeKind {
+        <<enumeration>>
+        ADDED
+        MODIFIED
+        DELETED
+        RENAMED
+    }
+    class Diff {
+        +List~Hunk~ hunks
+        +stats() Stats
+    }
+    class Hunk {
+        +Range old
+        +Range new
+        +List~Line~ lines
+    }
+    class Line {
+        +LineKind kind
+        +String text
+    }
+    class Stats {
+        +int added
+        +int removed
+    }
+    class Signature {
+        +String name
+        +String email
+        +Time when
+    }
+    class Remote {
+        +String name
+        +Url url
+        +fetch()
+        +push(Branch branch)
+    }
+    class Branch {
+        +String name
+        +Commit head
+        +upstream() Branch
+    }
+    class Stash
+    class Tag
+    class Reference {
+        <<abstract>>
+        +String name
+        +target() Oid*
+    }
+    Repository "1" *-- "*" Commit
+    Repository "1" *-- "*" Remote
+    Repository "1" *-- "*" Branch
+    Repository o-- Stash
+    Repository o-- Tag
+    Repository ..> Change : reports
+    Repository ..> Diff : computes
+    Change --> ChangeKind
+    Commit --> Signature : author
+    Commit --> Commit : parents
+    Diff "1" *-- "*" Hunk
+    Hunk "1" *-- "*" Line
+    Diff ..> Stats
+    Reference <|-- Branch
+    Reference <|-- Tag
+    Branch --> Commit : head
+    Branch --> Branch : upstream
+    Remote ..> Branch : updates

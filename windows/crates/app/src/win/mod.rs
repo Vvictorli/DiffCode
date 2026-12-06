@@ -5,6 +5,7 @@
 //! buttons in its top bar, and hit testing gives Windows the caption (to drag, snap and double-click), the top
 //! resize edge and the maximize button (for the Windows 11 snap layouts) back from what the last frame drew.
 
+mod print;
 mod render;
 
 use std::cell::{Cell, RefCell};
@@ -17,7 +18,7 @@ use std::time::Instant;
 use diffcode_ui::geom::{Point, Rect, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
-use diffcode_ui::platform::{FileKind, HttpGet, Platform, Program, Waker, WindowCommand};
+use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, Platform, Program, Waker, WindowCommand};
 use diffcode_ui::text_field::Clipboard;
 use diffcode_ui::ui::{maximize_button_id, window_drag_id, Ui, UiState};
 use render::{DxBackend, DxPainter};
@@ -25,7 +26,11 @@ use windows::core::{implement, w, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, ValidateRect, HBITMAP, HPALETTE, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::Graphics::Imaging::{
+    IWICImagingFactory, CLSID_WICImagingFactory, GUID_ContainerFormatPng, WICBitmapEncoderNoCache, WICBitmapIgnoreAlpha,
 };
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Networking::WinInet::{
@@ -39,8 +44,8 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::{FindResourceW, GetModuleHandleW, LoadResource, LockResource, SizeofResource};
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::{
-    IDropSource, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop, CF_HDROP,
-    CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
+    IDropSource, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop, CF_BITMAP,
+    CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::Common::{COMDLG_FILTERSPEC, ITEMIDLIST};
@@ -840,6 +845,17 @@ fn set_icons(hwnd: HWND, dpi: u32) {
 
 /// An HTTPS GET with WinINet, which goes through the proxy set in Windows' Internet settings, as a browser would.
 fn web_get(url: &str) -> Result<String, String> {
+    let body = web_fetch(url, "Accept: application/vnd.github+json\r\n", 4 << 20)?;
+    String::from_utf8(body).map_err(|_| "reply is not text".into())
+}
+
+/// The same for a picture of a Markdown page.
+fn web_picture(url: &str) -> Result<Vec<u8>, String> {
+    web_fetch(url, "Accept: image/*\r\n", 25 << 20)
+}
+
+/// The body of `url`, which must answer 200, of `limit` bytes at most.
+fn web_fetch(url: &str, accept: &str, limit: usize) -> Result<Vec<u8>, String> {
     struct Handle(*mut core::ffi::c_void);
     impl Drop for Handle {
         fn drop(&mut self) {
@@ -871,7 +887,7 @@ fn web_get(url: &str) -> Result<String, String> {
         for option in [INTERNET_OPTION_CONNECT_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT, INTERNET_OPTION_RECEIVE_TIMEOUT] {
             let _ = InternetSetOptionW(Some(session.0), option, Some(&timeout as *const u32 as *const _), 4);
         }
-        let headers: Vec<u16> = "Accept: application/vnd.github+json\r\n".encode_utf16().collect();
+        let headers: Vec<u16> = accept.encode_utf16().collect();
         let flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_COOKIES | INTERNET_FLAG_NO_UI;
         let request = Handle(InternetOpenUrlW(session.0, &HSTRING::from(url), Some(&headers), flags, None));
         if request.0.is_null() {
@@ -891,14 +907,14 @@ fn web_get(url: &str) -> Result<String, String> {
                 break;
             }
             body.extend_from_slice(&buf[..read as usize]);
-            if body.len() > 4 << 20 {
+            if body.len() > limit {
                 return Err("reply too large".into());
             }
         }
         if status != 200 {
             return Err(format!("HTTP {status}"));
         }
-        String::from_utf8(body).map_err(|_| "reply is not text".into())
+        Ok(body)
     }
 }
 
@@ -1060,7 +1076,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             (*w).hwnd = hwnd;
             (*w).dpi = GetDpiForWindow(hwnd).max(96);
             let waker_flag = Arc::new(AtomicBool::new(false));
-            (*w).platform = Some(WinPlatform { hwnd, quit: false, clipboard: WinClipboard { hwnd }, wake: waker_flag, pending_drag: None, pending_command: None });
+            (*w).platform = Some(WinPlatform {
+                hwnd,
+                backend: (*w).backend.clone(),
+                quit: false,
+                clipboard: WinClipboard { hwnd },
+                wake: waker_flag,
+                pending_drag: None,
+                pending_command: None,
+            });
             (*w).painter = Some(DxPainter::new((*w).backend.clone(), hwnd));
             set_dark_title_bar(hwnd, (*w).dark);
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1446,6 +1470,75 @@ impl Clipboard for WinClipboard {
             let _ = CloseClipboard();
         }
     }
+
+    fn image(&mut self) -> Option<Vec<u8>> {
+        unsafe {
+            OpenClipboard(Some(self.hwnd)).ok()?;
+            let png = (|| {
+                // Browsers and the Snipping Tool put the picture itself as PNG; a screenshot is a bitmap.
+                let format = RegisterClipboardFormatW(w!("PNG"));
+                if format != 0 && IsClipboardFormatAvailable(format).is_ok() {
+                    if let Some(bytes) = GetClipboardData(format).ok().and_then(|h| global_bytes(HGLOBAL(h.0))) {
+                        return Some(bytes);
+                    }
+                }
+                IsClipboardFormatAvailable(CF_BITMAP.0 as u32).ok()?;
+                let bitmap = GetClipboardData(CF_BITMAP.0 as u32).ok()?;
+                png_of_bitmap(HBITMAP(bitmap.0))
+            })();
+            let _ = CloseClipboard();
+            png
+        }
+    }
+
+    fn files(&mut self) -> Vec<PathBuf> {
+        unsafe {
+            if OpenClipboard(Some(self.hwnd)).is_err() {
+                return Vec::new();
+            }
+            let files = match IsClipboardFormatAvailable(CF_HDROP.0 as u32).and_then(|_| GetClipboardData(CF_HDROP.0 as u32)) {
+                Ok(h) => files_of(HDROP(h.0)),
+                Err(_) => Vec::new(),
+            };
+            let _ = CloseClipboard();
+            files
+        }
+    }
+}
+
+/// The bytes of a block of global memory, as the clipboard holds them.
+unsafe fn global_bytes(g: HGLOBAL) -> Option<Vec<u8>> {
+    let p = GlobalLock(g) as *const u8;
+    if p.is_null() {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(p, GlobalSize(g)).to_vec();
+    let _ = GlobalUnlock(g);
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+/// A bitmap (a screenshot on the clipboard) as a PNG file, through the system's encoder.
+unsafe fn png_of_bitmap(bitmap: HBITMAP) -> Option<Vec<u8>> {
+    let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+    let source = wic.CreateBitmapFromHBITMAP(bitmap, HPALETTE::default(), WICBitmapIgnoreAlpha).ok()?;
+    let stream = SHCreateMemStream(None)?;
+    let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).ok()?;
+    encoder.Initialize(&stream, WICBitmapEncoderNoCache).ok()?;
+    let (mut frame, mut options) = (None, None);
+    encoder.CreateNewFrame(&mut frame, &mut options).ok()?;
+    let frame = frame?;
+    frame.Initialize(options.as_ref()).ok()?;
+    frame.WriteSource(&source, std::ptr::null()).ok()?;
+    frame.Commit().ok()?;
+    encoder.Commit().ok()?;
+    let mut size = 0u64;
+    stream.Seek(0, STREAM_SEEK_END, Some(&mut size)).ok()?;
+    stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+    let mut bytes = vec![0u8; usize::try_from(size).ok()?];
+    let mut read = 0u32;
+    stream.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut read)).ok().ok()?;
+    bytes.truncate(read as usize);
+    (!bytes.is_empty()).then_some(bytes)
 }
 
 /// Where a file dialog's pick is on disk.
@@ -1481,6 +1574,7 @@ unsafe fn start_in_documents(dialog: &IFileDialog) {
 
 struct WinPlatform {
     hwnd: HWND,
+    backend: Rc<DxBackend>,
     quit: bool,
     clipboard: WinClipboard,
     /// A wake message is on its way: further wakes wait for it.
@@ -1526,6 +1620,10 @@ impl Platform for WinPlatform {
     }
 
     fn save_file(&mut self, title: &str, name: &str, kind: &FileKind) -> Option<PathBuf> {
+        self.save_file_in(title, None, name, kind)
+    }
+
+    fn save_file_in(&mut self, title: &str, folder: Option<&Path>, name: &str, kind: &FileKind) -> Option<PathBuf> {
         let types = file_types(kind, false);
         unsafe {
             let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -1537,6 +1635,9 @@ impl Platform for WinPlatform {
             let _ = dialog.SetDefaultExtension(&HSTRING::from(kind.extension.as_str()));
             let _ = dialog.SetFileName(&HSTRING::from(name));
             start_in_documents(&dialog);
+            if let Some(item) = folder.and_then(|f| SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(f), None).ok()) {
+                let _ = dialog.SetFolder(&item);
+            }
             dialog.Show(Some(self.hwnd)).ok()?;
             item_path(&dialog.GetResult().ok()?)
         }
@@ -1546,6 +1647,10 @@ impl Platform for WinPlatform {
         unsafe {
             ShellExecuteW(Some(self.hwnd), w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
         }
+    }
+
+    fn write_pdf(&mut self, path: &Path, document: &mut dyn diffcode_ui::platform::PdfDocument) -> Result<(), String> {
+        print::write_pdf(&self.backend, path, document)
     }
 
     fn open_folder(&mut self, path: &Path) {
@@ -1622,6 +1727,10 @@ impl Platform for WinPlatform {
 
     fn http_get(&self) -> Option<HttpGet> {
         Some(Arc::new(web_get))
+    }
+
+    fn http_bytes(&self) -> Option<HttpBytes> {
+        Some(Arc::new(web_picture))
     }
 
     fn app_icon(&self, pixels: u32) -> Option<Arc<Vec<u8>>> {

@@ -289,7 +289,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The undo stack of the text field being typed in, if one is.
     private var textUndoManager: UndoManager? {
         // Not the rendered Markdown: what is typed there is the file's text, with the history the diff keeps of it.
-        guard let text = store.window?.firstResponder as? NSTextView, text.window != nil, !(text is MarkdownTextView) else { return nil }
+        guard let text = store.window?.firstResponder as? NSTextView, text.window != nil, !(text is MarkdownTextView), !(text is MarkdownCellEditor)
+        else { return nil }
         return text.undoManager
     }
 
@@ -297,7 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// another view of the same text: with the keyboard there, undo is still the diff's.
     private var editingCanvas: CodeCanvasView? {
         guard let canvas = store.viewer.container?.canvas, canvas.editor != nil, let responder = store.window?.firstResponder else { return nil }
-        guard responder === canvas || responder === store.viewer.markdownView?.textView else { return nil }
+        guard responder === canvas || responder === store.viewer.markdownView?.textView || responder is MarkdownCellEditor else { return nil }
         return canvas
     }
 

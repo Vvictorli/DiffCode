@@ -1,0 +1,35 @@
+---
+title: Repository index
+---
+erDiagram
+    REPOSITORY ||--o{ COMMIT : records
+    COMMIT ||--|{ CHANGE : contains
+    COMMIT }o--o{ COMMIT : "has parent"
+    CHANGE }o--|| FILE : touches
+    AUTHOR ||--o{ COMMIT : writes
+    REPOSITORY {
+        string path PK
+        string head FK "the checked-out commit"
+        bool bare
+    }
+    COMMIT {
+        sha1 id PK
+        sha1 tree
+        string message "first line is the subject"
+        timestamp committed
+    }
+    CHANGE {
+        sha1 commit PK, FK
+        string path PK, FK
+        char status "A, M, D or R"
+        int added
+        int removed
+    }
+    FILE {
+        string path PK
+        List~string~ renames
+    }
+    AUTHOR {
+        string email UK
+        string name
+    }

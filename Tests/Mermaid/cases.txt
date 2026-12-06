@@ -1,0 +1,1535 @@
+=== flowchart basic
+flowchart TD
+    A[Christmas] -->|Get money| B(Go shopping)
+    B --> C{Let me think}
+    C -->|One| D[Laptop]
+    C -->|Two| E[iPhone]
+--->
+flowchart TB
+node A rect «Christmas»
+node B round «Go shopping»
+node C rhombus «Let me think»
+node D rect «Laptop»
+node E rect «iPhone»
+edge A --> B «Get money»
+edge B --> C
+edge C --> D «One»
+edge C --> E «Two»
+
+=== graph keyword, semicolons and directions
+graph LR; A-->B; B-->C;
+--->
+flowchart LR
+node A rect «A»
+node B rect «B»
+node C rect «C»
+edge A --> B
+edge B --> C
+
+=== directions
+flowchart BT
+    a --> b
+--->
+flowchart BT
+node a rect «a»
+node b rect «b»
+edge a --> b
+
+=== direction right to left with a statement on the keyword line
+graph RL
+a---b
+--->
+flowchart RL
+node a rect «a»
+node b rect «b»
+edge a --- b
+
+=== no direction is top to bottom
+flowchart
+    a --> b
+--->
+flowchart TB
+node a rect «a»
+node b rect «b»
+edge a --> b
+
+=== every node shape
+flowchart LR
+    a[Rect] --> b(Round) --> c([Stadium]) --> d[[Subroutine]] --> e[(Cylinder)]
+    f((Circle)) --> g(((Double))) --> h>Asymmetric] --> i{Rhombus} --> j{{Hexagon}}
+    k[/Lean right/] --> l[\Lean left\] --> m[/Trapezoid\] --> n[\Inverted/]
+--->
+flowchart LR
+node a rect «Rect»
+node b round «Round»
+node c stadium «Stadium»
+node d subroutine «Subroutine»
+node e cylinder «Cylinder»
+node f circle «Circle»
+node g double-circle «Double»
+node h asymmetric «Asymmetric»
+node i rhombus «Rhombus»
+node j hexagon «Hexagon»
+node k lean-right «Lean right»
+node l lean-left «Lean left»
+node m trapezoid «Trapezoid»
+node n inv-trapezoid «Inverted»
+edge a --> b
+edge b --> c
+edge c --> d
+edge d --> e
+edge f --> g
+edge g --> h
+edge h --> i
+edge i --> j
+edge k --> l
+edge l --> m
+edge m --> n
+
+=== attribute shapes
+flowchart TD
+    A@{ shape: diamond, label: "Decide" }
+    B@{ shape: cyl }
+    C@{ label: "Only a label" } --> A
+--->
+flowchart TB
+node A rhombus «Decide»
+node B cylinder «B»
+node C rect «Only a label»
+edge C --> A
+
+=== every edge
+flowchart LR
+    A --> B
+    A --- C
+    A -.-> D
+    A -.- E
+    A ==> F
+    A === G
+    A --o H
+    A --x I
+    J <--> K
+    L o--o M
+    N x--x O
+    P <-.-> Q
+    R <==> S
+    T ~~~ U
+--->
+flowchart LR
+node A rect «A»
+node B rect «B»
+node C rect «C»
+node D rect «D»
+node E rect «E»
+node F rect «F»
+node G rect «G»
+node H rect «H»
+node I rect «I»
+node J rect «J»
+node K rect «K»
+node L rect «L»
+node M rect «M»
+node N rect «N»
+node O rect «O»
+node P rect «P»
+node Q rect «Q»
+node R rect «R»
+node S rect «S»
+node T rect «T»
+node U rect «U»
+edge A --> B
+edge A --- C
+edge A -.-> D
+edge A -.- E
+edge A ==> F
+edge A === G
+edge A --o H
+edge A --x I
+edge J <--> K
+edge L o--o M
+edge N x--x O
+edge P <-.-> Q
+edge R <==> S
+edge T ~~~ U
+
+=== longer edges
+flowchart TD
+    A ---> B
+    A ----> C
+    A -..-> D
+    A ===> E
+    A ---- F
+    A ~~~~ G
+--->
+flowchart TB
+node A rect «A»
+node B rect «B»
+node C rect «C»
+node D rect «D»
+node E rect «E»
+node F rect «F»
+node G rect «G»
+edge A ---> B
+edge A ----> C
+edge A -..-> D
+edge A ===> E
+edge A ---- F
+edge A ~~~~ G
+
+=== edge labels
+flowchart LR
+    A -- text --> B
+    A -->|pipes| C
+    A -. dotted .-> D
+    A == thick ==> E
+    A -- open --- F
+    A ---|open pipes| G
+    A -- "quoted -- text" --> H
+    A --->|longer| I
+--->
+flowchart LR
+node A rect «A»
+node B rect «B»
+node C rect «C»
+node D rect «D»
+node E rect «E»
+node F rect «F»
+node G rect «G»
+node H rect «H»
+node I rect «I»
+edge A --> B «text»
+edge A --> C «pipes»
+edge A -.-> D «dotted»
+edge A ==> E «thick»
+edge A --- F «open»
+edge A --- G «open pipes»
+edge A --> H «quoted -- text»
+edge A ---> I «longer»
+
+=== chains and groups
+flowchart LR
+    A --> B --> C
+    D & E --> F & G
+    H --> I & J --> K
+--->
+flowchart LR
+node A rect «A»
+node B rect «B»
+node C rect «C»
+node D rect «D»
+node E rect «E»
+node F rect «F»
+node G rect «G»
+node H rect «H»
+node I rect «I»
+node J rect «J»
+node K rect «K»
+edge A --> B
+edge B --> C
+edge D --> F
+edge D --> G
+edge E --> F
+edge E --> G
+edge H --> I
+edge H --> J
+edge I --> K
+edge J --> K
+
+=== named edges
+flowchart LR
+    A e1@--> B
+    e1@{ animate: true }
+--->
+flowchart LR
+node A rect «A»
+node B rect «B»
+edge A --> B
+
+=== subgraphs
+flowchart TB
+    c1-->a2
+    subgraph one
+    a1-->a2
+    end
+    subgraph two
+    b1-->b2
+    end
+    subgraph three
+    c1-->c2
+    end
+    one --> two
+    three --> two
+    two --> c2
+--->
+flowchart TB
+subgraph one «one» nodes a1 a2
+subgraph two «two» nodes b1 b2
+subgraph three «three» nodes c1 c2
+node c1 rect «c1»
+node a2 rect «a2»
+node a1 rect «a1»
+node b1 rect «b1»
+node b2 rect «b2»
+node c2 rect «c2»
+edge c1 --> a2
+edge a1 --> a2
+edge b1 --> b2
+edge c1 --> c2
+edge one --> two
+edge three --> two
+edge two --> c2
+
+=== subgraph titles
+flowchart TB
+    subgraph ide1 [One title]
+        a
+    end
+    subgraph "A quoted title"
+        b
+    end
+    subgraph Two words
+        c
+    end
+    subgraph
+        d
+    end
+--->
+flowchart TB
+subgraph ide1 «One title» nodes a
+subgraph subGraph1 «A quoted title» nodes b
+subgraph subGraph2 «Two words» nodes c
+subgraph subGraph3 «» nodes d
+node a rect «a»
+node b rect «b»
+node c rect «c»
+node d rect «d»
+
+=== nested subgraphs and directions
+flowchart LR
+  subgraph TOP
+    direction TB
+    subgraph B1
+        direction RL
+        i1 -->f1
+    end
+    subgraph B2
+        direction BT
+        i2 -->f2
+    end
+  end
+  A --> TOP --> B
+  B1 --> B2
+--->
+flowchart LR
+subgraph TOP «TOP» dir TB
+subgraph B1 «B1» in TOP dir RL nodes i1 f1
+subgraph B2 «B2» in TOP dir BT nodes i2 f2
+node i1 rect «i1»
+node f1 rect «f1»
+node i2 rect «i2»
+node f2 rect «f2»
+node A rect «A»
+node B rect «B»
+edge i1 --> f1
+edge i2 --> f2
+edge A --> TOP
+edge TOP --> B
+edge B1 --> B2
+
+=== a node stays in the first subgraph that names it
+flowchart TB
+    subgraph outer
+        subgraph inner
+            x
+        end
+        x --> y
+    end
+    subgraph other
+        y
+    end
+--->
+flowchart TB
+subgraph outer «outer» nodes y
+subgraph inner «inner» in outer nodes x
+subgraph other «other»
+node x rect «x»
+node y rect «y»
+edge x --> y
+
+=== classes and styles
+flowchart LR
+    classDef green fill:#9f6,stroke:#333,stroke-width:2px
+    classDef orange,warm fill:#f96,stroke:#333,stroke-width:4px,color:#fff
+    classDef default fill:#eee
+    A:::green --> B:::orange
+    B --> C
+    class C,D warm
+    class A orange
+    style D fill:#bbf,stroke:#f66,stroke-width:2px,color:#fff,stroke-dasharray: 5 5
+    style E font-weight:bold,font-style:italic
+--->
+flowchart LR
+node A rect «A» class green orange
+node B rect «B» class orange
+node C rect «C» class warm
+node D rect «D» class warm style fill=#bbbbff stroke=#ff6666 width=2 dash=5,5 color=#ffffff
+node E rect «E» style bold=true italic=true
+edge A --> B
+edge B --> C
+classDef green fill=#99ff66 stroke=#333333 width=2
+classDef orange fill=#ff9966 stroke=#333333 width=4 color=#ffffff
+classDef warm fill=#ff9966 stroke=#333333 width=4 color=#ffffff
+classDef default fill=#eeeeee
+
+=== link styles
+flowchart LR
+    A --> B --> C --> D
+    linkStyle 0 stroke:#ff3,stroke-width:4px,color:red
+    linkStyle 1,2 stroke:green
+    linkStyle default stroke:#999,stroke-dasharray:3
+    linkStyle 2 interpolate basis stroke:blue
+--->
+flowchart LR
+node A rect «A»
+node B rect «B»
+node C rect «C»
+node D rect «D»
+edge A --> B style stroke=#ffff33 width=4 color=#ff0000
+edge B --> C style stroke=#008000
+edge C --> D style stroke=#0000ff
+
+=== styled subgraphs
+flowchart TB
+    classDef box fill:#ffe,stroke:#cc0
+    subgraph S [Styled]
+        a
+    end
+    class S box
+    style S stroke-width:3px
+--->
+flowchart TB
+subgraph S «Styled» nodes a class box style width=3
+node a rect «a»
+classDef box fill=#ffffee stroke=#cccc00
+
+=== comments
+%% a comment before
+flowchart LR
+    %% a comment line
+    A --> B %% after a statement
+    B --> C["%% stays in quotes"]
+--->
+flowchart LR
+node A rect «A»
+node B rect «B»
+node C rect «%% stays in quotes»
+edge A --> B
+edge B --> C
+
+=== text in labels
+flowchart TD
+    A["A quoted (label) with #quot;quotes#quot;"] --> B["One<br>Two<br/>Three<BR />Four"]
+    B --> C["`**Bold** and *italic*
+    on a second line`"]
+    C --> D[<b>bold</b> and <i>italic</i> tags]
+    D --> E[fa:fa-car Car]
+    E --> F[Entities #9829; #35; #amp;]
+    F -->|"edge<br>label"| G
+--->
+flowchart TB
+node A rect «A quoted (label) with "quotes"»
+node B rect «One\nTwo\nThree\nFour»
+node C rect «**Bold** and *italic*\non a second line»
+node D rect «**bold** and *italic* tags»
+node E rect «Car»
+node F rect «Entities ♥ # &»
+node G rect «G»
+edge A --> B
+edge B --> C
+edge C --> D
+edge D --> E
+edge E --> F
+edge F --> G «edge\nlabel»
+
+=== front matter title
+---
+title: A titled chart
+---
+flowchart LR
+    A --> B
+--->
+title «A titled chart»
+flowchart LR
+node A rect «A»
+node B rect «B»
+edge A --> B
+
+=== clicks and accessibility are skipped
+flowchart LR
+    accTitle: The title
+    accDescr: A description
+    accDescr {
+        Several
+        lines
+    }
+    A --> B
+    click A callback "Tooltip"
+    click B "https://example.com" _blank
+--->
+flowchart LR
+node A rect «A»
+node B rect «B»
+edge A --> B
+
+=== errors in flowcharts
+flowchart TD
+    A --> B
+    C --> [
+--->
+error line 3: expected a node, found `[`
+
+=== unclosed subgraph
+flowchart TD
+    subgraph one
+    A --> B
+--->
+error line 3: subgraph without `end`
+
+=== end without a subgraph
+flowchart TD
+    A --> B
+    end
+--->
+error line 3: `end` without a subgraph
+
+=== unclosed shape
+flowchart TD
+    A[Never closed --> B
+--->
+error line 2: expected `]`
+
+=== unknown diagram
+mindmap
+  root((mindmap))
+--->
+unsupported mindmap
+
+
+=== sequence basics
+sequenceDiagram
+    participant A as Alice
+    actor B as Bob
+    A->>B: Hello Bob, how are you?
+    B-->>A: Great!
+    A-)B: See you later
+--->
+sequence
+participant A «Alice»
+actor B «Bob»
+message A ->> B «Hello Bob, how are you?»
+message B -->> A «Great!»
+message A -) B «See you later»
+
+=== every message arrow
+sequenceDiagram
+    A->B: solid
+    A-->B: dotted
+    A->>B: arrow
+    A-->>B: dotted arrow
+    A<<->>B: both ways
+    A<<-->>B: both ways dotted
+    A-xB: cross
+    A--xB: dotted cross
+    A-)B: async
+    A--)B: dotted async
+    A->>A: to itself
+    A->>B
+--->
+sequence
+participant A «A»
+participant B «B»
+message A -> B «solid»
+message A --> B «dotted»
+message A ->> B «arrow»
+message A -->> B «dotted arrow»
+message A <<->> B «both ways»
+message A <<-->> B «both ways dotted»
+message A -x B «cross»
+message A --x B «dotted cross»
+message A -) B «async»
+message A --) B «dotted async»
+message A ->> A «to itself»
+message A ->> B
+
+=== participants come in the order they appear
+sequenceDiagram
+    participant C as Carol
+    B->>C: one
+    A->>B: two
+    participant B as Bob
+    actor D
+--->
+sequence
+participant C «Carol»
+participant B «Bob»
+participant A «A»
+actor D «D»
+message B ->> C «one»
+message A ->> B «two»
+
+=== activations
+sequenceDiagram
+    Alice->>+John: Hello John, how are you?
+    Alice->>+John: John, can you hear me?
+    John-->>-Alice: Hi Alice, I can hear you!
+    John-->>-Alice: I feel great!
+    activate Alice
+    deactivate Alice
+--->
+sequence
+participant Alice «Alice»
+participant John «John»
+message Alice ->> John «Hello John, how are you?»
+activate John
+message Alice ->> John «John, can you hear me?»
+activate John
+message John -->> Alice «Hi Alice, I can hear you!»
+deactivate John
+message John -->> Alice «I feel great!»
+deactivate John
+activate Alice
+deactivate Alice
+
+=== notes
+sequenceDiagram
+    participant John
+    Note right of John: Text in note
+    note left of John: Lower case
+    Note over Alice,John: A typical interaction
+    Note over John: One line<br/>and another
+--->
+sequence
+participant John «John»
+participant Alice «Alice»
+note right of John «Text in note»
+note left of John «Lower case»
+note over Alice John «A typical interaction»
+note over John «One line\nand another»
+
+=== blocks
+sequenceDiagram
+    loop Every minute
+        John-->>Alice: Great!
+    end
+    alt is sick
+        Bob->>Alice: Not so good :(
+    else is well
+        Bob->>Alice: Feeling fresh like a daisy
+    end
+    opt Extra response
+        Bob->>Alice: Thanks for asking
+    end
+--->
+sequence
+participant John «John»
+participant Alice «Alice»
+participant Bob «Bob»
+loop «Every minute»
+  message John -->> Alice «Great!»
+end
+alt «is sick»
+  message Bob ->> Alice «Not so good :(»
+section «is well»
+  message Bob ->> Alice «Feeling fresh like a daisy»
+end
+opt «Extra response»
+  message Bob ->> Alice «Thanks for asking»
+end
+
+=== parallel, critical and break
+sequenceDiagram
+    par Alice to Bob
+        Alice->>Bob: Hello guys!
+    and Alice to John
+        Alice->>John: Hello guys!
+    end
+    critical Establish a connection
+        Service-->DB: connect
+    option Network timeout
+        Service-->Service: Log error
+    end
+    break when the booking process fails
+        API-->Consumer: show failure
+    end
+--->
+sequence
+participant Alice «Alice»
+participant Bob «Bob»
+participant John «John»
+participant Service «Service»
+participant DB «DB»
+participant API «API»
+participant Consumer «Consumer»
+par «Alice to Bob»
+  message Alice ->> Bob «Hello guys!»
+section «Alice to John»
+  message Alice ->> John «Hello guys!»
+end
+critical «Establish a connection»
+  message Service --> DB «connect»
+section «Network timeout»
+  message Service --> Service «Log error»
+end
+break «when the booking process fails»
+  message API --> Consumer «show failure»
+end
+
+=== nested blocks and rects
+sequenceDiagram
+    rect rgb(191, 223, 255)
+    loop Daily query
+        Alice->>Bob: Hello Bob, how are you?
+        rect rgba(0, 0, 255, .1)
+        Bob->>Alice: Fine
+        end
+    end
+    end
+--->
+sequence
+participant Alice «Alice»
+participant Bob «Bob»
+rect #bfdfff
+  loop «Daily query»
+    message Alice ->> Bob «Hello Bob, how are you?»
+    rect #0000ff1a
+      message Bob ->> Alice «Fine»
+    end
+  end
+end
+
+=== numbering and titles
+sequenceDiagram
+    title: Talking
+    autonumber
+    Alice->>John: Hello John
+    autonumber 10 5
+    John-->>Alice: Hi
+    autonumber off
+    Alice->>John: Bye
+--->
+sequence
+title «Talking»
+participant Alice «Alice»
+participant John «John»
+autonumber 1 1
+message Alice ->> John «Hello John»
+autonumber 10 5
+message John -->> Alice «Hi»
+autonumber off
+message Alice ->> John «Bye»
+
+=== boxes
+sequenceDiagram
+    box Aqua Alice and John
+    participant A as Alice
+    participant J as John
+    end
+    box rgb(33,66,99)
+    participant B
+    end
+    box Another group
+    participant C
+    end
+    A->>J: Hello
+--->
+sequence
+participant A «Alice»
+participant J «John»
+participant B «B»
+participant C «C»
+box «Alice and John» fill #00ffff members A J
+box «» fill #214263 members B
+box «Another group» members C
+message A ->> J «Hello»
+
+=== semicolons and entities
+sequenceDiagram
+    A->>B: one; B->>A: two
+    A->>B: I #9829; you #59; really
+    B->>A: #quot;quoted#quot;
+--->
+sequence
+participant A «A»
+participant B «B»
+message A ->> B «one»
+message B ->> A «two»
+message A ->> B «I ♥ you ; really»
+message B ->> A «"quoted"»
+
+=== errors in sequences
+sequenceDiagram
+    A->>B: fine
+    this is not a statement
+--->
+error line 3: unknown statement `this is not a statement`
+
+=== unclosed block
+sequenceDiagram
+    loop forever
+    A->>B: again
+--->
+error line 2: block without `end`
+
+=== else outside a block
+sequenceDiagram
+    A->>B: hi
+    else nothing
+--->
+error line 3: `else` outside a block
+
+
+=== pie
+pie showData
+    title Key elements in Product X
+    "Calcium" : 42.96
+    "Potassium" : 50.05
+    "Magnesium" : 10.01
+    "Iron" :  5
+--->
+pie
+title «Key elements in Product X»
+show data
+slice «Calcium» 42.96
+slice «Potassium» 50.05
+slice «Magnesium» 10.01
+slice «Iron» 5
+
+=== pie title on the keyword line
+pie title Pets adopted by volunteers
+    "Dogs" : 386
+    "Cats" : 85
+    'Rats' : 15
+    "Dogs" : 1
+--->
+pie
+title «Pets adopted by volunteers»
+slice «Dogs» 386
+slice «Cats» 85
+slice «Rats» 15
+
+=== pie errors
+pie
+    "Negative" : -5
+--->
+error line 2: a slice cannot be negative
+
+=== pie labels need quotes
+pie
+    Unquoted : 5
+--->
+error line 2: expected a quoted label, found `Unquoted : 5`
+
+=== gantt
+gantt
+    title A Gantt Diagram
+    dateFormat YYYY-MM-DD
+    section Section
+    A task           :a1, 2014-01-01, 30d
+    Another task     :after a1  , 20d
+    section Another
+    Task in sec      :2014-01-12  , 12d
+    another task      : 24d
+--->
+gantt
+title «A Gantt Diagram»
+date format YYYY-MM-DD
+section «Section»
+  task a1 «A task» 2014-01-01 → 2014-01-31
+  task task1 «Another task» 2014-01-31 → 2014-02-20
+section «Another»
+  task task2 «Task in sec» 2014-01-12 → 2014-01-24
+  task task3 «another task» 2014-01-24 → 2014-02-17
+
+=== gantt tags and ends
+gantt
+    dateFormat  YYYY-MM-DD
+    axisFormat  %m/%d
+    Completed task            :done,    des1, 2014-01-06,2014-01-08
+    Active task               :active,  des2, 2014-01-09, 3d
+    Future task               :         des3, after des2, 5d
+    Future task2              :         des4, after des3, 5d
+    section Critical tasks
+    Completed task in the critical line :crit, done, 2014-01-06,24h
+    Implement parser and jison          :crit, done, after des1, 2d
+    Create tests for parser             :crit, active, 3d
+    Future task in critical line        :crit, 5d
+    Milestone                           :milestone, m1, 2014-01-25, 0d
+    Until the milestone                 :2014-01-20, until m1
+--->
+gantt
+date format YYYY-MM-DD
+axis format %m/%d
+section «»
+  task des1 «Completed task» 2014-01-06 → 2014-01-08 done
+  task des2 «Active task» 2014-01-09 → 2014-01-12 active
+  task des3 «Future task» 2014-01-12 → 2014-01-17
+  task des4 «Future task2» 2014-01-17 → 2014-01-22
+section «Critical tasks»
+  task task1 «Completed task in the critical line» 2014-01-06 → 2014-01-07 done crit
+  task task2 «Implement parser and jison» 2014-01-08 → 2014-01-10 done crit
+  task task3 «Create tests for parser» 2014-01-10 → 2014-01-13 active crit
+  task task4 «Future task in critical line» 2014-01-13 → 2014-01-18 crit
+  task m1 «Milestone» 2014-01-25 → 2014-01-25 milestone
+  task task5 «Until the milestone» 2014-01-20 → 2014-01-25
+
+=== gantt waits on later tasks
+gantt
+    dateFormat YYYY-MM-DD
+    First  :a, 2024-03-01, 2d
+    Third  :c, after b, 1w
+    Second :b, after a, 36h
+--->
+gantt
+date format YYYY-MM-DD
+section «»
+  task a «First» 2024-03-01 → 2024-03-03
+  task c «Third» 2024-03-04 12:00 → 2024-03-11 12:00
+  task b «Second» 2024-03-03 → 2024-03-04 12:00
+
+=== gantt excludes weekends
+gantt
+    dateFormat YYYY-MM-DD
+    excludes weekends
+    Five working days :w, 2024-03-01, 5d
+    Ends on a date    :2024-03-01, 2024-03-06
+--->
+gantt
+date format YYYY-MM-DD
+excludes weekends
+section «»
+  task w «Five working days» 2024-03-01 → 2024-03-08
+  task task1 «Ends on a date» 2024-03-01 → 2024-03-06
+
+=== gantt formats, months and options
+gantt
+    dateFormat DD.MM.YYYY HH:mm
+    axisFormat %H:%M
+    tickInterval 1day
+    inclusiveEndDates
+    topAxis
+    displayMode compact
+    section Times
+    Morning  :m, 05.03.2024 09:00, 3h
+    Ends     :05.03.2024 12:00, 06.03.2024 00:00
+    A month  :31.01.2024 00:00, 1M
+--->
+gantt
+date format DD.MM.YYYY HH:mm
+axis format %H:%M
+tick every 1 Day
+top axis
+compact
+section «Times»
+  task m «Morning» 2024-03-05 09:00 → 2024-03-05 12:00
+  task task1 «Ends» 2024-03-05 12:00 → 2024-03-07
+  task task2 «A month» 2024-01-31 → 2024-02-29
+
+=== gantt errors
+gantt
+    dateFormat YYYY-MM-DD
+    Broken : a1, 2024-13-45, 3d
+--->
+error line 3: `2024-13-45` is not a date
+
+=== gantt first task without a start
+gantt
+    No start : 3d
+--->
+error line 2: the first task needs a start
+
+=== gantt unknown task
+gantt
+    A : a, 2024-01-01, 1d
+    B : after nobody, 1d
+--->
+error line 3: no task called `nobody`
+
+=== gantt ends too far away
+gantt
+    dateFormat X
+    Far   :f, 1700000000, 99999999999999y
+--->
+error line 3: this task ends too far away
+
+=== class
+classDiagram
+    note "From Duck till Zebra"
+    Animal <|-- Duck
+    note for Duck "can fly\ncan swim"
+    Animal <|-- Fish
+    Animal : +int age
+    Animal : +String gender
+    Animal: +isMammal() bool
+    Animal: +mate()
+    class Duck{
+        +String beakColor
+        +swim()
+        +quack()
+    }
+--->
+class TB
+class Animal «Animal»
+  attribute «+int age»
+  attribute «+String gender»
+  method «+isMammal() : bool»
+  method «+mate()»
+class Duck «Duck»
+  attribute «+String beakColor»
+  method «+swim()»
+  method «+quack()»
+class Fish «Fish»
+relation Animal <|-- Duck
+relation Animal <|-- Fish
+note «From Duck till Zebra»
+note for Duck «can fly\ncan swim»
+
+=== class members and generics
+classDiagram
+    class Square~Shape~{
+        int id
+        List~int~ position
+        setPoints(List~int~ points)
+        getPoints() List~int~
+        -List~List~int~~ nested
+        +someAbstractMethod()*
+        +someStaticMethod()$ String
+        String someField$
+        +method(Map~K, V~ map) Map~K, V~
+    }
+    Square : -List~string~ messages
+    Square : +setMessages(List~string~ messages)
+    Square : +getMessages() List~string~
+--->
+class TB
+class Square «Square<Shape>»
+  attribute «int id»
+  attribute «List<int> position»
+  attribute «-List<List<int>> nested»
+  attribute «String someField» static
+  attribute «-List<string> messages»
+  method «setPoints(List<int> points)»
+  method «getPoints() : List<int>»
+  method «+someAbstractMethod()» abstract
+  method «+someStaticMethod() : String» static
+  method «+method(Map<K, V> map) : Map<K, V>»
+  method «+setMessages(List<string> messages)»
+  method «+getMessages() : List<string>»
+
+=== class relations
+classDiagram
+    classA <|-- classB
+    classC *-- classD
+    classE o-- classF
+    classG <-- classH
+    classI -- classJ
+    classK <.. classL
+    classM <|.. classN
+    classO .. classP
+    classQ --|> classR : Inheritance
+    classS --* classT : Composition
+    classU --o classV : Aggregation
+    classW --> classX : Association
+    classY ..> classZ : Dependency
+    Animal <|--|> Zebra
+    bar ()-- foo
+    Ao-- B
+--->
+class TB
+class classA «classA»
+class classB «classB»
+class classC «classC»
+class classD «classD»
+class classE «classE»
+class classF «classF»
+class classG «classG»
+class classH «classH»
+class classI «classI»
+class classJ «classJ»
+class classK «classK»
+class classL «classL»
+class classM «classM»
+class classN «classN»
+class classO «classO»
+class classP «classP»
+class classQ «classQ»
+class classR «classR»
+class classS «classS»
+class classT «classT»
+class classU «classU»
+class classV «classV»
+class classW «classW»
+class classX «classX»
+class classY «classY»
+class classZ «classZ»
+class Animal «Animal»
+class Zebra «Zebra»
+class bar «bar»
+class foo «foo»
+class Ao «Ao»
+class B «B»
+relation classA <|-- classB
+relation classC *-- classD
+relation classE o-- classF
+relation classG <-- classH
+relation classI -- classJ
+relation classK <.. classL
+relation classM <|.. classN
+relation classO .. classP
+relation classQ --|> classR «Inheritance»
+relation classS --* classT «Composition»
+relation classU --o classV «Aggregation»
+relation classW --> classX «Association»
+relation classY ..> classZ «Dependency»
+relation Animal <|--|> Zebra
+relation bar ()-- foo
+relation Ao -- B
+
+=== class cardinalities
+classDiagram
+    Customer "1" --> "*" Ticket
+    Student "1" --> "1..*" Course
+    Galaxy --> "many" Star : Contains
+    Order "0..1" o-- "1..n" Item : has
+--->
+class TB
+class Customer «Customer»
+class Ticket «Ticket»
+class Student «Student»
+class Course «Course»
+class Galaxy «Galaxy»
+class Star «Star»
+class Order «Order»
+class Item «Item»
+relation Customer --> Ticket cardinality «1» «*»
+relation Student --> Course cardinality «1» «1..*»
+relation Galaxy --> Star «Contains» cardinality «» «many»
+relation Order o-- Item «has» cardinality «0..1» «1..n»
+
+=== class annotations, labels and namespaces
+classDiagram
+    direction RL
+    class Shape{
+        <<interface>>
+        noOfVertices
+        draw()
+    }
+    class Color{
+        <<enumeration>>
+        RED
+        BLUE
+    }
+    <<Service>> Engine
+    class Animal["Animal with a label"]
+    class `Weird name!`
+    namespace BaseShapes {
+        class Triangle
+        class Rectangle {
+            double width
+        }
+    }
+    Shape <|-- Triangle
+--->
+class RL
+class Shape «Shape» «interface»
+  attribute «noOfVertices»
+  method «draw()»
+class Color «Color» «enumeration»
+  attribute «RED»
+  attribute «BLUE»
+class Engine «Engine» «Service»
+class Animal «Animal with a label»
+class Weird name! «Weird name!»
+class Triangle «Triangle» in «BaseShapes»
+class Rectangle «Rectangle» in «BaseShapes»
+  attribute «double width»
+relation Shape <|-- Triangle
+
+=== class styles
+classDiagram
+    class Animal:::someclass
+    class Duck
+    Duck:::other
+    cssClass "Animal,Duck" third
+    style Duck fill:#f9f,stroke:#333,stroke-width:4px
+    classDef someclass fill:#f96
+    click Duck href "https://example.com"
+    callback Animal "fn"
+--->
+class TB
+class Animal «Animal» class someclass third
+class Duck «Duck» class other third style fill=#ff99ff stroke=#333333 width=4
+classDef someclass fill=#ff9966
+
+=== class errors
+classDiagram
+    class Duck{
+        +swim()
+--->
+error line 2: this class's `{` is never closed
+
+=== class bad relation
+classDiagram
+    A --> B C
+--->
+error line 2: expected a class, found `B C`
+
+=== state
+stateDiagram-v2
+    [*] --> Still
+    Still --> [*]
+    Still --> Moving
+    Moving --> Still
+    Moving --> Crash
+    Crash --> [*]
+--->
+state TB
+start root_start «root_start»
+state Still «Still»
+end root_end «root_end»
+state Moving «Moving»
+state Crash «Crash»
+transition root_start --> Still
+transition Still --> root_end
+transition Still --> Moving
+transition Moving --> Still
+transition Moving --> Crash
+transition Crash --> root_end
+
+=== state descriptions and labels
+stateDiagram
+    state "This is a state description" as s2
+    s3 : This is another description
+    s3 : and a second line
+    s4 : an arrow --> in a description
+    s1 --> s2: A transition
+    s2-->s3:no spaces
+    s3 --> s4 : "quoted"
+--->
+state TB
+state s2 «This is a state description»
+state s3 «s3»
+  description «This is another description»
+  description «and a second line»
+state s4 «s4»
+  description «an arrow --> in a description»
+state s1 «s1»
+transition s1 --> s2 «A transition»
+transition s2 --> s3 «no spaces»
+transition s3 --> s4 «quoted»
+
+=== state composites
+stateDiagram-v2
+    [*] --> First
+    state First {
+        [*] --> second
+        second --> [*]
+        state "Inner one" as inner {
+            direction LR
+            [*] --> innermost
+        }
+    }
+    First --> [*]
+--->
+state TB
+composite First
+composite inner in First dir LR
+start root_start «root_start»
+state First «First» composite
+start First_start «First_start» in First
+state second «second» in First
+end First_end «First_end» in First
+state inner «Inner one» in First composite
+start inner_start «inner_start» in inner
+state innermost «innermost» in inner
+end root_end «root_end»
+transition root_start --> First
+transition First_start --> second
+transition second --> First_end
+transition inner_start --> innermost
+transition First --> root_end
+
+=== state fork, join and choice
+stateDiagram-v2
+    state fork_state <<fork>>
+    [*] --> fork_state
+    fork_state --> State2
+    fork_state --> State3
+    state join_state <<join>>
+    State2 --> join_state
+    State3 --> join_state
+    join_state --> State4
+    state if_state <<choice>>
+    State4 --> if_state
+    if_state --> False: if n < 0
+    if_state --> True : if n >= 0
+--->
+state TB
+fork fork_state «fork_state»
+start root_start «root_start»
+state State2 «State2»
+state State3 «State3»
+join join_state «join_state»
+state State4 «State4»
+choice if_state «if_state»
+state False «False»
+state True «True»
+transition root_start --> fork_state
+transition fork_state --> State2
+transition fork_state --> State3
+transition State2 --> join_state
+transition State3 --> join_state
+transition join_state --> State4
+transition State4 --> if_state
+transition if_state --> False «if n < 0»
+transition if_state --> True «if n >= 0»
+
+=== state notes
+stateDiagram-v2
+    State1: The state with a note
+    note right of State1
+        Important information! You can write
+        notes.
+    end note
+    State1 --> State2
+    note left of State2 : This is the note to the left.
+--->
+state TB
+state State1 «State1»
+  description «The state with a note»
+note note1 «Important information! You can write\nnotes.»
+state State2 «State2»
+note note2 «This is the note to the left.»
+transition State1 --> State2
+note1 right of State1
+note2 left of State2
+
+=== state concurrency
+stateDiagram-v2
+    [*] --> Active
+    state Active {
+        [*] --> NumLockOff
+        NumLockOff --> NumLockOn : EvNumLockPressed
+        --
+        [*] --> CapsLockOff
+        CapsLockOff --> CapsLockOn : EvCapsLockPressed
+        --
+        [*] --> ScrollLockOff
+    }
+--->
+state TB
+composite Active
+region Active/1 in Active
+region Active/2 in Active
+region Active/3 in Active
+start root_start «root_start»
+state Active «Active» composite
+start Active_start «Active_start» in Active/1
+state NumLockOff «NumLockOff» in Active/1
+state NumLockOn «NumLockOn» in Active/1
+start Active/2_start «Active/2_start» in Active/2
+state CapsLockOff «CapsLockOff» in Active/2
+state CapsLockOn «CapsLockOn» in Active/2
+start Active/3_start «Active/3_start» in Active/3
+state ScrollLockOff «ScrollLockOff» in Active/3
+transition root_start --> Active
+transition Active_start --> NumLockOff
+transition NumLockOff --> NumLockOn «EvNumLockPressed»
+transition Active/2_start --> CapsLockOff
+transition CapsLockOff --> CapsLockOn «EvCapsLockPressed»
+transition Active/3_start --> ScrollLockOff
+
+=== state styles and direction
+stateDiagram
+    direction LR
+    classDef notMoving fill:white
+    classDef movement font-style:italic
+    classDef badBadEvent fill:#f00,color:white,font-weight:bold
+    [*] --> Still:::notMoving
+    Still --> Moving
+    Moving:::movement --> Crash
+    class Crash, Moving badBadEvent
+    style Still stroke:#333
+    hide empty description
+--->
+state LR
+start root_start «root_start»
+state Still «Still» class notMoving style stroke=#333333
+state Moving «Moving» class movement badBadEvent
+state Crash «Crash» class badBadEvent
+transition root_start --> Still
+transition Still --> Moving
+transition Moving --> Crash
+classDef notMoving fill=#ffffff
+classDef movement italic=true
+classDef badBadEvent fill=#ff0000 color=#ffffff bold=true
+
+=== state errors
+stateDiagram-v2
+    state Broken <<history>>
+--->
+error line 2: unknown kind of state `<<history>>`
+
+=== state unclosed note
+stateDiagram-v2
+    note left of A
+        never closed
+--->
+error line 2: this note has no `end note`
+
+=== er relationships
+erDiagram
+    CUSTOMER ||--o{ ORDER : places
+    ORDER ||--|{ LINE-ITEM : contains
+    CUSTOMER }|..|{ DELIVERY-ADDRESS : uses
+    PRODUCT |o--o| CATALOG-ENTRY : "is listed as"
+    PERSON }o..o{ CLUB : ""
+--->
+er TB
+entity CUSTOMER
+entity ORDER
+entity LINE-ITEM
+entity DELIVERY-ADDRESS
+entity PRODUCT
+entity CATALOG-ENTRY
+entity PERSON
+entity CLUB
+relation CUSTOMER ||--o{ ORDER «places»
+relation ORDER ||--|{ LINE-ITEM «contains»
+relation CUSTOMER }|..|{ DELIVERY-ADDRESS «uses»
+relation PRODUCT |o--o| CATALOG-ENTRY «is listed as»
+relation PERSON }o..o{ CLUB «»
+
+=== er attributes
+erDiagram
+    CUSTOMER {
+        string name
+        string custNumber PK "the number on the card"
+        string sector
+    }
+    ORDER {
+        int orderNumber PK
+        string customer FK, UK "who ordered"
+        varchar(255) deliveryAddress
+        List~Item~ items
+        Map~string, int~ counts pk
+    }
+    EMPTY {}
+    INLINE { int a string b PK }
+    CUSTOMER ||--o{ ORDER : places
+--->
+er TB
+entity CUSTOMER
+  attribute «string» «name»
+  attribute «string» «custNumber» PK comment «the number on the card»
+  attribute «string» «sector»
+entity ORDER
+  attribute «int» «orderNumber» PK
+  attribute «string» «customer» FK UK comment «who ordered»
+  attribute «varchar(255)» «deliveryAddress»
+  attribute «List<Item>» «items»
+  attribute «Map<string, int>» «counts» PK
+entity EMPTY
+entity INLINE
+  attribute «int» «a»
+  attribute «string» «b» PK
+relation CUSTOMER ||--o{ ORDER «places»
+
+=== er names and aliases
+erDiagram
+    p[Person] {
+        string firstName
+    }
+    c["Car (rental)"]
+    "Customer Account" ||--|{ p : owns
+    Kunde ||--o| c : "fährt"
+    p ||--o{ p : "is parent of"
+--->
+er TB
+entity p «Person»
+  attribute «string» «firstName»
+entity c «Car (rental)»
+entity Customer Account
+entity Kunde
+relation Customer Account ||--|{ p «owns»
+relation Kunde ||--o| c «fährt»
+relation p ||--o{ p «is parent of»
+
+=== er cardinality words
+erDiagram
+    A one or more to zero or many B : first
+    A only one optionally to 1+ C : second
+    A 1 to 0+ D : third
+    A many(0) .- many(1) E : fourth
+    A zero or one -. one or zero F : fifth
+    A ONE TO MANY G : sixth
+--->
+er TB
+entity A
+entity B
+entity C
+entity D
+entity E
+entity F
+entity G
+relation A }|--o{ B «first»
+relation A ||..|{ C «second»
+relation A ||--o{ D «third»
+relation A }o..|{ E «fourth»
+relation A |o..o| F «fifth»
+relation A ||--o{ G «sixth»
+
+=== er styles and direction
+erDiagram
+    direction LR
+    classDef important fill:#f96,stroke:#333
+    CUSTOMER:::important ||--o{ ORDER : places
+    class ORDER, LINE-ITEM important
+    style CUSTOMER stroke-width:2px
+    LINE-ITEM:::faded
+--->
+er LR
+entity CUSTOMER class important style width=2
+entity ORDER class important
+entity LINE-ITEM class important faded
+relation CUSTOMER ||--o{ ORDER «places»
+classDef important fill=#ff9966 stroke=#333333
+
+=== er missing label
+erDiagram
+    CUSTOMER ||--o{ ORDER
+--->
+error line 2: expected `:` and a label after `ORDER`
+
+=== er unknown cardinality
+erDiagram
+    CUSTOMER ||--x{ ORDER : places
+--->
+error line 2: expected a cardinality like `||` or `o{` after the line
+
+=== er unclosed block
+erDiagram
+    CUSTOMER ||--o{ ORDER : places
+    ORDER {
+        int id PK
+--->
+error line 3: this entity's `{` is never closed
+
+=== er attribute without a name
+erDiagram
+    ORDER {
+        int id PK
+        string
+    }
+--->
+error line 4: expected a name after the type `string`
+

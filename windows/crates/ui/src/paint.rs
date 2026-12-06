@@ -19,6 +19,9 @@ pub enum FontKind {
     Mono,
     /// The terminal face: the family picked in Settings for terminals, else the default code face.
     Terminal,
+    /// The face formulas are set in: one with the Mathematical Alphanumeric Symbols and the math symbols (Cambria
+    /// Math on Windows, STIX Two Math on the Mac); bold and italic are for text inside formulas.
+    Math,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

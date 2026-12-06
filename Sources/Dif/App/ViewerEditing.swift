@@ -127,7 +127,7 @@ extension ViewerModel {
         let timer = Timer(timeInterval: Self.saveDelay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let editor = self.editor else { return }
-                if editor.marked != nil || self.markdownView?.textView.hasMarkedText() == true { self.scheduleSave(); return }
+                if editor.marked != nil || self.markdownView?.textView.isComposing == true { self.scheduleSave(); return }
                 self.saveEdits()
             }
         }

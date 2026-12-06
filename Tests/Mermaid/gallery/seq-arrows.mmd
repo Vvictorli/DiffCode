@@ -1,0 +1,16 @@
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant W as Web app
+    participant S as Server
+    participant D as Database
+    U->>W: Open the page
+    W->>+S: GET /items
+    S->>+D: SELECT * FROM items
+    D-->>-S: rows
+    S-->>-W: 200 OK
+    W-)S: log the visit
+    W-xD: direct access
+    S<<->>D: replicate
+    W->W: render
+    W-->>U: Show the items

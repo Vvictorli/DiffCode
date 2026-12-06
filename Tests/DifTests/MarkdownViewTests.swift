@@ -383,6 +383,52 @@ final class MarkdownViewTests: XCTestCase {
 
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
+    static let figures = #"""
+    # Formulas and diagrams
+
+    Euler's identity $e^{i\pi} + 1 = 0$ sits in the line, and so does $\sqrt{x^2+y^2}$.
+
+    $$
+    \int_0^1 x^2\,dx = \frac{1}{3} \approx 0.333 \tag{1}
+    $$
+
+    ```math
+    \sum_{k=1}^{n} k = \frac{n(n+1)}{2}
+    ```
+
+    ```mermaid
+    flowchart LR
+      A[Write] --> B{Review}
+      B -->|ok| C[Ship]
+      B -->|changes| A
+      C --> D[Celebrate]
+    ```
+
+    ```mermaid
+    classDiagram
+      class Page {
+        +String source
+        +render() Figure
+      }
+      Page <|-- Diagram
+    ```
+
+    ```mermaid
+    sequenceDiagram
+      Alice->>Bob: Hello
+      Bob-->>Alice: Hi
+    ```
+
+    A broken one: $\frac{a}{b$ and
+
+    ```mermaid
+    mindmap
+      root
+    ```
+
+    End.
+    """#
+
     static let sample = """
     # Heading one
 
@@ -554,10 +600,17 @@ final class MarkdownViewTests: XCTestCase {
         XCTAssertNotEqual(pixels(harness, in: beside(second)), plain[1], "a bar beside the changed row")
         XCTAssertEqual(pixels(harness, in: beside(third)), plain[2])
 
-        // With the caret in it, the table shows as written and its lines are marked as any others.
+        // With a cell of it open, the table is still drawn, and its rows are marked beside them.
         harness.window.makeFirstResponder(harness.text)
-        harness.text.setSelectedRange(NSRange(location: (source as NSString).range(of: "Linux").location, length: 0))
-        harness.text.updateReveal()
+        harness.text.editCell(table: 0, row: 2, column: 0, at: .end)
+        XCTAssertNotNil(harness.text.cellEditor)
+        XCTAssertEqual(harness.text.markRect(5)?.minY ?? 0, second.minY, accuracy: 0.5)
+        // Opened by a match find is at, it shows as written and its lines are marked as any others.
+        harness.window.makeFirstResponder(nil)
+        settle()
+        let match = (source as NSString).range(of: "Linux")
+        harness.text.showMatches([match], current: match, reveal: true)
+        XCTAssertNil(harness.text.cellEditor)
         XCTAssertEqual(harness.text.markRect(5), harness.text.lineRect(5))
     }
 
@@ -718,6 +771,12 @@ final class MarkdownViewTests: XCTestCase {
         h.scroll(to: 2900)
         h.snapshot("readme-4")
         Harness(readme, width: 980, height: 1100, dark: true, base: Self.root, root: Self.root).snapshot("readme-dark")
+        // Formulas and diagrams (#42), and the source of one with the caret in it.
+        Harness(Self.figures, width: 900, height: 1500, dark: false).snapshot("figures-light")
+        Harness(Self.figures, width: 900, height: 1500, dark: true).snapshot("figures-dark")
+        let inDiagram = Harness(Self.figures, width: 900, height: 900, focused: true)
+        inDiagram.text.setSelectedRange(NSRange(location: (Self.figures as NSString).range(of: "[Ship]").location, length: 0))
+        inDiagram.snapshot("figures-caret-diagram")
         // The caret in different things: what it is in shows as written.
         let source = Self.sample as NSString
         for (name, needle) in [("bold", "bold** text"), ("heading", "Lists"), ("code", "var x"), ("table", "| a "), ("link", "link](")] {
@@ -726,5 +785,359 @@ final class MarkdownViewTests: XCTestCase {
             if name == "table" || name == "code" { focused.scroll(to: 480) }
             focused.snapshot("caret-" + name)
         }
+    }
+
+    @MainActor
+    func testTheContextMenuLeadsWithTheLinkAndMarkdownsOwnItems() {
+        let harness = editor("A [link](https://example.com) and more words.|")
+        let text = harness.text
+        text.onOutline = {}
+        var opened: String?
+        text.onOpenLink = { opened = $0 }
+        let manager = text.layoutManager!, container = text.textContainer!
+        manager.ensureLayout(for: container)
+        let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: 3, length: 4), actualCharacterRange: nil)
+        let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
+        let point = text.convert(NSPoint(x: rect.midX + text.textContainerOrigin.x, y: rect.midY + text.textContainerOrigin.y), to: nil)
+        let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                                       windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        let items = Array((text.menu(for: event)?.items ?? []).prefix(10))
+        XCTAssertEqual(items.map { $0.isSeparatorItem ? "-" : $0.title },
+                       [L("Open Link", "打开链接"), L("Copy Link Address", "复制链接地址"), "-", L("Bold", "加粗"), L("Italic", "斜体"),
+                        L("Strikethrough", "删除线"), L("Inline Code", "行内代码"), "-", L("Outline…", "大纲…"), "-"])
+        func fire(_ index: Int) { _ = (items[index].target as AnyObject?)?.perform(items[index].action, with: items[index]) }
+        fire(0)
+        XCTAssertEqual(opened, "https://example.com")
+        text.setSelectedRange(NSRange(location: 34, length: 4))
+        fire(3)
+        XCTAssertEqual(text.source, "A [link](https://example.com) and **more** words.")
+    }
+
+    @MainActor
+    func testAPictureWrittenIntoItsReferenceShowsAndPathsStayInTheRepository() throws {
+        XCTAssertEqual(MarkdownImages.repositoryPath("img/a.png", folder: "docs"), "docs/img/a.png")
+        XCTAssertEqual(MarkdownImages.repositoryPath("./../a.png", folder: "docs"), "a.png")
+        XCTAssertEqual(MarkdownImages.repositoryPath("/x//y.png", folder: "docs"), "x/y.png")
+        XCTAssertNil(MarkdownImages.repositoryPath("../../a.png", folder: "docs"))
+
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 3, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                   isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let png = try XCTUnwrap(rep.representation(using: .png, properties: [:])).base64EncodedString()
+        let harness = Harness("![dot](data:image/png;base64,\(png)) and ![web](https://example.com/a.png)")
+        var sizes: [NSSize] = []
+        var names: [String] = []
+        harness.text.textStorage?.enumerateAttribute(.markdownBox, in: NSRange(location: 0, length: harness.text.textStorage?.length ?? 0)) { value, _, _ in
+            guard let box = value as? MarkdownBox else { return }
+            if case .image = box.content { sizes.append(box.size) }
+            if case .placeholder(let name) = box.content { names.append(name) }
+        }
+        XCTAssertEqual(sizes, [NSSize(width: 3, height: 2)])
+        // Pictures on the web are not fetched unless Settings says so: the name shows.
+        XCTAssertEqual(names, ["web"])
+    }
+
+    // MARK: Formulas and diagrams (#42)
+
+    /// The formulas the page draws, in order: the TeX, in brackets for one on its own.
+    @MainActor
+    private func formulas(_ harness: Harness) -> [String] {
+        let storage = harness.text.textStorage!
+        var found: [String] = []
+        storage.enumerateAttribute(.markdownBox, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            guard let box = value as? MarkdownBox, case .formula(let tex, _, let block) = box.content else { return }
+            found.append(block ? "[\(tex)]" : tex)
+        }
+        return found
+    }
+
+    @MainActor
+    func testAFormulaIsDrawnUntilTheCaretGoesIntoItsSource() throws {
+        let source = "Top $x^2$ and $e^{i\\pi}$\n\n$$\nx^2 \\tag{1}\n$$\n\n```math\n\\frac{a}{b}\n```\n\nEnd"
+        let harness = Harness(source, height: 500, dark: false, focused: true)
+        let text = harness.text
+        text.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertEqual(formulas(harness), ["x^2", "e^{i\\pi}", "[x^2 \\tag{1}]", "[\\frac{a}{b}]"])
+        harness.snapshot("math")
+        // A formula on its own is as wide as the column, so that its tag can stand at the right end.
+        let storage = text.textStorage!
+        let open = (source as NSString).range(of: "$$").location
+        let box = try XCTUnwrap(storage.attribute(.markdownBox, at: open, effectiveRange: nil) as? MarkdownBox)
+        XCTAssertEqual(box.size.width, text.textContainer!.size.width, accuracy: 1)
+        // Down from above: the start of the formula's source, which shows, the formula drawn under it as it is typed.
+        text.moveDown(nil)
+        text.moveDown(nil)
+        XCTAssertEqual(state(harness), "Top $x^2$ and $e^{i\\pi}$\n\n$$\n|x^2 \\tag{1}\n$$\n\n```math\n\\frac{a}{b}\n```\n\nEnd")
+        XCTAssertEqual(formulas(harness), ["x^2", "e^{i\\pi}", "[\\frac{a}{b}]"])
+        let preview = try XCTUnwrap(text.previewRect(4), "the formula under its source")
+        let panel = try XCTUnwrap(text.lineRect(4))
+        XCTAssertGreaterThan(preview.minY, panel.minY + 10, "under the closing fence, outside the panel")
+        type("y+", in: harness)
+        XCTAssertEqual(state(harness), "Top $x^2$ and $e^{i\\pi}$\n\n$$\ny+|x^2 \\tag{1}\n$$\n\n```math\n\\frac{a}{b}\n```\n\nEnd")
+        harness.snapshot("math-preview")
+        // Out of it, it is drawn again.
+        text.moveDown(nil)
+        text.moveDown(nil)
+        XCTAssertEqual(formulas(harness), ["x^2", "e^{i\\pi}", "[y+x^2 \\tag{1}]", "[\\frac{a}{b}]"])
+        // Up from below: the end of the fence's source.
+        text.setSelectedRange(NSRange(location: (text.source as NSString).length, length: 0))
+        text.moveUp(nil)
+        text.moveUp(nil)
+        XCTAssertTrue(state(harness).hasSuffix("```math\n\\frac{a}{b}|\n```\n\nEnd"), state(harness))
+        // A formula in a line shows as written while the caret is in it.
+        text.setSelectedRange(NSRange(location: 5, length: 0))
+        XCTAssertEqual(formulas(harness), ["e^{i\\pi}", "[y+x^2 \\tag{1}]", "[\\frac{a}{b}]"])
+    }
+
+    @MainActor
+    func testAChangedLineOfAFormulaIsMarkedBesideIt() throws {
+        let harness = Harness("Above.\n\n$$\nx^2\n$$\n\nBelow.", height: 300, dark: false)
+        let text = harness.text
+        text.layoutManager?.ensureLayout(for: text.textContainer!)
+        let figure = try XCTUnwrap(text.lineRect(2))
+        XCTAssertGreaterThan(figure.height, 20)
+        for line in 2..<5 { XCTAssertEqual(text.markRect(line), figure, "line \(line)") }
+        XCTAssertEqual(text.markRect(6), text.lineRect(6))
+    }
+
+    @MainActor
+    func testAFormulaThatCannotBeReadSaysWhy() throws {
+        let harness = Harness("A $\\frac{a}{b$ b\n\n$$\n\\left( x\n$$", height: 300, dark: false)
+        let storage = harness.text.textStorage!
+        var errors: [String] = []
+        storage.enumerateAttribute(.markdownBox, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            guard let figure = (value as? MarkdownBox)?.figure, case .error(let message, let source, let block) = figure.kind else { return }
+            errors.append("\(block) \(source) \(!message.isEmpty)")
+        }
+        XCTAssertEqual(errors, ["false $\\frac{a}{b$ true", "true \\left( x true"])
+        harness.snapshot("math-errors")
+    }
+
+    // MARK: Tables edited where they are drawn (#42)
+
+    /// The middle of a cell's text, in the view.
+    @MainActor
+    private func cellPoint(_ harness: Harness, row: Int, column: Int, table: Int = 0) -> NSPoint? {
+        let text = harness.text
+        text.layoutManager?.ensureLayout(for: text.textContainer!)
+        guard let (rect, layout) = text.tableFrame(table) else { return nil }
+        let cell = layout.textRect(.init(row: row, column: column))
+        return NSPoint(x: rect.minX + cell.midX, y: rect.minY + cell.midY)
+    }
+
+    @MainActor
+    private func click(_ harness: Harness, at point: NSPoint, right: Bool = false) -> NSEvent {
+        let location = harness.text.convert(point, to: nil)
+        return NSEvent.mouseEvent(with: right ? .rightMouseDown : .leftMouseDown, location: location, modifierFlags: [], timestamp: 0,
+                                  windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+
+    @MainActor
+    private func typeInCell(_ string: String, in harness: Harness) {
+        guard let editor = harness.text.cellEditor else { return XCTFail("no cell open") }
+        for character in string { editor.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+    }
+
+    /// Lets what the page does after a key (opening the cell the caret went into) happen.
+    @MainActor
+    private func settle() { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
+
+    @MainActor
+    func testACellIsTypedInWhereTheTableIsDrawn() throws {
+        let source = "| Name | Count |\n|---|---|\n| apple | 3 |\n\nAfter."
+        let harness = Harness(source, height: 400, focused: true)
+        let text = harness.text
+        let point = try XCTUnwrap(cellPoint(harness, row: 1, column: 0))
+        text.mouseDown(with: click(harness, at: point))
+        let editor = try XCTUnwrap(text.cellEditor, "a click in a cell opens it")
+        XCTAssertTrue(harness.window.firstResponder === editor)
+        XCTAssertNotNil(tableBox(harness, header: "| Name"), "the table is still drawn as a table")
+        XCTAssertEqual(editor.string, "apple")
+        editor.setSelectedRange(NSRange(location: 5, length: 0))
+        // A space and then a word: the space stays, though the cell leaves out spaces at its ends.
+        typeInCell("s pie", in: harness)
+        XCTAssertEqual(text.source, "| Name | Count |\n|---|---|\n| apples pie | 3 |\n\nAfter.")
+        // A pipe stays in the cell.
+        typeInCell("|", in: harness)
+        XCTAssertEqual(text.source, "| Name | Count |\n|---|---|\n| apples pie\\| | 3 |\n\nAfter.")
+        XCTAssertEqual(editor.string, "apples pie\\|")
+        // The field stands over the cell, inside the table.
+        let (table, _) = try XCTUnwrap(text.tableFrame(0))
+        XCTAssertTrue(table.contains(editor.frame), "\(editor.frame) in \(table)")
+        harness.snapshot("table-cell-editing")
+        // Backspace at the start takes nothing: cells are not joined.
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.deleteBackward(nil)
+        XCTAssertEqual(text.source, "| Name | Count |\n|---|---|\n| apples pie\\| | 3 |\n\nAfter.")
+    }
+
+    @MainActor
+    func testAnEmptyCellTakesTextWithASpaceEitherSide() throws {
+        let harness = Harness("| A | B |\n|---|---|\n| 1 ||", height: 400, focused: true)
+        harness.text.editCell(table: 0, row: 1, column: 1, at: .end)
+        typeInCell("x", in: harness)
+        XCTAssertEqual(harness.text.source, "| A | B |\n|---|---|\n| 1 | x |")
+        typeInCell("y", in: harness)
+        XCTAssertEqual(harness.text.source, "| A | B |\n|---|---|\n| 1 | xy |")
+        XCTAssertEqual(harness.text.cellEditor?.string, "xy")
+    }
+
+    @MainActor
+    func testTabAndReturnGoFromCellToCellAndMakeRowsPastTheLast() throws {
+        let harness = Harness("| Fruit | Count |\n|---|---|\n| apple | 3 |\n\nAfter.", height: 400, focused: true)
+        let text = harness.text
+        text.editCell(table: 0, row: 1, column: 1, at: .end)
+        let editor = try XCTUnwrap(text.cellEditor)
+        editor.insertTab(nil)
+        XCTAssertEqual(text.source, "| Fruit | Count |\n|---|---|\n| apple | 3 |\n|       |       |\n\nAfter.", "a row past the last")
+        typeInCell("kiwi", in: harness)
+        editor.insertTab(nil)
+        typeInCell("7", in: harness)
+        // Into the cells of spaces, a space after the pipe; the rest of the spaces stay.
+        XCTAssertEqual(text.source, "| Fruit | Count |\n|---|---|\n| apple | 3 |\n| kiwi      | 7      |\n\nAfter.")
+        // Shift-Tab: the cell before, its caret at the end.
+        editor.insertBacktab(nil)
+        XCTAssertEqual(text.cellEditor?.string, "kiwi")
+        XCTAssertEqual(text.editedCell?.row, 2)
+        XCTAssertEqual(text.editedCell?.column, 0)
+        // Return: the cell below; past the last row, a new row in the same column.
+        text.editCell(table: 0, row: 0, column: 1, at: .end)
+        editor.insertNewline(nil)
+        XCTAssertEqual(text.editedCell?.row, 1)
+        XCTAssertEqual(text.cellEditor?.string, "3")
+    }
+
+    @MainActor
+    func testTheArrowsGoIntoATableAndOutOfIt() throws {
+        let source = "Above\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nBelow"
+        let harness = Harness(source, height: 400, focused: true)
+        let text = harness.text
+        text.setSelectedRange(NSRange(location: 5, length: 0))
+        for _ in 0..<3 where text.cellEditor == nil {
+            text.moveDown(nil)
+            settle()
+        }
+        let editor = try XCTUnwrap(text.cellEditor, "down from above opens the first row")
+        XCTAssertEqual(text.editedCell?.row, 0)
+        XCTAssertTrue(harness.window.firstResponder === editor)
+        XCTAssertNotNil(tableBox(harness, header: "| A"), "still drawn as a table")
+        editor.moveDown(nil)
+        XCTAssertEqual(text.editedCell?.row, 1)
+        // Out of the last row: onto the line with text below, not the blank line (text there would be a row).
+        text.cellEditor?.moveDown(nil)
+        XCTAssertNil(text.cellEditor)
+        XCTAssertTrue(harness.window.firstResponder === text)
+        let below = (source as NSString).range(of: "Below").location
+        XCTAssertEqual(text.document.lineIndex(at: text.selectedRange().location), text.document.lineIndex(at: below))
+        // And back up: the last row.
+        for _ in 0..<3 where text.cellEditor == nil {
+            text.moveUp(nil)
+            settle()
+        }
+        XCTAssertEqual(text.editedCell?.row, 1)
+        // Right at the end of the last cell: out after the table; left at the start of the first: out before it.
+        text.editCell(table: 0, row: 0, column: 0, at: .start)
+        text.cellEditor?.moveLeft(nil)
+        XCTAssertNil(text.cellEditor)
+        XCTAssertEqual(text.selectedRange().location, 5, "the end of the line above")
+        XCTAssertEqual(text.source, source)
+    }
+
+    @MainActor
+    func testDownFromATableAtTheEndMakesRoomForAParagraph() throws {
+        let harness = Harness("| A |\n|---|\n| 1 |", height: 400, focused: true)
+        let text = harness.text
+        text.editCell(table: 0, row: 1, column: 0, at: .end)
+        text.cellEditor?.moveDown(nil)
+        XCTAssertNil(text.cellEditor)
+        XCTAssertEqual(text.source, "| A |\n|---|\n| 1 |\n\n")
+        XCTAssertEqual(text.selectedRange(), NSRange(location: (text.source as NSString).length, length: 0))
+        XCTAssertTrue(harness.window.firstResponder === text)
+    }
+
+    @MainActor
+    func testReturnInTheSourceOfADiagramOrAFormulaStaysThere() throws {
+        // Found in the app: Return mid-source sent the caret to the end of the source, and what was typed next went there.
+        for (source, line, typed, expected) in [
+            ("Top\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nEnd", "flowchart LR", "  B --> C", "flowchart LR\n  B --> C\n  A --> B\n```"),
+            ("Top\n\n$$\na = b \\\\\nc = d\n$$\n\nEnd", "a = b \\\\", "x = y \\\\", "a = b \\\\\nx = y \\\\\nc = d\n$$"),
+        ] {
+            let harness = Harness(source, height: 600, focused: true)
+            let text = harness.text
+            let found = (source as NSString).range(of: line)
+            text.setSelectedRange(NSRange(location: found.location, length: 0))
+            text.setSelectedRange(NSRange(location: NSMaxRange(found), length: 0))
+            XCTAssertEqual(text.selectedRange().location, NSMaxRange(found), "the caret is in the source, which shows")
+            text.insertNewline(nil)
+            XCTAssertEqual(text.selectedRange().location, NSMaxRange(found) + 1, source)
+            text.insertText(typed, replacementRange: NSRange(location: NSNotFound, length: 0))
+            XCTAssertTrue(text.source.contains(expected), text.source)
+        }
+    }
+
+    @MainActor
+    func testOutOfATableIntoTheNextTableOrAFormula() throws {
+        // As `left_and_right_out_of_a_table_go_past_its_blank_lines_or_make_room` in the Rust view.
+        let harness = Harness("| A |\n|---|\n| 1 |\n\n$$\nx^2\n$$", height: 400, focused: true)
+        let text = harness.text
+        text.editCell(table: 0, row: 1, column: 0, at: .end)
+        text.cellEditor?.moveRight(nil)
+        XCTAssertNil(text.cellEditor)
+        let formula = (text.source as NSString).range(of: "x^2").location
+        XCTAssertEqual(text.selectedRange(), NSRange(location: formula, length: 0), "the formula's source, from its start")
+        let two = Harness("| A |\n|---|\n| 1 |\n\n| B |\n|---|\n| 2 |", height: 400, focused: true)
+        two.text.editCell(table: 0, row: 1, column: 0, at: .end)
+        two.text.cellEditor?.moveRight(nil)
+        settle()
+        XCTAssertEqual(two.text.editedCell.map { [$0.table, $0.row, $0.column] }, [1, 0, 0], "the next table's first cell")
+        two.text.cellEditor?.moveLeft(nil)
+        settle()
+        XCTAssertEqual(two.text.editedCell.map { [$0.table, $0.row, $0.column] }, [0, 1, 0], "back into the last cell of the first")
+    }
+
+    @MainActor
+    func testTheMenuOfACellPutsInAndTakesOutRowsAndColumns() throws {
+        let harness = Harness("| N | C |\n|---|---|\n| a | 1 |", height: 400, focused: true)
+        let text = harness.text
+        let point = try XCTUnwrap(cellPoint(harness, row: 1, column: 0))
+        let menu = try XCTUnwrap(text.menu(for: click(harness, at: point, right: true)))
+        XCTAssertEqual(text.cellEditor?.string, "a", "a right click opens the cell")
+        let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
+        XCTAssertEqual(Array(titles.prefix(16)), [
+            L("Bold", "加粗"), L("Italic", "斜体"), L("Strikethrough", "删除线"), L("Inline Code", "行内代码"), "-",
+            L("Insert Row Above", "在上方插入行"), L("Insert Row Below", "在下方插入行"), L("Insert Column Left", "在左侧插入列"),
+            L("Insert Column Right", "在右侧插入列"), L("Delete Row", "删除行"), L("Delete Column", "删除列"), "-",
+            L("Align Left", "左对齐"), L("Align Center", "居中对齐"), L("Align Right", "右对齐"), "-",
+        ])
+        func fire(_ title: String) {
+            guard let item = text.cellMenu(base: nil).items.first(where: { $0.title == title }) else { return XCTFail("no \(title)") }
+            _ = (item.target as AnyObject?)?.perform(item.action, with: item)
+        }
+        fire(L("Insert Column Right", "在右侧插入列"))
+        XCTAssertEqual(text.source, "| N |  | C |\n|---| --- |---|\n| a |  | 1 |")
+        XCTAssertEqual(text.editedCell?.column, 1, "the field went into the new cell")
+        typeInCell("z", in: harness)
+        XCTAssertEqual(text.source, "| N |  | C |\n|---| --- |---|\n| a | z | 1 |")
+        fire(L("Align Center", "居中对齐"))
+        XCTAssertEqual(text.source, "| N |  | C |\n|---| :-: |---|\n| a | z | 1 |", "as long as the delimiter cell was")
+        fire(L("Delete Column", "删除列"))
+        XCTAssertEqual(text.source, "| N | C |\n|---|---|\n| a | 1 |")
+        text.cellEditor?.selectAll(nil)
+        fire(L("Bold", "加粗"))
+        XCTAssertEqual(text.source, "| N | C |\n|---|---|\n| **a** | 1 |")
+        XCTAssertEqual(text.cellEditor?.string, "**a**", "the field shows the markers")
+    }
+
+    @MainActor
+    func testTheFieldFollowsItsTextWhenItChangesElsewhere() throws {
+        let harness = Harness("| N | C |\n|---|---|\n| a | 1 |", height: 400, focused: true)
+        let text = harness.text
+        text.editCell(table: 0, row: 1, column: 1, at: .end)
+        // An undo, say: the text of the cell comes back changed.
+        text.syncSource("| N | C |\n|---|---|\n| a | 12 |")
+        XCTAssertEqual(text.cellEditor?.string, "12")
+        // The cell taken away: the field closes and the page has the keyboard.
+        text.syncSource("Plain text")
+        XCTAssertNil(text.cellEditor)
+        XCTAssertTrue(harness.window.firstResponder === text)
     }
 }

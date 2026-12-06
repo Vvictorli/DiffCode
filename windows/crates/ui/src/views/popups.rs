@@ -39,6 +39,7 @@ pub fn popups(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
                     Popup::QuickOpen => 660.0,
                     Popup::FindInPath => 900.0,
                     Popup::GoToLine => 320.0,
+                    Popup::Outline => 480.0,
                     Popup::Keymap => 720.0,
                     _ => 460.0,
                 };
@@ -49,6 +50,7 @@ pub fn popups(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
                     Popup::QuickOpen => quick_open(app, ui, platform, room),
                     Popup::FindInPath => find_in_path(app, ui, platform, room),
                     Popup::GoToLine => go_to_line(app, ui, platform, room),
+                    Popup::Outline => outline(app, ui, platform, room),
                     Popup::Keymap => keymap(app, vs, ui, platform, room),
                     Popup::Settings => settings(app, vs, ui, platform, room),
                     _ => {}
@@ -669,6 +671,123 @@ fn go_to_line(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     }
 }
 
+// MARK: - Outline
+
+/// The headings of the Markdown file on screen, indented by level: typing narrows the list, Enter goes to the one
+/// picked (#42). It opens on the heading the reader is in.
+fn outline(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect) {
+    let t = ui.theme;
+    let header_h = t.s(48.0);
+    let footer_h = t.s(30.0);
+    let row_h = t.s(28.0);
+    let pad = t.s(6.0);
+    let n = app.outline.shown.len();
+    let list_h = if n == 0 { t.s(64.0) } else { (n as f32 * row_h + pad * 2.0).min(t.s(440.0)) };
+    let h = (header_h + 1.0 + list_h + 1.0 + footer_h).min(room.h);
+    let rect = Rect::new(room.x, room.y, room.w, h).snapped(ui.painter.scale());
+    panel(ui, rect);
+
+    // Keys the field leaves to the list.
+    if ui.has_focus(ids::popup_field()) {
+        if let Some((key, mods)) = ui.key() {
+            let step = match key {
+                Key::Down if mods.none() => Some(1),
+                Key::Up if mods.none() => Some(-1),
+                Key::PageDown if mods.none() => Some(10),
+                Key::PageUp if mods.none() => Some(-10),
+                _ => None,
+            };
+            if let Some(step) = step {
+                ui.consume();
+                app.move_outline_selection(step);
+            }
+        }
+    }
+
+    let header = Rect::new(rect.x, rect.y, rect.w, header_h);
+    let cy = header.center().y;
+    let icon = t.s(15.0);
+    ui.icon(Icon::TextBulletListTree, Rect::new(header.x + t.s(16.0), cy - icon / 2.0, icon, icon), t.text2);
+    let fx = header.x + t.s(16.0) + icon + t.s(10.0);
+    let field = Rect::new(fx, cy - t.s(11.0), header.right() - t.s(16.0) - fx, t.s(22.0));
+    match header_field(ui, platform, &mut app.outline.field, field, &l("Go to heading", "跳到标题"), 15.0) {
+        FieldOutcome::Changed => app.filter_outline(),
+        FieldOutcome::Submit => {
+            app.go_to_outline_entry(None);
+            return;
+        }
+        FieldOutcome::Cancel => {
+            app.dismiss_popup(true);
+            return;
+        }
+        _ => {}
+    }
+    ui.hline(rect.x, header.bottom(), rect.w, t.hairline);
+
+    let list = Rect::new(rect.x, header.bottom() + 1.0, rect.w, h - header_h - footer_h - 2.0);
+    if n == 0 {
+        let text = if app.outline.entries.is_empty() { l("No headings in this file", "这个文件里没有标题") } else { l("No heading matches", "没有匹配的标题") };
+        ui.label_with(list, &text, t.font(12.5), t.text3, Align::Center, Overflow::Ellipsis);
+    } else {
+        let content = n as f32 * row_h + pad * 2.0;
+        let o = &mut app.outline;
+        if std::mem::take(&mut o.reveal) {
+            o.scroll.reveal(pad + o.selected as f32 * row_h - pad, row_h + pad * 2.0, list.h);
+        }
+        scroll_area(ui, Id::new("outline-scroll"), list, content, &mut o.scroll);
+        let offset = o.scroll.offset;
+        // Filtered, the list is flat: what is left of a level says little.
+        let filtered = !o.field.text.trim().is_empty();
+        let top = o.entries.iter().map(|entry| entry.level).min().unwrap_or(1);
+        let mut go = None;
+        ui.clipped(list, |ui| {
+            let first = ((offset - pad) / row_h).floor().max(0.0) as usize;
+            let last = (((offset + list.h - pad) / row_h).ceil().max(0.0) as usize).min(n);
+            for i in first..last {
+                let entry = &o.entries[o.shown[i]];
+                let row = Rect::new(list.x, list.y + pad + i as f32 * row_h - offset, list.w, row_h);
+                let r = ui.interact(Id::new("outline-row").with(i), row);
+                if i == o.selected {
+                    ui.round(row.inset_xy(t.s(6.0), 0.0), t.s(7.0), t.selection);
+                } else if r.hovered {
+                    ui.round(row.inset_xy(t.s(6.0), 0.0), t.s(7.0), t.hover.alpha(0.6));
+                }
+                let indent = if filtered { 0 } else { (entry.level - top).min(5) };
+                let x = row.x + t.s(12.0) + t.s(16.0) * indent as f32;
+                let level = format!("H{}", entry.level);
+                ui.label_with(Rect::new(x, row.y, t.s(22.0), row.h), &level, t.font_w(9.5, Weight::Semibold), t.text3, Align::Left, Overflow::Clip);
+                let tx = x + t.s(28.0);
+                let major = entry.level <= 2;
+                let (title, color) = if entry.title.is_empty() {
+                    (l("(untitled)", "（无标题）"), t.text3)
+                } else {
+                    (entry.title.clone(), if major { t.text } else { t.text2 })
+                };
+                let font = if major { t.font_w(13.0, Weight::Medium) } else { t.font(13.0) };
+                ui.label_with(Rect::new(tx, row.y, (row.right() - t.s(12.0) - tx).max(0.0), row.h), &title, font, color, Align::Left, Overflow::Ellipsis);
+                if r.clicked {
+                    go = Some(i);
+                }
+            }
+        });
+        if let Some(i) = go {
+            app.go_to_outline_entry(Some(i));
+            return;
+        }
+    }
+
+    let footer = Rect::new(rect.x, rect.bottom() - footer_h, rect.w, footer_h);
+    ui.hline(rect.x, footer.y - 1.0, rect.w, t.hairline);
+    let fcy = footer.center().y;
+    let x = hint(ui, footer.x + t.s(14.0), fcy, "↑↓", &l("Navigate", "选择"));
+    hint(ui, x, fcy, "Enter", &l("Go to", "跳转"));
+    let count = app.outline.entries.len();
+    let text = if count == 1 { l("1 heading", "1 个标题") } else { lf!("{count} headings", "{count} 个标题") };
+    let font = t.font(11.0);
+    let w = ui.text_width(&text, font).ceil();
+    ui.label_with(Rect::new(footer.right() - t.s(14.0) - w, footer.y, w + 1.0, footer.h), &text, font, t.text3, Align::Left, Overflow::Clip);
+}
+
 // MARK: - Keymap
 
 fn keymap(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, room: Rect) {
@@ -800,10 +919,11 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
     if app.font_choices.is_none() {
         app.font_choices = Some(platform.monospace_families());
     }
-    // The AI command's row (#35) and the staging area's have a line under them saying what they are for.
-    let rows = if app.has_terminal() { 14.0 } else { 11.0 } + if updates { 1.0 } else { 0.0 };
+    // The AI command's row (#35), the web pictures' and the staging area's have a line under them saying what they
+    // are for.
+    let rows = if app.has_terminal() { 15.0 } else { 12.0 } + if updates { 1.0 } else { 0.0 };
     let h = t.s(48.0) + 1.0 + t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0)
-        + t.s(28.0) * 2.0
+        + t.s(28.0) * 3.0
         + if restart { t.s(32.0) } else { 0.0 }
         + if updates { t.s(32.0) } else { 0.0 };
     let rect = Rect::new(room.x, room.y, room.w, h.min(room.h)).snapped(ui.painter.scale());
@@ -925,6 +1045,18 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 app.toggle_unified();
             }
         }
+
+        let r = row(ui, &mut y, &l("Pictures from the web in Markdown", "Markdown 里的网络图片"));
+        let titles = vec![l("Names only", "只显示名称"), l("Load", "加载")];
+        let current = usize::from(app.settings.markdown_web_pictures);
+        if let Some(i) = segmented(ui, Id::new("set-web-pictures"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+            app.settings.markdown_web_pictures = i == 1;
+            app.settings.save();
+        }
+        let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+        let note = l("Loading a picture tells the server it is on that the file was opened", "加载图片时，图片所在的服务器会知道这个文件被打开了");
+        ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+        y += t.s(28.0);
 
         let r = row(ui, &mut y, &l("Commit takes", "提交的内容"));
         let titles = vec![l("Ticked files", "勾选的文件"), l("Staging area", "暂存区")];

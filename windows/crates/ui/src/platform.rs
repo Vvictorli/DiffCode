@@ -19,8 +19,25 @@ pub enum WindowCommand {
 /// Fetches a URL's body as text, from any thread (an HTTPS GET through the system's proxy settings).
 pub type HttpGet = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
+/// Fetches a URL's body as bytes (a picture of a Markdown page), from any thread: an HTTP GET through the system's
+/// proxy settings, without cookies, of 25 MB at most.
+pub type HttpBytes = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+
 /// Wakes the interface from another thread: the shell runs a frame soon after, on its own thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// What Export as PDF prints (#42): pages of one size, each painted as the interface paints.
+pub trait PdfDocument {
+    /// Lays it out on sheets of `paper` (in DIPs, 1/96 inch) with the backend that will paint it, and says how many
+    /// pages it takes.
+    fn paginate(&mut self, paper: crate::geom::Size, backend: &dyn crate::paint::Backend) -> usize;
+    /// Paints page `index` (from 0), the sheet's top left corner at 0, 0.
+    fn paint(&mut self, index: usize, painter: &mut dyn crate::paint::Painter, backend: &dyn crate::paint::Backend);
+}
+
+/// Sheets of paper in DIPs: A4, and Letter where that is what people print on.
+pub const A4: crate::geom::Size = crate::geom::Size { w: 793.7, h: 1122.5 };
+pub const LETTER: crate::geom::Size = crate::geom::Size { w: 816.0, h: 1056.0 };
 
 /// The files a file dialog offers, as its filter shows them: "DiffCode theme (*.json)".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +62,16 @@ pub trait Platform {
     fn save_file(&mut self, title: &str, name: &str, kind: &FileKind) -> Option<PathBuf> {
         let _ = (title, name, kind);
         None
+    }
+    /// The save dialog, starting in `folder` when there is one (the system's choice otherwise).
+    fn save_file_in(&mut self, title: &str, folder: Option<&Path>, name: &str, kind: &FileKind) -> Option<PathBuf> {
+        let _ = folder;
+        self.save_file(title, name, kind)
+    }
+    /// Writes `document` to a PDF file at `path` (#42).
+    fn write_pdf(&mut self, path: &Path, document: &mut dyn PdfDocument) -> Result<(), String> {
+        let _ = (path, document);
+        Err(crate::core::lang::l("PDF files can't be written here.", "这里无法写 PDF 文件。"))
     }
     /// Opens a folder in the file manager.
     fn open_folder(&mut self, path: &Path) {
@@ -89,6 +116,10 @@ pub trait Platform {
     }
     /// Fetching from the web, for the update check; None where DiffCode does not look for updates itself.
     fn http_get(&self) -> Option<HttpGet> {
+        None
+    }
+    /// Fetching pictures from the web, for Markdown pages; None where the system has no way to.
+    fn http_bytes(&self) -> Option<HttpBytes> {
         None
     }
     /// The app's icon as PNG, the size nearest `pixels` (the smallest at least that big, when there is one).

@@ -1,0 +1,12 @@
+flowchart TB
+    start([Start]) --> y1
+    subgraph outer [Outer group]
+        subgraph inner [Inner group]
+            x1 --> x2
+        end
+        y1 --> x1
+        y1 --> y2
+    end
+    x2 --> finish([Finish])
+    y2 --> finish
+    start --> inner

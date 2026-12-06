@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::editing::{self, EditContext, MdEdit, Smart};
+use super::figure;
+use super::math::MathCache;
 use super::layout::{frag_rect, frag_request, BlockLayout, DocLayout, Flow, LayoutContext, LineSource, MeasureCache, Measurer, PieceKind, TableLayout, CHIP_PADDING};
 use super::model::{BoxContent, LineLook, Marker, MdBox, MdMetrics, MdTheme, Measure, Panel, Reveal};
 use super::pictures::{PictureLoader, PictureStore};
@@ -18,7 +20,8 @@ use super::styler::{self, Styler};
 use crate::canvas::CodeCanvas;
 use crate::core::diff::{Content, HunkKind, Side};
 use crate::core::editor_session::{EditKind, Selection};
-use crate::core::markdown::{Flavor, LineKind, SpanKind};
+use crate::core::markdown::{Alignment, Flavor, LineKind, SpanKind};
+use crate::core::markdown_assets;
 use crate::core::text_editing::{self, TextPosition};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
@@ -35,6 +38,34 @@ const MARGIN: f32 = 28.0;
 const TOP: f32 = 30.0;
 const BOTTOM: f32 = 40.0;
 
+/// The cell of a table the caret is in, for the page's menu (#42).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableSpot {
+    pub row: usize,
+    pub column: usize,
+    pub columns: usize,
+    pub alignment: Alignment,
+}
+
+/// What the page's menu does to a table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableChange {
+    RowAbove,
+    RowBelow,
+    ColumnLeft,
+    ColumnRight,
+    DeleteRow,
+    DeleteColumn,
+    Align(Alignment),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CellStep {
+    Next,
+    Back,
+    Down,
+}
+
 /// What the view has to tell whoever shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MdAction {
@@ -48,6 +79,8 @@ pub enum MdAction {
     Scrolled,
     /// Ctrl+wheel: a size up or down.
     Zoom(i32),
+    /// A right click, at a place of the window: the link under it, as written, if there is one.
+    ContextMenu { at: Point, link: Option<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +109,8 @@ pub struct MarkdownView {
     styler: Styler,
     layout: DocLayout,
     measures: MeasureCache,
+    /// The text of the formulas on the page.
+    math: MathCache,
     pictures: PictureStore,
     /// The canvas's document and edit counts the text was read at.
     stamp: Option<(u64, u64)>,
@@ -109,6 +144,8 @@ pub struct MarkdownView {
     pending_top: Option<(usize, f32)>,
     /// A line to bring into view once the text is laid out.
     pending_line: Option<usize>,
+    /// A line to put near the top of what shows (a heading picked in the outline).
+    pending_near_top: Option<usize>,
     /// The match Find was at when it was last looked at here, to follow it when it moves.
     seen_match: Option<(usize, u64)>,
     bounds: Rect,
@@ -144,6 +181,7 @@ impl MarkdownView {
             styler: Styler::new(MdTheme::of(theme), MdMetrics::new(theme.code_size)),
             layout: DocLayout::default(),
             measures: MeasureCache::default(),
+            math: MathCache::default(),
             pictures: PictureStore::default(),
             stamp: None,
             text_revision: 0,
@@ -166,6 +204,7 @@ impl MarkdownView {
             reveal_pending: false,
             pending_top: None,
             pending_line: None,
+            pending_near_top: None,
             seen_match: None,
             bounds: Rect::default(),
             column_x: 0.0,
@@ -191,12 +230,26 @@ impl MarkdownView {
         self.reveal_pending = false;
         self.pending_top = None;
         self.pending_line = None;
+        self.pending_near_top = None;
         self.seen_match = None;
         self.stamp = None;
     }
 
     fn text(&self) -> &str {
         self.styler.text()
+    }
+
+    /// Where a commit's version reads its pictures from, how pictures on the web are fetched (None: they are not),
+    /// and what wakes the interface when one read in the background arrives.
+    pub fn set_picture_sources(&mut self, revision: Option<super::pictures::Revision>, web: Option<crate::platform::HttpBytes>, waker: Option<crate::platform::Waker>) {
+        if self.pictures.set_sources(revision, web, waker) {
+            self.pictures_revision += 1;
+        }
+    }
+
+    /// The text shown and how it was read.
+    pub fn document(&self) -> (&str, &crate::core::markdown::MarkdownDocument) {
+        (self.styler.text(), self.styler.doc())
     }
 
     pub fn selection(&self) -> Range<usize> {
@@ -332,12 +385,15 @@ impl MarkdownView {
         let reveal = if self.drag.is_some() {
             self.reveal.clone()
         } else if focused && self.editable && self.placed {
-            Reveal::at(self.selection())
+            Reveal::editing(self.selection())
         } else if let Some(found) = self.found.clone() {
             Reveal::at(found)
         } else {
             Reveal::default()
         };
+        if self.pictures.take_arrivals() {
+            self.pictures_revision += 1;
+        }
         if self.pictures_checked.elapsed() > Duration::from_secs(2) {
             self.pictures_checked = Instant::now();
             if self.pictures.any_changed() {
@@ -355,9 +411,112 @@ impl MarkdownView {
         self.reveal = reveal;
         let metrics = *self.styler.metrics();
         let mut loader = PictureLoader { store: &mut self.pictures, backend: ui.backend };
-        let mut cx = LayoutContext { backend: ui.backend, measures: &mut self.measures, pictures: &mut loader, metrics: &metrics };
+        let mut cx = LayoutContext { backend: ui.backend, measures: &mut self.measures, pictures: &mut loader, metrics: &metrics, math: &mut self.math };
         self.layout.update(&mut self.styler, &self.reveal, self.column_w, &mut cx);
         self.laid = Some(laid);
+    }
+
+    // MARK: Printing
+
+    /// For printing (#42): `text` laid out in `column`, as it reads (no caret, nothing found, no change marked), in
+    /// the look of `ui`'s theme.
+    pub fn lay_out_for_print(&mut self, ui: &mut Ui, text: &str, column: Rect) {
+        self.set_look(ui.theme);
+        if text != self.text() {
+            self.styler.set_text(Arc::from(text));
+            self.text_revision += 1;
+        }
+        self.editable = false;
+        self.placed = false;
+        self.bounds = column;
+        self.column_x = column.x;
+        self.column_w = column.w.floor();
+        self.ensure_layout(ui, false);
+    }
+
+    /// Where the pages break, as parts of the layout's height of `height` at most: between blocks, a heading kept
+    /// with what follows it, and between the rows of a block that a page cannot hold. A page starts below the room
+    /// its first block leaves above itself.
+    pub fn page_parts(&self, height: f32) -> Vec<Range<f32>> {
+        let layout = &self.layout;
+        let total = layout.height();
+        let (_, doc) = self.document();
+        let kind = |block: usize| doc.lines.get(layout.first_lines[block]).map(|l| &l.kind);
+        let mut parts = Vec::new();
+        let mut start = 0.0f32;
+        while start < total - 0.5 && height > 1.0 {
+            let limit = start + height;
+            if limit >= total {
+                parts.push(start..total);
+                break;
+            }
+            let mut cut = start;
+            let mut last_whole = None;
+            for (b, block) in layout.blocks.iter().enumerate() {
+                let top = layout.tops[b];
+                let bottom = top + block.height;
+                if bottom <= start + 0.5 {
+                    continue;
+                }
+                if bottom <= limit {
+                    cut = bottom;
+                    last_whole = Some(b);
+                    continue;
+                }
+                if block.height > height || top <= start + 0.5 {
+                    // As many of its rows as the page holds.
+                    for row in &block.flow.rows {
+                        let row_bottom = top + row.top + row.height;
+                        if row_bottom <= limit && row_bottom > cut {
+                            cut = row_bottom;
+                        }
+                    }
+                    last_whole = None;
+                }
+                break;
+            }
+            // A heading at the foot of a page goes over with what it heads (blank lines after it go along).
+            let mut b = last_whole;
+            while let Some(index) = b {
+                match kind(index) {
+                    Some(LineKind::Blank) if index > 0 => b = Some(index - 1),
+                    Some(LineKind::Heading { .. } | LineKind::SetextUnderline { .. }) => {
+                        let first = (0..=index).rev().take_while(|&i| matches!(kind(i), Some(LineKind::Heading { .. } | LineKind::SetextUnderline { .. }))).last().unwrap_or(index);
+                        if layout.tops[first] > start + 0.5 {
+                            cut = layout.tops[first];
+                        }
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            if cut <= start + 0.5 {
+                cut = limit;
+            }
+            parts.push(start..cut);
+            // The next page starts with its first block's text, not the room above it.
+            let next = layout.block_at(cut + 0.01);
+            let gap = if layout.tops.get(next).is_some_and(|&top| (top - cut).abs() < 0.5) { layout.blocks[next].look().gap_before } else { 0.0 };
+            start = cut + gap.min(height / 4.0);
+        }
+        if parts.is_empty() {
+            parts.push(0.0..total.max(1.0));
+        }
+        parts
+    }
+
+    /// Paints the part `part` of the layout (a page's) with its top at the top of `column`, inside `clip`.
+    pub fn draw_part(&mut self, ui: &mut Ui, column: Rect, part: Range<f32>, clip: Rect) {
+        self.bounds = Rect::new(column.x, column.y, column.w, part.end - part.start);
+        self.column_x = column.x;
+        self.scroll.offset = part.start + TOP;
+        let canvas = CodeCanvas::new();
+        ui.clipped(clip, |ui| self.draw(ui, false, &canvas));
+    }
+
+    /// The file a picture's reference names, on this computer (or read for it), if there is one.
+    pub fn picture_file(&self, reference: &str) -> Option<PathBuf> {
+        self.pictures.resolve(reference)
     }
 
     // MARK: Places
@@ -407,12 +566,25 @@ impl MarkdownView {
         self.pending_line = Some(line);
     }
 
+    /// Puts a line near the top of what shows, with the caret at its start when asked: where a heading picked in
+    /// the outline goes.
+    pub fn show_line_near_top(&mut self, line: usize, with_caret: bool) {
+        self.reveal_line(line, with_caret);
+        self.pending_line = None;
+        self.pending_near_top = Some(line);
+    }
+
     fn apply_pending_scroll(&mut self) {
         let view = self.bounds.h;
         if let Some((line, fraction)) = self.pending_top.take() {
             if self.layout.line_count() > 0 {
                 let rect = self.layout.line_rect(line);
                 self.scroll.offset = if line == 0 && fraction <= 0.0 { 0.0 } else { TOP + rect.y + rect.h * fraction };
+            }
+        }
+        if let Some(line) = self.pending_near_top.take() {
+            if self.layout.line_count() > 0 {
+                self.scroll.offset = (TOP + self.layout.line_rect(line).y - view * 0.08).max(0.0);
             }
         }
         if let Some(line) = self.pending_line.take() {
@@ -433,8 +605,20 @@ impl MarkdownView {
     /// Keeps a place out of the markers before a line's text, which are not shown.
     /// `from`: where it was before, for a move made with the keyboard; `on_line`: the move stays on its line.
     fn snapped(&self, offset: usize, from: Option<usize>, on_line: bool, is_range_end: bool) -> usize {
-        let doc = self.styler.doc();
         let offset = offset.min(self.text().len());
+        if let Some(snapped) = self.snapped_in_table(offset, from) {
+            // Out of the table onto the line past it: that place is snapped in turn, into the next table's cell or the
+            // source of a formula drawn there.
+            let block = |at: usize| self.layout.table_at(at).map(|(block, _, _)| block);
+            if block(snapped) != block(offset) {
+                return self.snapped_in_table(snapped, from).or_else(|| self.snapped_in_figure(snapped, from)).unwrap_or(snapped);
+            }
+            return snapped;
+        }
+        if let Some(snapped) = self.snapped_in_figure(offset, from) {
+            return snapped;
+        }
+        let doc = self.styler.doc();
         if doc.lines.is_empty() {
             return 0;
         }
@@ -449,6 +633,94 @@ impl MarkdownView {
             return start - 1;
         }
         content
+    }
+
+    /// The source of a formula or a diagram drawn in place of its block (#42) that `offset` is on: from the start of
+    /// its first line between the fences to the end of its last (the end of the opening fence when it has none).
+    fn figure_at(&self, offset: usize) -> Option<Range<usize>> {
+        let doc = self.styler.doc();
+        let (code, lines) = self.drawn_lines(doc.line_index(offset))?;
+        let mut source = doc.lines[lines.start..lines.end.min(doc.lines.len())].iter().filter(|line| line.kind == LineKind::Code(code));
+        let first = source.next();
+        let last = source.next_back().or(first);
+        Some(match (first, last) {
+            (Some(first), Some(last)) => first.content_start.min(first.range.end)..last.range.end,
+            _ => {
+                let end = doc.lines[lines.start].range.end;
+                end..end
+            }
+        })
+    }
+
+    /// The block of code line `line` is in, and its lines, when a formula or a diagram is drawn in its place (#42):
+    /// its first line's block holds the figure.
+    fn drawn_lines(&self, line: usize) -> Option<(usize, Range<usize>)> {
+        let doc = self.styler.doc();
+        let code = match doc.lines.get(line)?.kind {
+            LineKind::FenceOpen(code) | LineKind::Code(code) | LineKind::FenceClose(code) => code,
+            _ => return None,
+        };
+        let lines = doc.code_blocks.get(code)?.lines.clone();
+        let block = self.layout.first_lines.binary_search(&lines.start).ok()?;
+        let drawn = self.layout.blocks.get(block)?.flow.pieces.iter().any(|piece| matches!(piece.kind, PieceKind::Figure(_)));
+        drawn.then_some((code, lines))
+    }
+
+    /// Takes a place on a formula or a diagram into its source, which then shows (#42): coming from before it, the
+    /// start of the source; from after it, or clicked, the end.
+    fn snapped_in_figure(&self, offset: usize, from: Option<usize>) -> Option<usize> {
+        let source = self.figure_at(offset)?;
+        Some(match from {
+            Some(from) if from < offset => source.start,
+            _ => source.end,
+        })
+    }
+
+    /// Keeps a place in a table drawn as one in a cell's text (#42): past a cell's end it goes on at the next cell's
+    /// start, before a cell's start back at the end of the one before, and past the first or last cell out of the
+    /// table. None for a place in a cell, or not in such a table.
+    fn snapped_in_table(&self, offset: usize, from: Option<usize>) -> Option<usize> {
+        let (block, _, table) = self.layout.table_at(offset)?;
+        let start = self.layout.starts[block];
+        let at = offset - start;
+        let cells: Vec<Range<usize>> = table.text_cells().map(|(_, _, source)| source).collect();
+        if cells.iter().any(|cell| cell.start <= at && at <= cell.end) {
+            return None;
+        }
+        let (first, last, length) = (start + table.bytes.start, start + table.bytes.end, self.text().len());
+        Some(if from.is_some_and(|from| from > offset) {
+            match cells.iter().rev().find(|cell| cell.end < at) {
+                Some(cell) => start + cell.end,
+                None => match self.text_past_table(block, false) {
+                    Some(line) => line,
+                    None if first > 0 => first - 1,
+                    None => cells.first().map_or(offset, |cell| start + cell.start),
+                },
+            }
+        } else {
+            match cells.iter().find(|cell| cell.start > at) {
+                Some(cell) => start + cell.start,
+                None => match self.text_past_table(block, true) {
+                    Some(line) => line,
+                    None if last < length => last + 1,
+                    None => cells.last().map_or(offset, |cell| start + cell.end),
+                },
+            }
+        })
+    }
+
+    /// The table block `block` draws, its lines, and where the nearest line with text after it starts (`down`) or the
+    /// one before it ends: a line right next to a table would be one of its rows, so the caret leaving it goes past
+    /// the blank lines by it (#42).
+    fn text_past_table(&self, block: usize, down: bool) -> Option<usize> {
+        let doc = self.styler.doc();
+        let first = self.layout.first_lines[block];
+        let lines = doc.tables.iter().find(|t| t.lines.contains(&first))?.lines.clone();
+        if down {
+            doc.lines[lines.end..].iter().find(|line| line.kind != LineKind::Blank).map(|line| line.text_start())
+        } else {
+            doc.lines[..lines.start].iter().rev().find(|line| line.kind != LineKind::Blank).map(|line| line.range.end)
+        }
     }
 
     /// Moves the caret, or with `select` only the end of the selection it is at.
@@ -522,6 +794,9 @@ impl MarkdownView {
         if self.layout.blocks.is_empty() {
             return (0, 0);
         }
+        if let Some(ends) = self.layout.table_row_ends(self.head) {
+            return ends;
+        }
         let (block, row) = self.layout.row_of(self.head);
         let bytes = self.layout.row_bytes(block, row);
         let flow = &self.layout.blocks[block].flow;
@@ -539,7 +814,16 @@ impl MarkdownView {
         }
         let place = self.layout.caret(self.head);
         let x = *self.goal_x.get_or_insert(place.x);
-        let (mut block, mut row) = self.layout.row_of(self.head);
+        let down = rows > 0;
+        // In a table drawn as one, its cells' rows come first (#42).
+        if let Some(target) = self.layout.table_step(self.head, x, down) {
+            return target;
+        }
+        let from_table = self.layout.table_at(self.head).is_some();
+        let (mut block, mut row) = match self.layout.table_at(self.head) {
+            Some((block, _, _)) => (block, if down { self.layout.blocks[block].flow.rows.len().saturating_sub(1) } else { 0 }),
+            None => self.layout.row_of(self.head),
+        };
         let mut left = rows.unsigned_abs();
         while left > 0 {
             if rows < 0 {
@@ -562,8 +846,248 @@ impl MarkdownView {
             }
             left -= 1;
         }
+        // Out of a table: past the blank lines by it, onto text (#42). What is typed on a blank line right after a
+        // table is one of its rows.
+        if from_table {
+            let doc = self.styler.doc();
+            while doc.lines.get(self.layout.first_lines[block]).is_some_and(|line| line.kind == LineKind::Blank) {
+                let has_rows = |b: &usize| !self.layout.blocks[*b].flow.rows.is_empty();
+                let next = if down { (block + 1..self.layout.blocks.len()).find(has_rows) } else { (0..block).rev().find(has_rows) };
+                let Some(next) = next else { break };
+                block = next;
+                row = if down { 0 } else { self.layout.blocks[block].flow.rows.len() - 1 };
+            }
+        }
+        // Into a table from above or below: its first row, or its last.
+        if let Some(target) = self.layout.table_entry(block, x, down) {
+            return target;
+        }
         let found = &self.layout.blocks[block].flow.rows[row];
         self.layout.offset_at(Point::new(x, self.layout.tops[block] + found.top + found.height / 2.0))
+    }
+
+    // MARK: Tables (#42)
+
+    /// Down (or right) out of the last row of a table with nothing but blank lines after it, or up (left) out of the
+    /// first with nothing but blank lines before it: two blank lines are made there and the caret goes past them, out
+    /// of the table, as on the Mac. A line of text right next to a table would be one of its rows.
+    fn room_past_table(&mut self, canvas: &mut CodeCanvas, down: bool, sideways: bool) -> bool {
+        if !self.editable || !self.selection().is_empty() {
+            return false;
+        }
+        let Some((block, _, _)) = self.layout.table_at(self.head) else { return false };
+        if sideways {
+            // A cell past this one: the move goes there. (With nothing past the table, it stays where it is.)
+            let next = if down { self.character_after(self.head) } else { self.character_before(self.head) };
+            let next = self.snapped(next, Some(self.head), false, false);
+            if next != self.head && self.layout.table_at(next).is_some_and(|(found, _, _)| found == block) {
+                return false;
+            }
+        } else {
+            let place = self.layout.caret(self.head);
+            let x = *self.goal_x.get_or_insert(place.x);
+            // A row past this one: the move goes there.
+            if self.layout.table_step(self.head, x, down).is_some() {
+                return false;
+            }
+        }
+        if self.text_past_table(block, down).is_some() {
+            return false;
+        }
+        let doc = self.styler.doc();
+        let first = self.layout.first_lines[block];
+        let Some(lines) = doc.tables.iter().find(|t| t.lines.contains(&first)).map(|t| t.lines.clone()) else { return false };
+        let past = if down { lines.end..doc.lines.len() } else { 0..lines.start };
+        let missing = 2usize.saturating_sub(past.len());
+        let length = self.text().len();
+        let edit = if down {
+            MdEdit { range: length..length, text: "\n".repeat(missing), selection: length + missing..length + missing }
+        } else {
+            MdEdit { range: 0..0, text: "\n".repeat(missing), selection: 0..0 }
+        };
+        self.apply(canvas, edit)
+    }
+
+    /// The cell of a table drawn as one that a place is in (its text's ends included): the table, row, column, and
+    /// the cell's text.
+    fn cell_at(&self, offset: usize) -> Option<(usize, usize, usize, Range<usize>)> {
+        self.layout.table_at(offset)?;
+        let doc = self.styler.doc();
+        let table = match doc.lines.get(doc.line_index(offset))?.kind {
+            LineKind::TableHeader(table) | LineKind::TableDelimiter(table) | LineKind::TableRow { table, .. } => table,
+            _ => return None,
+        };
+        let info = doc.tables.get(table)?;
+        info.rows.iter().enumerate().find_map(|(row, cells)| {
+            cells.iter().position(|cell| cell.start <= offset && offset <= cell.end).map(|column| (table, row, column, cells[column].clone()))
+        })
+    }
+
+    /// The cell the whole selection is in.
+    fn selection_cell(&self) -> Option<(usize, usize, usize, Range<usize>)> {
+        let selection = self.selection();
+        self.cell_at(selection.start).filter(|cell| selection.end <= cell.3.end)
+    }
+
+    /// Whether the text before `at` ends with a backslash that escapes what comes next.
+    fn escapes_next(&self, at: usize) -> bool {
+        self.text().as_bytes()[..at].iter().rev().take_while(|b| **b == b'\\').count() % 2 == 1
+    }
+
+    /// What replaces a selection that reaches over cells of one table drawn as one: what it holds of their text
+    /// taken out, `put` in the first of them, the pipes and lines kept. None for a selection not like that.
+    fn over_cells(&self, put: &str) -> Option<MdEdit> {
+        let selection = self.selection();
+        if selection.is_empty() || self.selection_cell().is_some() {
+            return None;
+        }
+        let (block, _, table) = self.layout.table_at(selection.start)?;
+        let start = self.layout.starts[block];
+        if selection.end > start + table.bytes.end {
+            return None;
+        }
+        let mut text = String::new();
+        let (mut at, mut caret) = (selection.start, None);
+        for (_, _, cell) in table.text_cells() {
+            let cell = start + cell.start..start + cell.end;
+            if cell.end < selection.start || cell.start > selection.end {
+                continue;
+            }
+            let (from, to) = (cell.start.max(selection.start), cell.end.min(selection.end));
+            if from > at {
+                text.push_str(&self.text()[at..from]);
+            }
+            if caret.is_none() {
+                text.push_str(put);
+                caret = Some(selection.start + text.len());
+            }
+            at = at.max(to);
+        }
+        if at < selection.end {
+            text.push_str(&self.text()[at..selection.end]);
+        }
+        let caret = caret.unwrap_or(selection.start);
+        Some(MdEdit { range: selection, text, selection: caret..caret })
+    }
+
+    /// Typed or pasted text put into the cell the selection is in, or over the cells it reaches. Whether it was.
+    fn put_in_cells(&mut self, canvas: &mut CodeCanvas, text: &str) -> bool {
+        let selection = self.selection();
+        if let Some(edit) = self.over_cells(&editing::cell_text(text, false)) {
+            self.apply(canvas, edit);
+            return true;
+        }
+        let Some((_, _, _, cell)) = self.selection_cell() else { return false };
+        let text = editing::cell_text(text, self.escapes_next(selection.start));
+        if cell.is_empty() && selection.is_empty() {
+            if let Some(edit) = editing::into_empty_cell(self.context(&selection), cell.start, &text) {
+                self.apply(canvas, edit);
+                return true;
+            }
+        }
+        let wrapped = editing::wrap_selection(self.context(&selection), &text);
+        if !self.smart(canvas, wrapped) {
+            self.insert(canvas, &text);
+        }
+        true
+    }
+
+    /// Keys that work on the cells of a table drawn as one. Whether the key was taken.
+    fn table_key(&mut self, command: &EditCommand, canvas: &mut CodeCanvas) -> bool {
+        let selection = self.selection();
+        if matches!(command, EditCommand::Backspace { .. } | EditCommand::Delete { .. }) {
+            if let Some(edit) = self.over_cells("") {
+                self.apply(canvas, edit);
+                return true;
+            }
+        }
+        let Some((table, row, column, cell)) = self.selection_cell() else { return false };
+        match *command {
+            // A cell's text ends where it does: its pipes are never taken away.
+            EditCommand::Backspace { word } if selection.is_empty() => {
+                let head = self.head;
+                if head > cell.start {
+                    let target = if word { self.word_before(head) } else { self.character_before(head) }.max(cell.start);
+                    self.apply(canvas, MdEdit { range: target..head, text: String::new(), selection: target..target });
+                }
+            }
+            EditCommand::Delete { word } if selection.is_empty() => {
+                let head = self.head;
+                if head < cell.end {
+                    let target = if word { self.word_after(head) } else { self.character_after(head) }.min(cell.end);
+                    self.apply(canvas, MdEdit { range: head..target, text: String::new(), selection: head..head });
+                }
+            }
+            EditCommand::Tab { back } => self.step_cell(canvas, table, row, column, if back { CellStep::Back } else { CellStep::Next }),
+            EditCommand::Newline => self.step_cell(canvas, table, row, column, CellStep::Down),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Tab, Shift+Tab and Return in a cell: the next cell, the one before, the one below. Past the last row a new
+    /// row is made for Tab and Return.
+    fn step_cell(&mut self, canvas: &mut CodeCanvas, table: usize, row: usize, column: usize, step: CellStep) {
+        let Some(info) = self.styler.doc().tables.get(table).cloned() else { return };
+        let shown: Vec<usize> = match self.layout.table_at(self.head) {
+            Some((_, _, layout)) => (0..info.rows.len()).filter(|r| layout.rows.get(*r).is_some_and(|h| *h > 0.0)).collect(),
+            None => (0..info.rows.len()).collect(),
+        };
+        let last_of = |r: usize| info.rows[r].len().saturating_sub(1);
+        let target = match step {
+            CellStep::Next if column + 1 < info.rows[row].len() => Some((row, column + 1)),
+            CellStep::Next => shown.iter().find(|r| **r > row).map(|r| (*r, 0)),
+            CellStep::Back if column > 0 => Some((row, column - 1)),
+            CellStep::Back => shown.iter().rev().find(|r| **r < row).map(|r| (*r, last_of(*r))),
+            CellStep::Down => shown.iter().find(|r| **r > row).map(|r| (*r, column.min(last_of(*r)))),
+        };
+        match target {
+            Some((r, c)) => {
+                if let Some(cell) = info.rows[r].get(c) {
+                    self.goal_x = None;
+                    self.move_to(canvas, cell.end, false, false, true);
+                }
+            }
+            None if step != CellStep::Back => {
+                let selection = self.selection();
+                let column = if step == CellStep::Down { column } else { 0 };
+                if let Some(edit) = editing::table_insert_row(self.context(&selection), table, info.rows.len() - 1, column) {
+                    self.apply(canvas, edit);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The cell of a table the caret is in, for the page's menu: what can be done to the table there.
+    pub fn table_spot(&self) -> Option<TableSpot> {
+        if !self.editable {
+            return None;
+        }
+        let (table, row, column, _) = self.cell_at(self.head)?;
+        let info = &self.styler.doc().tables[table];
+        Some(TableSpot { row, column, columns: info.alignments.len(), alignment: info.alignments.get(column).copied().unwrap_or(Alignment::None) })
+    }
+
+    /// Changes the table the caret is in: rows and columns put in and taken out, a column aligned.
+    pub fn change_table(&mut self, canvas: &mut CodeCanvas, change: TableChange) -> bool {
+        if !self.editable || canvas.has_composition() {
+            return false;
+        }
+        let Some((table, row, column, _)) = self.cell_at(self.head) else { return false };
+        let selection = self.selection();
+        let cx = self.context(&selection);
+        let edit = match change {
+            TableChange::RowAbove if row > 0 => editing::table_insert_row(cx, table, row - 1, column),
+            TableChange::RowAbove => None,
+            TableChange::RowBelow => editing::table_insert_row(cx, table, row, column),
+            TableChange::ColumnLeft => editing::table_insert_column(cx, table, row, column, false),
+            TableChange::ColumnRight => editing::table_insert_column(cx, table, row, column, true),
+            TableChange::DeleteRow => editing::table_delete_row(cx, table, row, column),
+            TableChange::DeleteColumn => editing::table_delete_column(cx, table, row, column),
+            TableChange::Align(alignment) => editing::table_align(cx, table, column, alignment),
+        };
+        edit.is_some_and(|edit| self.apply(canvas, edit))
     }
 
     // MARK: Changing the text
@@ -612,6 +1136,32 @@ impl MarkdownView {
     }
 
     /// Replaces the selection, the caret going after what replaced it.
+    /// Whether a place of the window is on the page.
+    pub fn contains(&self, at: Point) -> bool {
+        self.bounds.contains(at)
+    }
+
+    /// Picture files dropped on the page at a place of the window: the Markdown that shows them goes in there.
+    /// Returns whether they were taken (they are pictures, and the page can be typed in).
+    pub fn drop_pictures(&mut self, canvas: &mut CodeCanvas, files: &[std::path::PathBuf], at: Point) -> bool {
+        if !self.editable || files.is_empty() || !files.iter().all(|file| markdown_assets::is_picture(file)) || self.layout.blocks.is_empty() {
+            return false;
+        }
+        let offset = self.layout.offset_at(self.in_layout(at));
+        self.put_pictures(canvas, files, None, Some(offset))
+    }
+
+    /// Puts pictures where `markdown_assets` places them and the Markdown that shows them at `offset` (the
+    /// selection when None).
+    fn put_pictures(&mut self, canvas: &mut CodeCanvas, files: &[std::path::PathBuf], png: Option<&[u8]>, offset: Option<usize>) -> bool {
+        let (Some(folder), root) = self.pictures.place() else { return false };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let Some(markdown) = markdown_assets::place(files, png, folder, root, now) else { return false };
+        let range = offset.map_or_else(|| self.selection(), |at| at..at);
+        let caret = range.start + markdown.len();
+        self.apply(canvas, MdEdit { range, text: markdown, selection: caret..caret })
+    }
+
     fn insert(&mut self, canvas: &mut CodeCanvas, text: &str) -> bool {
         let range = self.selection();
         let caret = range.start + text.len();
@@ -694,6 +1244,9 @@ impl MarkdownView {
         if typed.is_empty() {
             return true;
         }
+        if self.put_in_cells(canvas, &typed) {
+            return true;
+        }
         let selection = self.selection();
         let wrapped = editing::wrap_selection(self.context(&selection), &typed);
         if !self.smart(canvas, wrapped) {
@@ -709,6 +1262,16 @@ impl MarkdownView {
         if !canvas.has_composition() {
             if text.is_empty() {
                 return false;
+            }
+            // In an empty cell the composition goes in after the space that follows its pipe, not against the pipe
+            // after it (#42).
+            if let Some((_, _, _, cell)) = self.selection_cell().filter(|c| c.3.is_empty() && self.anchor == self.head) {
+                let bytes = self.text().as_bytes();
+                let spaces = bytes[..cell.start].iter().rev().take_while(|b| **b == b' ' || **b == b'\t').count();
+                if spaces >= 2 && bytes.get(cell.start - spaces - 1) == Some(&b'|') {
+                    self.head = cell.start - spaces + 1;
+                    self.anchor = self.head;
+                }
             }
             let selection = self.canvas_selection();
             canvas.set_selection(selection.anchor, selection.head);
@@ -754,14 +1317,27 @@ impl MarkdownView {
                     self.actions.push(MdAction::Scrolled);
                     return true;
                 }
+                // A row below the one the caret is in (#42).
+                Key::Enter if self.selection_cell().is_some() => {
+                    self.change_table(canvas, TableChange::RowBelow);
+                    return true;
+                }
                 _ => {}
             }
         }
         let Some(command) = EditCommand::from_key(key, mods) else { return false };
+        if self.table_key(&command, canvas) {
+            if !matches!(command, EditCommand::Up { .. } | EditCommand::Down { .. }) {
+                self.goal_x = None;
+            }
+            return true;
+        }
         if !matches!(command, EditCommand::Up { .. } | EditCommand::Down { .. } | EditCommand::PageUp { .. } | EditCommand::PageDown { .. }) {
             self.goal_x = None;
         }
         match command {
+            EditCommand::Left { word, select } if !word && !select && selection.is_empty() && self.room_past_table(canvas, false, true) => {}
+            EditCommand::Right { word, select } if !word && !select && selection.is_empty() && self.room_past_table(canvas, true, true) => {}
             EditCommand::Left { word, select } => {
                 let target = if !select && !selection.is_empty() && !word {
                     selection.start
@@ -783,12 +1359,16 @@ impl MarkdownView {
                 self.move_to(canvas, target, select, true, false);
             }
             EditCommand::Up { select } => {
-                let target = self.vertical_target(-1);
-                self.move_to(canvas, target, select, true, true);
+                if select || !self.room_past_table(canvas, false, false) {
+                    let target = self.vertical_target(-1);
+                    self.move_to(canvas, target, select, true, true);
+                }
             }
             EditCommand::Down { select } => {
-                let target = self.vertical_target(1);
-                self.move_to(canvas, target, select, true, true);
+                if select || !self.room_past_table(canvas, true, false) {
+                    let target = self.vertical_target(1);
+                    self.move_to(canvas, target, select, true, true);
+                }
             }
             EditCommand::Home { select } => {
                 let target = self.row_ends().0;
@@ -886,6 +1466,22 @@ impl MarkdownView {
         true
     }
 
+    pub fn select_all(&mut self, canvas: &mut CodeCanvas) {
+        self.anchor = 0;
+        self.head = self.text().len();
+        self.selection_moved(canvas);
+    }
+
+    /// Puts `marker` around the selection, or takes it away (bold, italic and the like from a menu).
+    pub fn format(&mut self, canvas: &mut CodeCanvas, kind: SpanKind, marker: &str) {
+        if !self.editable || canvas.has_composition() {
+            return;
+        }
+        let selection = self.selection();
+        let toggled = editing::toggle(self.context(&selection), kind, marker);
+        self.smart(canvas, toggled);
+    }
+
     pub fn copy(&mut self, clipboard: &mut dyn Clipboard) {
         if let Some(text) = self.selected_text() {
             clipboard.set(&text);
@@ -895,7 +1491,13 @@ impl MarkdownView {
     pub fn cut(&mut self, canvas: &mut CodeCanvas, clipboard: &mut dyn Clipboard) {
         if self.editable && !self.selection().is_empty() && !canvas.has_composition() {
             self.copy(clipboard);
-            self.delete(canvas, |_, at| at);
+            // Over cells of a table their text goes, the table stays.
+            match self.over_cells("") {
+                Some(edit) => {
+                    self.apply(canvas, edit);
+                }
+                None => self.delete(canvas, |_, at| at),
+            }
         }
     }
 
@@ -904,8 +1506,24 @@ impl MarkdownView {
         if !self.editable || canvas.has_composition() {
             return;
         }
+        // Picture files copied in the file manager, or a picture itself (a screenshot) with no text beside it.
+        let files = clipboard.files();
+        if !files.is_empty() {
+            if files.iter().all(|file| markdown_assets::is_picture(file)) && self.put_pictures(canvas, &files, None, None) {
+                return;
+            }
+        } else if clipboard.get().is_none_or(|t| t.is_empty()) {
+            if let Some(png) = clipboard.image() {
+                self.put_pictures(canvas, &[], Some(&png), None);
+            }
+            return;
+        }
         let Some(pasted) = clipboard.get().filter(|t| !t.is_empty()) else { return };
         let pasted = pasted.replace("\r\n", "\n").replace('\r', "\n");
+        // Into a cell of a table: on its one line, its pipes escaped.
+        if self.put_in_cells(canvas, &pasted) {
+            return;
+        }
         let selection = self.selection();
         let link = editing::paste_link(self.context(&selection), &pasted);
         if !self.smart(canvas, link) {
@@ -938,6 +1556,24 @@ impl MarkdownView {
 
     fn handle_mouse(&mut self, ui: &mut Ui, id: Id, r: &crate::ui::Response, canvas: &mut CodeCanvas) {
         let p = self.in_layout(ui.mouse());
+        if r.secondary {
+            ui.focus(id);
+            if !self.layout.blocks.is_empty() {
+                // As in other editors, a right click outside the selection moves the caret there first.
+                let offset = self.layout.offset_at(p);
+                let selection = self.selection();
+                if selection.is_empty() || offset < selection.start || offset > selection.end {
+                    self.anchor = offset;
+                    self.head = offset;
+                    self.goal_x = None;
+                    self.selection_moved(canvas);
+                }
+            }
+            let link = self.link_at(p).map(|link| link.to_string());
+            self.actions.push(MdAction::ContextMenu { at: ui.mouse(), link });
+            ui.consume();
+            return;
+        }
         if r.hovered && self.drag.is_none() {
             let block = if self.layout.blocks.is_empty() { None } else { Some(self.layout.block_at(p.y.max(0.0))) };
             let over_tick = self.editable && block.and_then(|b| self.tick_box(b, ui.backend)).is_some_and(|b| b.inset(-3.0).contains(p));
@@ -964,27 +1600,6 @@ impl MarkdownView {
                 self.toggle_task(canvas, self.layout.first_lines[block]);
                 return;
             }
-            // A click in a table goes to the cell's source, which shows while the caret is in the table.
-            let cell = self.layout.frag_at(p).and_then(|hit| match &hit.piece.kind {
-                PieceKind::Table(table) => table.cell_at(Point::new(p.x - hit.rect.x, p.y - hit.rect.y)).map(|cell| (hit.block, cell)),
-                _ => None,
-            });
-            if let (true, Some((block, (row, column)))) = (self.editable, cell) {
-                let line = self.layout.first_lines[block];
-                let target = match self.styler.doc().lines.get(line).map(|l| &l.kind) {
-                    Some(LineKind::TableHeader(table)) => self.styler.doc().tables.get(*table).and_then(|t| t.rows.get(row)).map(|cells| match cells.get(column) {
-                        Some(cell) => cell.start,
-                        None => cells.last().map_or(0, |c| c.end),
-                    }),
-                    _ => None,
-                };
-                if let Some(target) = target {
-                    self.anchor = target;
-                    self.head = target;
-                    self.selection_moved(canvas);
-                    return;
-                }
-            }
             if r.mods.ctrl || !self.editable {
                 if let Some(link) = self.link_at(p) {
                     self.actions.push(MdAction::OpenLink(link.to_string()));
@@ -993,7 +1608,11 @@ impl MarkdownView {
             }
             let offset = self.layout.offset_at(p);
             if r.triple_clicked {
-                let range = self.line_at(offset).map_or(0..0, |(_, range, content)| content.min(range.end)..range.end);
+                // In a cell of a table: the cell's text (#42).
+                let range = match self.cell_at(offset) {
+                    Some((_, _, _, cell)) => cell,
+                    None => self.line_at(offset).map_or(0..0, |(_, range, content)| content.min(range.end)..range.end),
+                };
                 self.anchor = range.start;
                 self.head = range.end;
                 self.drag = Some(Drag { grain: Grain::Line, origin: range });
@@ -1157,7 +1776,9 @@ impl MarkdownView {
         let last = self.layout.block_of_line(lines.end - 1);
         let look = self.layout.blocks[first].look();
         let top = self.layout.tops[first] + look.gap_before;
-        let bottom = self.layout.tops[last] + self.layout.blocks[last].height;
+        // A preview under the source is not in its panel.
+        let preview = self.layout.blocks[last].preview.as_ref().map_or(0.0, |preview| preview.room);
+        let bottom = self.layout.tops[last] + self.layout.blocks[last].height - preview;
         Some(Rect::new(look.panel_x, top, self.column_w - look.panel_x, bottom - top))
     }
 
@@ -1227,6 +1848,10 @@ impl MarkdownView {
 
         // Over the text: what stands before list items, pictures, tables.
         for (index, block, top) in &blocks {
+            if let Some(preview) = &block.preview {
+                let rect = at(Rect::new(preview.origin.x, top + preview.origin.y, preview.figure.size.w, preview.figure.size.h));
+                figure::draw(ui, &preview.figure, rect, &theme, metrics.mono, &mut self.math);
+            }
             let look = block.look();
             if let (Some(marker), Some(row)) = (&look.marker, block.flow.rows.first()) {
                 let baseline = origin.y + top + row.top + row.baseline;
@@ -1241,6 +1866,7 @@ impl MarkdownView {
                         PieceKind::Box(boxed) => self.draw_box(ui, boxed, rect, &theme),
                         // A table keeps its cells' places from where its block starts.
                         PieceKind::Table(table) => draw_table(ui, table, rect.origin(), &text[start..], &theme, &mut self.pictures, bounds),
+                        PieceKind::Figure(figure) => figure::draw(ui, figure, rect, &theme, self.styler.metrics().mono, &mut self.math),
                         _ => continue,
                     }
                     let place = start + frag.bytes.start as usize;
@@ -1322,7 +1948,8 @@ impl MarkdownView {
             return;
         }
         match &boxed.content {
-            BoxContent::Spacer | BoxContent::Table(_) => {}
+            // A table, a formula and a diagram are laid out as pieces of their own.
+            BoxContent::Spacer | BoxContent::Table(_) | BoxContent::Math { .. } | BoxContent::Diagram(_) => {}
             BoxContent::Image(path) => match self.pictures.picture(path, ui.backend) {
                 Some((source, _)) => ui.painter.image(&source, rect),
                 None => ui.round(rect, 5.0, theme.chip_background),
@@ -1427,6 +2054,10 @@ impl MarkdownView {
                 return rect;
             }
         }
+        // A line of a formula or a diagram drawn in place of its block is the figure (#42).
+        if let Some((_, lines)) = self.drawn_lines(line) {
+            return self.layout.line_rect(lines.start);
+        }
         self.layout.line_rect(line)
     }
 
@@ -1434,10 +2065,12 @@ impl MarkdownView {
     /// line's block, so the blocks that show may hold only that line.
     fn with_whole_tables(&self, lines: Range<usize>) -> Range<usize> {
         let (mut start, mut end) = (lines.start, lines.end);
-        for table in &self.styler.doc().tables {
-            if table.lines.start < end && table.lines.end > start {
-                start = start.min(table.lines.start);
-                end = end.max(table.lines.end);
+        let doc = self.styler.doc();
+        // A formula's or a diagram's lines stand in its first line's block too (#42).
+        for lines in doc.tables.iter().map(|t| &t.lines).chain(doc.code_blocks.iter().map(|b| &b.lines)) {
+            if lines.start < end && lines.end > start {
+                start = start.min(lines.start);
+                end = end.max(lines.end);
             }
         }
         start..end
@@ -1590,6 +2223,14 @@ fn draw_table(ui: &mut Ui, table: &TableLayout, origin: Point, text: &str, theme
     }
     ui.painter.stroke_round_rect(frame.inset(0.5), RADIUS, 1.0, theme.border);
 
+    // The cell being edited.
+    if let Some((row, column)) = table.open {
+        let cell = table.cell_rect(row, column).offset(origin.x, origin.y);
+        if cell.h > 0.0 {
+            ui.painter.stroke_round_rect(cell.inset(1.0), 3.0, 2.0, theme.accent);
+        }
+    }
+
     let mut y = origin.y;
     for (index, row) in table.cells.iter().enumerate() {
         let height = table.rows[index];
@@ -1699,8 +2340,9 @@ mod tests {
         fn pop_clip(&mut self) {}
     }
 
+    /// The clipboard: text, and a picture or files as other programs put them.
     #[derive(Default)]
-    struct Clip(Option<String>);
+    struct Clip(Option<String>, Option<Vec<u8>>, Vec<PathBuf>);
 
     impl Clipboard for Clip {
         fn get(&mut self) -> Option<String> {
@@ -1708,6 +2350,12 @@ mod tests {
         }
         fn set(&mut self, text: &str) {
             self.0 = Some(text.to_string());
+        }
+        fn image(&mut self) -> Option<Vec<u8>> {
+            self.1.clone()
+        }
+        fn files(&mut self) -> Vec<PathBuf> {
+            self.2.clone()
         }
     }
 
@@ -1811,6 +2459,13 @@ mod tests {
             self
         }
 
+        fn right_click(&mut self, at: Point) -> &mut Harness {
+            self.frame(Some(Event::MouseMove(at)));
+            self.frame(Some(Event::MouseDown { pos: at, button: crate::input::MouseButton::Right, clicks: 1, mods: Modifiers::NONE }));
+            self.frame(Some(Event::MouseUp { pos: at, button: crate::input::MouseButton::Right, mods: Modifiers::NONE }));
+            self
+        }
+
         fn click(&mut self, at: Point, clicks: u8) -> &mut Harness {
             self.frame(Some(Event::MouseMove(at)));
             for count in 1..=clicks {
@@ -1818,6 +2473,23 @@ mod tests {
                 self.frame(Some(Event::MouseUp { pos: at, button: crate::input::MouseButton::Left, mods: Modifiers::NONE }));
             }
             self
+        }
+
+        /// A file with a table, the caret where `^` is (a table has pipes of its own).
+        fn hat(marked: &str) -> Harness {
+            let at = marked.find('^').expect("a `^` for the caret");
+            Harness::with(&marked.replacen('^', "", 1), at..at, true, Vec::new())
+        }
+
+        /// The file's text with `^` at the ends of the selection.
+        fn hat_state(&self) -> String {
+            let mut text = self.file();
+            let selection = self.view.selection();
+            text.insert(selection.end, '^');
+            if !selection.is_empty() {
+                text.insert(selection.start, '^');
+            }
+            text
         }
 
         /// The text the canvas holds: what would be written to the file.
@@ -1858,6 +2530,60 @@ mod tests {
             let origin = self.view.origin();
             Point::new(origin.x + caret.x, origin.y + caret.top + caret.height / 2.0)
         }
+    }
+
+    /// The first lines of the blocks a formula or a diagram is drawn in.
+    fn figure_lines(h: &Harness) -> Vec<usize> {
+        let layout = &h.view.layout;
+        (0..layout.blocks.len())
+            .filter(|b| layout.blocks[*b].flow.pieces.iter().any(|piece| matches!(piece.kind, PieceKind::Figure(_))))
+            .map(|b| layout.first_lines[b])
+            .collect()
+    }
+
+    #[test]
+    fn a_formula_or_a_diagram_is_drawn_until_the_caret_goes_into_its_source() {
+        let text = "Top $x^2$\n\n$$\nx^2\n$$\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nEnd";
+        let mut h = Harness::with(text, 0..0, true, Vec::new());
+        assert_eq!(figure_lines(&h), [0, 2, 6], "a formula in a line, one on its own, a diagram");
+        // Down from above: the start of the formula's source, which shows, the formula drawn under it as it is typed.
+        h.press(Key::Down).press(Key::Down);
+        assert!(h.state().starts_with("Top $x^2$\n\n$$\n|x^2\n$$"), "{}", h.state());
+        assert_eq!(figure_lines(&h), [0, 6]);
+        let close = h.view.layout.block_of_line(4);
+        assert!(h.view.layout.blocks[close].preview.is_some(), "the formula under its source");
+        h.typing("y+");
+        assert!(h.state().starts_with("Top $x^2$\n\n$$\ny+|x^2\n$$"), "{}", h.state());
+        // Out of it, it is drawn again.
+        h.press(Key::Down).press(Key::Down);
+        assert_eq!(figure_lines(&h), [0, 2, 6]);
+        // Up from below: the end of the diagram's source.
+        let end = h.file().len();
+        h.select(end..end);
+        h.press(Key::Up).press(Key::Up);
+        assert!(h.state().contains("  A --> B|\n```"), "{}", h.state());
+        assert_eq!(figure_lines(&h), [0, 2]);
+        // A click on a formula on its own: the end of its source, never its fence (what is typed would break it).
+        h.select(0..0);
+        let formula = h.place(h.file().find("$$").unwrap());
+        h.click(Point::new(formula.x + 40.0, formula.y), 1);
+        assert!(h.state().starts_with("Top $x^2$\n\n$$\ny+x^2|\n$$"), "{}", h.state());
+        // A formula in a line shows as written while the caret is in it.
+        h.select(5..5);
+        assert_eq!(figure_lines(&h), [2, 6]);
+    }
+
+    #[test]
+    fn a_formula_that_cannot_be_read_and_a_diagram_that_cannot_be_drawn_say_why() {
+        let h = Harness::verbatim("A $\\frac{a}{b$ b\n\n```mermaid\nmindmap\n  root\n```");
+        let kinds: Vec<String> = h.view.layout.blocks.iter().flat_map(|b| b.flow.pieces.iter()).filter_map(|piece| match &piece.kind {
+            PieceKind::Figure(figure) => match &figure.kind {
+                figure::FigureKind::Error { message, source, block } => Some(format!("{block} {source:?} {}", !message.is_empty())),
+                _ => Some("drawn".into()),
+            },
+            _ => None,
+        }).collect();
+        assert_eq!(kinds, ["false \"$\\\\frac{a}{b$\" true", "true \"mindmap\\n  root\" true"]);
     }
 
     #[test]
@@ -2027,6 +2753,207 @@ mod tests {
         assert_eq!(h.file(), "Some words here.\n\n- [x] task");
     }
 
+    /// The same as the Mac test `testAScreenshotPastedOnThePageIsSavedAndShown`, and a picture dropped on the page.
+    #[test]
+    fn a_pasted_screenshot_and_a_dropped_picture_are_saved_beside_the_file_and_shown() {
+        let root = tempfile::tempdir().unwrap();
+        let docs = root.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let mut h = Harness::editing("Before |");
+        h.view.reset(Some(docs.clone()), Some(root.path().to_path_buf()));
+        h.select(7..7);
+
+        // Text beside a picture is pasted as text.
+        h.clip = Clip(Some("words".into()), Some(b"png".to_vec()), Vec::new());
+        h.key(Key::Char('v'), Modifiers::CTRL);
+        assert_eq!(h.view.text(), "Before words");
+
+        h.clip = Clip(None, Some(b"png".to_vec()), Vec::new());
+        h.key(Key::Char('v'), Modifiers::CTRL);
+        let text = h.view.text().to_string();
+        let reference = text.split("](").nth(1).unwrap().trim_end_matches(')').to_string();
+        assert!(text.starts_with("Before words![image-") && reference.starts_with("assets/image-"), "{text}");
+        assert_eq!(std::fs::read(docs.join(&reference)).unwrap(), b"png");
+
+        // Files that are not all pictures are left to the text on the clipboard.
+        h.clip = Clip(Some("notes".into()), None, vec![root.path().join("notes.txt")]);
+        h.key(Key::Char('v'), Modifiers::CTRL);
+        assert!(h.view.text().ends_with(")notes"), "{}", h.view.text());
+
+        // A picture of the repository dropped on the page is linked where it is, at the place it was dropped.
+        let logo = root.path().join("logo.png");
+        std::fs::write(&logo, b"logo").unwrap();
+        let mut h = Harness::editing("# Title\n\nEnd");
+        h.view.reset(Some(docs.clone()), Some(root.path().to_path_buf()));
+        h.frame(None);
+        let (end, origin) = (h.view.layout.caret(h.view.text().len()), h.view.origin());
+        let at = Point::new(origin.x + end.x + 2.0, origin.y + end.top + end.height / 2.0);
+        assert!(h.view.drop_pictures(&mut h.canvas, std::slice::from_ref(&logo), at));
+        assert_eq!(h.view.text(), "# Title\n\nEnd![logo](../logo.png)");
+        assert!(!h.view.drop_pictures(&mut h.canvas, &[root.path().join("notes.txt")], at));
+    }
+
+    /// Export as PDF: sheets break between blocks, never right after a heading, and hold the whole file.
+    #[test]
+    fn pages_break_between_blocks_and_keep_a_heading_with_what_follows() {
+        let mut text = String::new();
+        for i in 0..40 {
+            if i % 7 == 3 {
+                text.push_str(&format!("## Heading {i}\n\n"));
+            }
+            text.push_str(&format!("Paragraph {i}\n\n"));
+        }
+        let h = Harness::verbatim(&text);
+        let layout = &h.view.layout;
+        let height = 150.0;
+        let parts = h.view.page_parts(height);
+        assert!(parts.len() > 3, "{parts:?}");
+        assert!(parts.iter().all(|p| p.end - p.start <= height + 0.01 && p.end > p.start), "{parts:?}");
+        assert!(parts.windows(2).all(|w| w[1].start >= w[0].end - 0.01), "{parts:?}");
+        assert_eq!(parts.last().map(|p| p.end), Some(layout.height()));
+        let (_, doc) = h.view.document();
+        for part in &parts[..parts.len() - 1] {
+            let ends_after = (0..layout.blocks.len()).rev().find(|&b| layout.tops[b] + layout.blocks[b].height <= part.end + 0.01).unwrap();
+            let last_text = (0..=ends_after).rev().find(|&b| !matches!(doc.lines[layout.first_lines[b]].kind, LineKind::Blank)).unwrap();
+            assert!(!matches!(doc.lines[layout.first_lines[last_text]].kind, LineKind::Heading { .. }), "a sheet ends with a heading: {part:?}");
+        }
+    }
+
+    /// #42: a table stays a table while it is typed in, the caret in its cells.
+    #[test]
+    fn a_tables_cells_are_typed_in_where_they_are() {
+        let table = |rows: &str| format!("Before\n\n| Name | Count |\n|------|------:|\n{rows}\nAfter");
+        let mut h = Harness::hat(&table("| ap^ple | 3 |\n| pear | 12 |\n"));
+        let head = h.view.head;
+        let (_, frame, layout) = h.view.layout.table_at(head).expect("drawn as a table");
+        assert_eq!(layout.open, Some((1, 0)), "the cell the caret is in is the one being edited");
+        let caret = h.view.layout.caret(head);
+        let cell = layout.cell_rect(1, 0).offset(frame.x, frame.y);
+        assert!(cell.contains(Point::new(caret.x, caret.top + caret.height / 2.0)), "the caret {caret:?} is in its cell {cell:?}");
+        // What is typed goes into the cell, a pipe escaped so that it stays there.
+        h.typing("y|z");
+        assert_eq!(h.hat_state(), table("| apy\\|z^ple | 3 |\n| pear | 12 |\n"));
+        assert!(h.view.layout.table_at(h.view.head).is_some(), "still a table");
+        // Past a cell's end, the next cell's start; before its start, back again.
+        h.press(Key::End);
+        assert_eq!(h.hat_state(), table("| apy\\|zple^ | 3 |\n| pear | 12 |\n"));
+        h.press(Key::Right);
+        assert_eq!(h.hat_state(), table("| apy\\|zple | ^3 |\n| pear | 12 |\n"));
+        h.press(Key::Left);
+        assert_eq!(h.hat_state(), table("| apy\\|zple^ | 3 |\n| pear | 12 |\n"));
+        // A cell's pipes are never taken away.
+        h.press(Key::Right).press(Key::Backspace);
+        assert_eq!(h.hat_state(), table("| apy\\|zple | ^3 |\n| pear | 12 |\n"));
+        h.press(Key::End).press(Key::Delete);
+        assert_eq!(h.hat_state(), table("| apy\\|zple | 3^ |\n| pear | 12 |\n"));
+        // Down to the cell below, and out of the table past its last row.
+        h.press(Key::Down);
+        assert!(h.hat_state().contains("| pear | 12^ |"), "{}", h.hat_state());
+        h.press(Key::Down);
+        assert!(h.view.layout.table_at(h.view.head).is_none() && h.view.head > h.file().find("12").unwrap(), "{}", h.hat_state());
+        // Past the blank line after it, onto the text below: what is typed on that blank line would be a row.
+        assert!(h.hat_state().ends_with("| pear | 12 |\n\nAfter^"), "{}", h.hat_state());
+        // Up from below comes back into the table's last row, by the blank line.
+        h.press(Key::Up).press(Key::Up);
+        assert!(h.view.layout.table_at(h.view.head).is_some(), "{}", h.hat_state());
+    }
+
+    #[test]
+    fn tab_and_return_go_from_cell_to_cell_and_make_rows_past_the_last() {
+        let table = |rows: &str| format!("| Name | Count |\n|------|------:|\n{rows}");
+        let mut h = Harness::hat(&table("| apple^ | 3 |\n| pear | 12 |"));
+        h.press(Key::Tab);
+        assert_eq!(h.hat_state(), table("| apple | 3^ |\n| pear | 12 |"));
+        h.press(Key::Tab);
+        assert_eq!(h.hat_state(), table("| apple | 3 |\n| pear^ | 12 |"));
+        h.key(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(h.hat_state(), table("| apple | 3^ |\n| pear | 12 |"));
+        h.press(Key::Enter);
+        assert_eq!(h.hat_state(), table("| apple | 3 |\n| pear | 12^ |"));
+        // Past the last row: a new one, its cells as wide as the header's; typed into, the text gets its spaces.
+        h.press(Key::Enter);
+        assert_eq!(h.hat_state(), table("| apple | 3 |\n| pear | 12 |\n|      |       ^|"));
+        h.typing("7");
+        assert_eq!(h.hat_state(), table("| apple | 3 |\n| pear | 12 |\n|      | 7^      |"));
+        h.key(Key::Tab, Modifiers::SHIFT).typing("kiwi");
+        assert_eq!(h.hat_state(), table("| apple | 3 |\n| pear | 12 |\n| kiwi^     | 7      |"));
+        assert_eq!(h.view.styler.doc().tables[0].rows.len(), 4, "a table of four rows");
+        // Ctrl+Return: a row below the caret's.
+        h.press(Key::Up).key(Key::Enter, Modifiers::CTRL);
+        assert_eq!(h.hat_state(), table("| apple | 3 |\n| pear | 12 |\n|      ^|       |\n| kiwi     | 7      |"));
+    }
+
+    #[test]
+    fn a_selection_over_cells_clears_them_and_keeps_the_table() {
+        let text = "| Name | Count |\n|------|------:|\n| apple | 3 |\n| pear | 12 |";
+        let mut h = Harness::with(text, 0..0, true, Vec::new());
+        let (from, to) = (text.find("pple").unwrap(), text.find("ear").unwrap());
+        h.select(from..to);
+        h.press(Key::Backspace);
+        assert_eq!(h.hat_state(), "| Name | Count |\n|------|------:|\n| a^ |  |\n| ear | 12 |");
+        assert_eq!(h.view.styler.doc().tables[0].rows.len(), 3);
+        // Typing over cells puts what is typed into the first.
+        let (from, to) = (h.file().find("a |").unwrap(), h.file().find("12").unwrap() + 1);
+        h.select(from..to);
+        h.typing("z");
+        assert_eq!(h.hat_state(), "| Name | Count |\n|------|------:|\n| z^ |  |\n|  | 2 |");
+    }
+
+    #[test]
+    fn a_click_in_a_cell_puts_the_caret_in_it_and_three_take_its_text() {
+        let text = "Before\n\n| Name | Count |\n|------|------:|\n| apple pie | 3 |\n| pear | 12 |";
+        let mut h = Harness::with(text, 0..0, true, Vec::new());
+        let pie = text.find("pie").unwrap();
+        let at = h.place(pie + 1);
+        h.click(at, 1);
+        let (_, _, _, cell) = h.view.cell_at(h.view.head).expect("in a cell");
+        assert_eq!(&text[cell.clone()], "apple pie");
+        assert!((pie..pie + 3).contains(&h.view.head), "{}", h.hat_state());
+        h.click(at, 3);
+        assert_eq!(h.view.selection(), cell);
+    }
+
+    #[test]
+    fn the_menu_puts_in_and_takes_out_rows_and_columns_of_the_table_the_caret_is_in() {
+        let mut h = Harness::hat("| Name | Count |\n|------|------:|\n| ap^ple | 3 |");
+        let spot = h.view.table_spot().expect("in a table");
+        assert_eq!((spot.row, spot.column, spot.columns, spot.alignment), (1, 0, 2, Alignment::None));
+        assert!(h.view.change_table(&mut h.canvas, TableChange::ColumnRight));
+        h.frame(None);
+        assert_eq!(h.hat_state(), "| Name |  | Count |\n|------| --- |------:|\n| apple |  ^| 3 |");
+        assert!(h.view.change_table(&mut h.canvas, TableChange::Align(Alignment::Center)));
+        h.frame(None);
+        assert_eq!(h.hat_state(), "| Name |  | Count |\n|------| :-: |------:|\n| apple |  ^| 3 |");
+        assert!(h.view.change_table(&mut h.canvas, TableChange::DeleteColumn));
+        h.frame(None);
+        assert_eq!(h.hat_state(), "| Name | Count |\n|------|------:|\n| apple^ | 3 |");
+        assert!(h.view.change_table(&mut h.canvas, TableChange::RowAbove));
+        h.frame(None);
+        assert_eq!(h.hat_state(), "| Name | Count |\n|------|------:|\n|      ^|       |\n| apple | 3 |");
+        assert!(h.view.change_table(&mut h.canvas, TableChange::DeleteRow));
+        h.frame(None);
+        assert_eq!(h.hat_state(), "| Name^ | Count |\n|------|------:|\n| apple | 3 |");
+    }
+
+    #[test]
+    fn a_right_click_asks_for_a_menu_and_keeps_a_selection_it_lands_on() {
+        let mut h = Harness::editing("Some words and a [link](https://example.com) here.");
+        h.select(5..10);
+        let inside = h.place(7);
+        h.right_click(inside);
+        assert_eq!(h.state(), "Some |words| and a [link](https://example.com) here.");
+        assert!(matches!(h.told.last(), Some(MdAction::ContextMenu { link: None, .. })));
+        // The menu's Bold acts on the selection.
+        h.view.format(&mut h.canvas, SpanKind::Strong, "**");
+        h.frame(None);
+        assert_eq!(h.state(), "Some **|words|** and a [link](https://example.com) here.");
+        // Elsewhere the caret goes where the click was; on a link the menu is told where it leads.
+        let on_link = h.place(23);
+        h.right_click(on_link);
+        assert_eq!(h.state(), "Some **words** and a [l|ink](https://example.com) here.");
+        assert!(matches!(h.told.last(), Some(MdAction::ContextMenu { link: Some(link), .. }) if link == "https://example.com"));
+    }
+
     #[test]
     fn markers_show_only_around_the_caret() {
         let mut h = Harness::editing("Some **bold** text.\n\nMore|");
@@ -2080,6 +3007,22 @@ mod tests {
     }
 
     #[test]
+    fn a_heading_picked_in_the_outline_lands_near_the_top() {
+        let mut text = String::new();
+        for i in 0..40 {
+            text.push_str(&format!("## Section {i}\n\nSome words in section {i}.\n\n"));
+        }
+        let mut h = Harness::verbatim(&text);
+        let line = 4 * 30;
+        h.view.show_line_near_top(line, true);
+        h.frame(None);
+        let start = h.view.styler.doc().lines[line].text_start();
+        assert_eq!(h.view.selection(), start..start);
+        let top = TOP + h.view.layout.line_rect(line).y - h.view.scroll.offset;
+        assert!(top > 0.0 && top <= SIZE.h * 0.1, "{top}");
+    }
+
+    #[test]
     fn a_changed_table_row_is_marked_beside_its_row() {
         let text = "Above.\n\n| Platform | Language |\n|---|---|\n| macOS | Swift |\n| Linux | Rust |\n| Windows | Rust |\n\nBelow.";
         let mut h = Harness::verbatim(text);
@@ -2106,6 +3049,61 @@ mod tests {
         h.frame(None);
         assert_eq!(h.view.mark_rect(5), h.view.layout.line_rect(5));
         assert!(h.view.mark_rect(5).h > 0.0);
+    }
+
+    #[test]
+    fn down_from_a_table_at_the_end_makes_room_for_a_paragraph() {
+        let mut h = Harness::hat("| A |\n|---|\n| 1^ |");
+        h.press(Key::Down);
+        assert_eq!(h.hat_state(), "| A |\n|---|\n| 1 |\n\n^");
+        h.typing("Text");
+        assert_eq!(h.view.styler.doc().lines[4].kind, LineKind::Paragraph, "a paragraph, not a row");
+        // A blank line there already: one more.
+        let mut h = Harness::hat("| A |\n|---|\n| 1^ |\n");
+        h.press(Key::Down);
+        assert_eq!(h.hat_state(), "| A |\n|---|\n| 1 |\n\n^");
+        // Up from the header at the start.
+        let mut h = Harness::hat("| A^ |\n|---|\n| 1 |\n\nBelow");
+        h.press(Key::Up);
+        assert_eq!(h.hat_state(), "^\n\n| A |\n|---|\n| 1 |\n\nBelow");
+        // Text past the table: the move goes there, nothing is added.
+        let mut h = Harness::hat("| A |\n|---|\n| 1^ |\n\nBelow");
+        h.press(Key::Down);
+        assert_eq!(h.file(), "| A |\n|---|\n| 1 |\n\nBelow");
+        assert!(h.view.head >= h.file().find("Below").unwrap(), "{}", h.hat_state());
+    }
+
+    #[test]
+    fn left_and_right_out_of_a_table_go_past_its_blank_lines_or_make_room() {
+        for (text, key, after) in [
+            ("| A |\n|---|\n| 1^ |\n\n- Below", Key::Right, "| A |\n|---|\n| 1 |\n\n- ^Below"),
+            ("| A |\n|---|\n| 1^ |", Key::Right, "| A |\n|---|\n| 1 |\n\n^"),
+            ("| A |\n|---|\n| 1^ |\n", Key::Right, "| A |\n|---|\n| 1 |\n\n^"),
+            ("Above\n\n\n| ^A |\n|---|\n| 1 |", Key::Left, "Above^\n\n\n| A |\n|---|\n| 1 |"),
+            ("| ^A |\n|---|\n| 1 |", Key::Left, "^\n\n| A |\n|---|\n| 1 |"),
+            // Within the table, from cell to cell as before.
+            ("| A |\n|---|\n| 1 |\n| ^2 |", Key::Left, "| A |\n|---|\n| 1^ |\n| 2 |"),
+            // Into the next table's cell, and into the source of a formula drawn past the table.
+            ("| A |\n|---|\n| 1^ |\n\n| B |\n|---|\n| 2 |", Key::Right, "| A |\n|---|\n| 1 |\n\n| ^B |\n|---|\n| 2 |"),
+            ("| A |\n|---|\n| 1 |\n\n| ^B |\n|---|\n| 2 |", Key::Left, "| A |\n|---|\n| 1^ |\n\n| B |\n|---|\n| 2 |"),
+            ("| A |\n|---|\n| 1^ |\n\n$$\nx^2\n$$", Key::Right, "| A |\n|---|\n| 1 |\n\n$$\n^x^2\n$$"),
+        ] {
+            let mut h = Harness::hat(text);
+            h.press(key);
+            assert_eq!(h.hat_state(), after, "{text:?} {key:?}");
+        }
+    }
+
+    #[test]
+    fn a_changed_line_of_a_formula_or_a_diagram_is_marked_beside_it() {
+        let h = Harness::verbatim("Above.\n\n$$\nx^2\n$$\n\nBelow.");
+        let figure = h.view.layout.line_rect(2);
+        assert!(figure.h > 20.0, "the formula's line: {figure:?}");
+        for line in 2..5 {
+            assert_eq!(h.view.mark_rect(line), figure, "line {line}");
+        }
+        assert_eq!(h.view.mark_rect(6), h.view.layout.line_rect(6));
+        assert_eq!(h.view.with_whole_tables(2..3), 2..5);
     }
 
     #[test]

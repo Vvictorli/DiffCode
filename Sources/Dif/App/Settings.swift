@@ -115,6 +115,8 @@ final class Settings {
     /// How a Markdown file is shown (#42): on its own, and as a diff. `MarkdownMode` raw values.
     var markdownFileView: String
     var markdownDiffView: String
+    /// Whether rendered Markdown fetches the pictures it names on the web (#42); off, they show as their names.
+    var markdownWebPictures: Bool
     /// Fold unchanged code in the viewer, leaving `foldContext` lines around each change (#22).
     var foldUnchanged: Bool
     var foldContext: Int
@@ -174,6 +176,7 @@ final class Settings {
         wrapLines = defaults.bool(forKey: "wrapLines")
         markdownFileView = defaults.string(forKey: "markdownFileView") ?? "rendered"
         markdownDiffView = defaults.string(forKey: "markdownDiffView") ?? "source"
+        markdownWebPictures = defaults.bool(forKey: "markdownWebPictures")
         foldUnchanged = defaults.bool(forKey: "foldUnchanged")
         foldContext = min(Self.foldContextRange.upperBound,
                           max(Self.foldContextRange.lowerBound, defaults.object(forKey: "foldContext") as? Int ?? 3))
@@ -216,6 +219,7 @@ final class Settings {
         defaults.set(wrapLines, forKey: "wrapLines")
         defaults.set(markdownFileView, forKey: "markdownFileView")
         defaults.set(markdownDiffView, forKey: "markdownDiffView")
+        defaults.set(markdownWebPictures, forKey: "markdownWebPictures")
         defaults.set(foldUnchanged, forKey: "foldUnchanged")
         defaults.set(foldContext, forKey: "foldContext")
         defaults.set(flatList, forKey: "flatList")

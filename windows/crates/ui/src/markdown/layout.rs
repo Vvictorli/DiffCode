@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::figure::Figure;
+use super::math::MathCache;
 use super::model::{Attrs, BoxContent, LineAlign, LineLook, MdBox, MdMetrics, Measure, Pictures, Reveal, Runs, StyledLine};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::paint::{Backend, ColorRun, Font, TextRequest, TextStyle};
@@ -75,7 +77,7 @@ pub trait LineSource {
     fn joins_next(&self, index: usize, reveal: &Reveal) -> bool;
     /// `width`: how wide the text may be (a picture is no wider than what is left of it after the line's indent).
     fn style(&mut self, index: usize, reveal: &Reveal, width: f32, pictures: &mut dyn Pictures, measure: &mut dyn Measure) -> StyledLine;
-    fn table_cells(&mut self, table: usize, pictures: &mut dyn Pictures) -> TableCells;
+    fn table_cells(&mut self, table: usize, reveal: &Reveal, pictures: &mut dyn Pictures) -> TableCells;
 }
 
 /// The cells of a table as they read: the header's first. A row may have fewer cells than the header.
@@ -83,12 +85,18 @@ pub trait LineSource {
 pub struct TableCells {
     pub rows: Vec<Vec<TableCell>>,
     pub alignments: Vec<LineAlign>,
+    /// The cell being edited (row, column), which shows as written.
+    pub open: Option<(usize, usize)>,
+    /// The table's lines in the document.
+    pub range: Range<usize>,
 }
 
 #[derive(Clone, Debug)]
 pub struct TableCell {
     /// The cell's text, the markers in it hidden. Empty for an empty cell.
     pub runs: Runs,
+    /// Where the cell's text is in the document (an empty cell's is where its text would go).
+    pub source: Range<usize>,
     /// Shown in place of the text: the cell is a picture and nothing else.
     pub picture: Option<(PathBuf, Size)>,
 }
@@ -101,6 +109,8 @@ pub enum PieceKind {
     Box(MdBox),
     /// A table, laid out.
     Table(Rc<TableLayout>),
+    /// A formula or a diagram, laid out (#42).
+    Figure(Rc<Figure>),
     /// The room between two source lines that flow as one.
     Join,
 }
@@ -354,6 +364,7 @@ impl Flow {
                     items.push(Item { piece: index as u32, bytes: piece.source.clone(), w: b.size.w, class });
                 }
                 PieceKind::Table(table) => items.push(Item { piece: index as u32, bytes: piece.source.clone(), w: table.size.w, class: Class::Box }),
+                PieceKind::Figure(figure) => items.push(Item { piece: index as u32, bytes: piece.source.clone(), w: figure.size.w, class: Class::Box }),
                 PieceKind::Join => items.push(Item { piece: index as u32, bytes: piece.source.clone(), w: (rules.font.size * 0.3).round(), class: Class::Space }),
             }
         }
@@ -372,6 +383,7 @@ impl Flow {
                 let (size, descent) = match &flow.pieces[item.piece as usize].kind {
                     PieceKind::Box(b) if b.size.h > 0.0 => (b.size, b.descent()),
                     PieceKind::Table(t) => (t.size, 0.0),
+                    PieceKind::Figure(f) => (f.size, f.descent),
                     _ => continue,
                 };
                 let rise = size.h - descent + 3.0;
@@ -429,6 +441,26 @@ impl Flow {
         }
         flow.height = top;
         flow
+    }
+
+    /// Rectangles covering a range of the flow's bytes, one for each row it reaches, from the flow's top left. `len`:
+    /// how long what the flow stands for is.
+    fn range_rects(&self, range: Range<u32>, len: u32, into: &mut Vec<Rect>) {
+        for (r, row) in self.rows.iter().enumerate() {
+            let (from, to) = (row.bytes.start, row.bytes.end);
+            if to < range.start || from >= range.end || (to == range.start && r + 1 < self.rows.len()) {
+                continue;
+            }
+            let a = if range.start > from { self.x_of(range.start, r) } else { row.x };
+            let mut b = if range.end < to { self.x_of(range.end, r) } else { (row.x + row.width).max(a) };
+            // The selection goes on past the end of the line: a little of the line break shows as selected.
+            if range.end > to && (r + 1 < self.rows.len() || range.end > len) {
+                b += 6.0;
+            }
+            if b > a {
+                into.push(Rect::new(a, row.top, b - a, row.height));
+            }
+        }
     }
 
     fn row_of(&self, byte: u32) -> usize {
@@ -493,6 +525,8 @@ pub struct CellLayout {
     /// Where the cell's text starts, from the start of the table's block, for the flow's bytes. (Not from the
     /// start of the document: a table that only moved keeps its layout.)
     pub base: usize,
+    /// The cell's text, from the start of the table's block; None for a cell its row does not have.
+    pub source: Option<Range<usize>>,
     pub picture: Option<(PathBuf, Size)>,
 }
 
@@ -506,6 +540,10 @@ pub struct TableLayout {
     pub size: Size,
     /// A header of empty cells takes no room: the table is one of pictures or of plain rows.
     pub empty_header: bool,
+    /// The cell being edited (row, column).
+    pub open: Option<(usize, usize)>,
+    /// The table's lines, from the start of its block.
+    pub bytes: Range<usize>,
 }
 
 impl TableLayout {
@@ -580,13 +618,103 @@ impl TableLayout {
                     Some((_, size)) => Self::fitted(*size, inner).h,
                     None => flow.height,
                 });
-                line.push(CellLayout { flow, base: cell.map_or(0, |c| c.runs.range().start.saturating_sub(start)), picture });
+                let source = cell.map(|c| c.source.start.saturating_sub(start)..c.source.end.saturating_sub(start));
+                line.push(CellLayout { flow, base: source.as_ref().map_or(0, |s| s.start), source, picture });
             }
             heights.push(if index == 0 && empty_header { 0.0 } else { height.max(16.0) + Self::PADDING_Y * 2.0 });
             laid.push(line);
         }
         let size = Size::new(widths.iter().sum(), heights.iter().sum());
-        TableLayout { cells: laid, columns: widths, rows: heights, size, empty_header }
+        let bytes = cells.range.start.saturating_sub(start)..cells.range.end.saturating_sub(start);
+        TableLayout { cells: laid, columns: widths, rows: heights, size, empty_header, open: cells.open, bytes }
+    }
+
+    /// A cell's rectangle, from the table's top left.
+    pub fn cell_rect(&self, row: usize, column: usize) -> Rect {
+        let x: f32 = self.columns[..column.min(self.columns.len())].iter().sum();
+        let y: f32 = self.rows[..row.min(self.rows.len())].iter().sum();
+        Rect::new(x, y, self.columns.get(column).copied().unwrap_or(0.0), self.rows.get(row).copied().unwrap_or(0.0))
+    }
+
+    /// Where a cell's text starts, from the table's top left.
+    pub fn text_origin(&self, row: usize, column: usize) -> Point {
+        let rect = self.cell_rect(row, column);
+        Point::new(rect.x + Self::PADDING_X, rect.y + Self::PADDING_Y)
+    }
+
+    /// The cells that show and have text, in reading order: (row, column, text from the block's start).
+    pub fn text_cells(&self) -> impl Iterator<Item = (usize, usize, Range<usize>)> + '_ {
+        self.cells.iter().enumerate().filter(|(row, _)| self.rows[*row] > 0.0).flat_map(|(row, cells)| {
+            cells.iter().enumerate().filter_map(move |(column, cell)| cell.source.clone().map(|source| (row, column, source)))
+        })
+    }
+
+    /// The cell whose text holds a byte (from the block's start, the text's ends included), else the closest one.
+    pub fn cell_of(&self, byte: usize) -> Option<(usize, usize)> {
+        let mut best: Option<((usize, usize), usize)> = None;
+        for (row, column, source) in self.text_cells() {
+            let distance = if byte < source.start {
+                source.start - byte
+            } else {
+                byte.saturating_sub(source.end)
+            };
+            if best.is_none_or(|(_, d)| distance < d) {
+                best = Some(((row, column), distance));
+            }
+        }
+        best.map(|(cell, _)| cell)
+    }
+
+    /// The byte of the block's text closest to a point given from the table's top left: in the cell under it (a
+    /// point outside the table is taken to the cell nearest it).
+    pub fn byte_at(&self, p: Point) -> Option<usize> {
+        let inside = Point::new(p.x.clamp(0.0, (self.size.w - 0.01).max(0.0)), p.y.clamp(0.0, (self.size.h - 0.01).max(0.0)));
+        let (row, column) = self.cell_at(inside)?;
+        let cell = self.cells.get(row)?.get(column)?;
+        match &cell.source {
+            Some(source) => {
+                let origin = self.text_origin(row, column);
+                let byte = cell.flow.byte_at(Point::new(p.x - origin.x, p.y - origin.y)) as usize;
+                Some((cell.base + byte).min(source.end))
+            }
+            // A cell its row does not have: the end of the row's last one.
+            None => self.cells[row].iter().rev().find_map(|c| c.source.as_ref().map(|s| s.end)),
+        }
+    }
+
+    /// Where the caret stands for a byte in one of its cells, from the table's top left.
+    pub fn caret(&self, byte: usize) -> Option<CaretPlace> {
+        let (row, column) = self.cell_of(byte)?;
+        let cell = &self.cells[row][column];
+        let source = cell.source.clone()?;
+        let at = (byte.clamp(source.start, source.end) - cell.base) as u32;
+        let origin = self.text_origin(row, column);
+        let r = cell.flow.row_of(at);
+        let found = cell.flow.rows.get(r)?;
+        Some(CaretPlace { x: origin.x + cell.flow.x_of(at, r), top: origin.y + found.top, height: found.height, baseline: found.baseline })
+    }
+
+    /// Rectangles covering what of a range of the block's text is in its cells: a cell the range goes past on either
+    /// side is covered whole.
+    fn range_rects(&self, range: Range<usize>, into: &mut Vec<Rect>) {
+        for (row, column, source) in self.text_cells() {
+            if range.end < source.start || range.start > source.end {
+                continue;
+            }
+            let rect = self.cell_rect(row, column);
+            if range.start <= source.start && range.end >= source.end && (range.start < source.start || range.end > source.end || source.is_empty()) {
+                into.push(rect.inset(1.0));
+                continue;
+            }
+            let cell = &self.cells[row][column];
+            let (a, b) = (range.start.max(source.start) - cell.base, range.end.min(source.end) - cell.base);
+            if a < b {
+                let origin = self.text_origin(row, column);
+                let mut rects = Vec::new();
+                cell.flow.range_rects(a as u32..b as u32, (source.end - source.start) as u32, &mut rects);
+                into.extend(rects.into_iter().map(|r| r.offset(origin.x, origin.y)));
+            }
+        }
     }
 
     /// The cell at a point counted from the table's top left corner.
@@ -620,7 +748,22 @@ pub struct BlockLayout {
     pub looks: Vec<LineLook>,
     pub flow: Flow,
     pub height: f32,
+    /// A formula or a diagram drawn under the source it is typed in (#42).
+    pub preview: Option<Rc<Preview>>,
 }
+
+/// What a block of source being typed in makes, drawn under it (#42).
+#[derive(Debug)]
+pub struct Preview {
+    pub figure: Figure,
+    /// Its top left, from the block's.
+    pub origin: Point,
+    /// What it adds to the block's height.
+    pub room: f32,
+}
+
+/// The room above a preview and below it.
+const PREVIEW_GAP: f32 = 10.0;
 
 impl BlockLayout {
     pub fn line_count(&self) -> usize {
@@ -671,6 +814,8 @@ pub struct LayoutContext<'a> {
     pub measures: &'a mut MeasureCache,
     pub pictures: &'a mut dyn Pictures,
     pub metrics: &'a MdMetrics,
+    /// The text formulas are set in.
+    pub math: &'a mut MathCache,
 }
 
 impl DocLayout {
@@ -740,19 +885,22 @@ impl DocLayout {
         line_starts.push(len);
         let look = looks[0].clone();
         let inner = (width - look.indent - look.padding * 2.0).max(40.0);
-        // A table is laid out before the line it stands in, which is as tall as it.
+        // A table, a formula or a diagram is laid out before the line it stands in, which is as tall as it.
         for piece in &mut pieces {
-            if let PieceKind::Box(MdBox { content: BoxContent::Table(table), .. }) = &piece.kind {
-                let cells = source.table_cells(*table, cx.pictures);
+            let PieceKind::Box(MdBox { content, .. }) = &piece.kind else { continue };
+            if let BoxContent::Table(table) = content {
+                let cells = source.table_cells(*table, reveal, cx.pictures);
                 let layout = TableLayout::build(&cells, source.text(), base, inner.max(120.0), cx);
                 piece.kind = PieceKind::Table(Rc::new(layout));
+            } else if let Some(figure) = Figure::lay_out(content, piece.font, cx.metrics.mono, inner, cx.backend, cx.math) {
+                piece.kind = PieceKind::Figure(Rc::new(figure));
             }
         }
         let after = looks.last().map_or(0.0, |l| l.space_after);
         if look.collapsed && pieces.is_empty() {
             // Nothing of it shows: it is as tall as its look says (a hidden fence is a block's padding) and has no rows.
             let height = if look.height < 1.0 { 0.0 } else { look.height };
-            return BlockLayout { line_starts, looks, flow: Flow::default(), height: look.gap_before + look.space_before + height + after };
+            return BlockLayout { line_starts, looks, flow: Flow::default(), height: look.gap_before + look.space_before + height + after, preview: None };
         }
         let rules = RowRules {
             width: inner,
@@ -764,8 +912,15 @@ impl DocLayout {
             after,
         };
         let flow = Flow::build(pieces, source.text(), base, len, &rules, cx.backend, cx.measures);
-        let height = flow.height;
-        BlockLayout { line_starts, looks, flow, height }
+        let mut height = flow.height;
+        let last = looks.last().unwrap_or(&look);
+        let preview = last.preview.as_ref().and_then(|content| {
+            let figure = Figure::lay_out(content, cx.metrics.body, cx.metrics.mono, inner, cx.backend, cx.math)?;
+            let room = PREVIEW_GAP * 2.0 + figure.size.h;
+            Some(Rc::new(Preview { origin: Point::new(last.indent + last.padding, height + PREVIEW_GAP), room, figure }))
+        });
+        height += preview.as_ref().map_or(0.0, |preview| preview.room);
+        BlockLayout { line_starts, looks, flow, height, preview }
     }
 
     pub fn height(&self) -> f32 {
@@ -837,10 +992,108 @@ impl DocLayout {
         None
     }
 
+    /// The table a block draws as one, where it is (from the layout's top left) and its layout.
+    pub fn table_in(&self, block: usize) -> Option<(Rect, &TableLayout)> {
+        let b = self.blocks.get(block)?;
+        for row in &b.flow.rows {
+            for frag in &b.flow.frags[row.frags.start as usize..row.frags.end as usize] {
+                let piece = &b.flow.pieces[frag.piece as usize];
+                if let PieceKind::Table(table) = &piece.kind {
+                    return Some((frag_rect(row, frag, piece).offset(0.0, self.tops[block]), table));
+                }
+            }
+        }
+        None
+    }
+
+    /// The table drawn as one that a byte of the document is in: the block that draws it, where, and its layout.
+    pub fn table_at(&self, offset: usize) -> Option<(usize, Rect, &TableLayout)> {
+        if self.blocks.is_empty() {
+            return None;
+        }
+        // Its lines after the first take no room: the first line's block draws it.
+        let mut block = self.block_of_offset(offset);
+        while self.blocks[block].flow.rows.is_empty() && block > 0 {
+            block -= 1;
+        }
+        let (frame, table) = self.table_in(block)?;
+        let start = self.starts[block];
+        (offset >= start + table.bytes.start && offset <= start + table.bytes.end).then_some((block, frame, table))
+    }
+
+    /// The byte at a point on a table drawn as one (a point beside it goes to the cell nearest it).
+    fn table_offset(&self, block: usize, frame: Rect, table: &TableLayout, p: Point) -> Option<usize> {
+        table.byte_at(Point::new(p.x - frame.x, p.y - frame.y)).map(|byte| self.starts[block] + byte)
+    }
+
+    /// A move up or down from a byte in a table drawn as one: to the row of its cell's text above or below, else to
+    /// the cell above or below. None when the move leaves the table.
+    pub fn table_step(&self, offset: usize, x: f32, down: bool) -> Option<usize> {
+        let (block, frame, table) = self.table_at(offset)?;
+        let start = self.starts[block];
+        let (row, column) = table.cell_of(offset - start)?;
+        let cell = &table.cells[row][column];
+        let source = cell.source.clone()?;
+        let at = ((offset - start).clamp(source.start, source.end) - cell.base) as u32;
+        let flow_row = cell.flow.row_of(at);
+        let origin = table.text_origin(row, column);
+        if (down && flow_row + 1 < cell.flow.rows.len()) || (!down && flow_row > 0) {
+            let target = &cell.flow.rows[if down { flow_row + 1 } else { flow_row - 1 }];
+            let byte = cell.flow.byte_at(Point::new(x - frame.x - origin.x, target.top + target.height / 2.0)) as usize;
+            return Some(start + cell.base + byte);
+        }
+        let mut next = row;
+        loop {
+            if down {
+                next += 1;
+                if next >= table.rows.len() {
+                    return None;
+                }
+            } else {
+                next = next.checked_sub(1)?;
+            }
+            if table.rows[next] > 0.0 {
+                break;
+            }
+        }
+        let rect = table.cell_rect(next, 0);
+        let y = if down { rect.y + 1.0 } else { rect.bottom() - 1.0 };
+        self.table_offset(block, frame, table, Point::new(x, frame.y + y))
+    }
+
+    /// Where a move up or down lands in a table a block draws, coming from above (`down`) or below: its first row
+    /// that shows, or its last.
+    pub fn table_entry(&self, block: usize, x: f32, down: bool) -> Option<usize> {
+        let (frame, table) = self.table_in(block)?;
+        let y = if down { table.rows.iter().position(|h| *h > 0.0).map_or(0.0, |row| table.cell_rect(row, 0).y + 1.0) } else { table.size.h - 1.0 };
+        self.table_offset(block, frame, table, Point::new(x, frame.y + y))
+    }
+
+    /// The start and end of the row of a cell's text that a byte in a table drawn as one is on.
+    pub fn table_row_ends(&self, offset: usize) -> Option<(usize, usize)> {
+        let (block, _, table) = self.table_at(offset)?;
+        let start = self.starts[block];
+        let (row, column) = table.cell_of(offset - start)?;
+        let cell = &table.cells[row][column];
+        let source = cell.source.clone()?;
+        let at = ((offset - start).clamp(source.start, source.end) - cell.base) as u32;
+        let r = cell.flow.row_of(at);
+        let found = cell.flow.rows.get(r)?;
+        let base = start + cell.base;
+        let end = if r + 1 < cell.flow.rows.len() { base + found.text_end as usize } else { start + source.end };
+        Some(((base + found.bytes.start as usize).max(start + source.start), end))
+    }
+
     /// Where the caret stands for a byte of the document.
     pub fn caret(&self, offset: usize) -> CaretPlace {
         if self.blocks.is_empty() {
             return CaretPlace { x: 0.0, top: 0.0, height: 20.0, baseline: 15.0 };
+        }
+        // In a table drawn as one: in its cell.
+        if let Some((block, frame, table)) = self.table_at(offset) {
+            if let Some(place) = table.caret(offset - self.starts[block]) {
+                return CaretPlace { x: frame.x + place.x, top: frame.y + place.top, ..place };
+            }
         }
         let index = self.block_of_offset(offset);
         let block = &self.blocks[index];
@@ -867,6 +1120,12 @@ impl DocLayout {
         }
         while self.blocks[index].flow.rows.is_empty() && index > 0 {
             index -= 1;
+        }
+        // On a table drawn as one: in the cell under the point.
+        if let Some((frame, table)) = self.table_in(index) {
+            if let Some(offset) = self.table_offset(index, frame, table, p) {
+                return offset;
+            }
         }
         let block = &self.blocks[index];
         self.starts[index] + block.flow.byte_at(Point::new(p.x, p.y - self.tops[index])) as usize
@@ -937,11 +1196,18 @@ impl DocLayout {
         if self.blocks.is_empty() || range.start >= range.end {
             return rects;
         }
-        let first = self.block_of_offset(range.start);
+        // A range that starts in a table drawn as one starts at the block that draws it.
+        let first = self.table_at(range.start).map_or_else(|| self.block_of_offset(range.start), |(block, _, _)| block);
         for index in first..self.blocks.len() {
             let start = self.starts[index];
             if start >= range.end {
                 break;
+            }
+            if let Some((frame, table)) = self.table_in(index) {
+                let mut cells = Vec::new();
+                table.range_rects(range.start.saturating_sub(start)..range.end - start, &mut cells);
+                rects.extend(cells.into_iter().map(|r| r.offset(frame.x, frame.y)));
+                continue;
             }
             let block = &self.blocks[index];
             let end = start + block.len() as usize;
@@ -980,6 +1246,7 @@ pub fn frag_rect(row: &Row, frag: &Frag, piece: &Piece) -> Rect {
     match &piece.kind {
         PieceKind::Box(b) => Rect::new(frag.x, row.top + row.baseline - (b.size.h - b.descent()), b.size.w, b.size.h),
         PieceKind::Table(t) => Rect::new(frag.x, row.top + row.baseline - t.size.h, t.size.w, t.size.h),
+        PieceKind::Figure(f) => Rect::new(frag.x, row.top + row.baseline - (f.size.h - f.descent), f.size.w, f.size.h),
         _ => Rect::new(frag.x, row.top, frag.w, row.height),
     }
 }
@@ -1131,7 +1398,7 @@ pub(super) mod tests {
             }
             StyledLine { look: LineLook::new(20.0, font), runs }
         }
-        fn table_cells(&mut self, _table: usize, _pictures: &mut dyn Pictures) -> TableCells {
+        fn table_cells(&mut self, _table: usize, _reveal: &Reveal, _pictures: &mut dyn Pictures) -> TableCells {
             TableCells::default()
         }
     }
@@ -1141,7 +1408,8 @@ pub(super) mod tests {
         let mut doc = DocLayout::default();
         let (mut measures, mut pictures) = (MeasureCache::default(), NoPictures);
         let metrics = MdMetrics::new(12.0);
-        let mut cx = LayoutContext { backend: &FakeBackend, measures: &mut measures, pictures: &mut pictures, metrics: &metrics };
+        let mut math = MathCache::default();
+        let mut cx = LayoutContext { backend: &FakeBackend, measures: &mut measures, pictures: &mut pictures, metrics: &metrics, math: &mut math };
         doc.update(&mut source, &Reveal::default(), width, &mut cx);
         (doc, source)
     }
@@ -1268,7 +1536,8 @@ pub(super) mod tests {
         let mut doc = DocLayout::default();
         let (mut measures, mut pictures) = (MeasureCache::default(), NoPictures);
         let metrics = MdMetrics::new(12.0);
-        let mut cx = LayoutContext { backend: &FakeBackend, measures: &mut measures, pictures: &mut pictures, metrics: &metrics };
+        let mut math = MathCache::default();
+        let mut cx = LayoutContext { backend: &FakeBackend, measures: &mut measures, pictures: &mut pictures, metrics: &metrics, math: &mut math };
         doc.update(&mut source, &Reveal::default(), 100.0, &mut cx);
         let before: Vec<*const BlockLayout> = doc.blocks.iter().map(Rc::as_ptr).collect();
         let mut source = Plain::new("first\nsecond line\nthird");

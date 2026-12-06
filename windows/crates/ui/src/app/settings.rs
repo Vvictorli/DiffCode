@@ -104,6 +104,8 @@ pub struct Settings {
     /// How a Markdown file opens (#42), and how a comparison of one does: each keeps the view last picked for it.
     pub markdown_file_view: MarkdownMode,
     pub markdown_diff_view: MarkdownMode,
+    /// Whether rendered Markdown fetches the pictures it names on the web; off, they show as their names.
+    pub markdown_web_pictures: bool,
     /// Fold unchanged code away, keeping `fold_context` lines on each side of every change (#22).
     pub fold_unchanged: bool,
     pub fold_context: usize,
@@ -220,6 +222,7 @@ impl Default for Settings {
             wrap_lines: false,
             markdown_file_view: MarkdownMode::Rendered,
             markdown_diff_view: MarkdownMode::Source,
+            markdown_web_pictures: false,
             fold_unchanged: false,
             fold_context: 3,
             ignore_whitespace: false,
@@ -306,6 +309,7 @@ impl Settings {
         let view = |k: &str| map.get(k).and_then(|v| MarkdownMode::named(v));
         s.markdown_file_view = view("markdownFileView").unwrap_or(MarkdownMode::Rendered);
         s.markdown_diff_view = view("markdownDiffView").unwrap_or(MarkdownMode::Source);
+        s.markdown_web_pictures = b("markdownWebPictures").unwrap_or(false);
         s.fold_unchanged = b("foldUnchanged").unwrap_or(false);
         if let Some(v) = map.get("foldContext").and_then(|v| v.parse::<usize>().ok()) {
             s.fold_context = v.clamp(FOLD_CONTEXT_RANGE.0, FOLD_CONTEXT_RANGE.1);
@@ -382,6 +386,7 @@ impl Settings {
         put("wrapLines", self.wrap_lines.to_string());
         put("markdownFileView", self.markdown_file_view.name().to_string());
         put("markdownDiffView", self.markdown_diff_view.name().to_string());
+        put("markdownWebPictures", self.markdown_web_pictures.to_string());
         put("foldUnchanged", self.fold_unchanged.to_string());
         put("foldContext", self.fold_context.to_string());
         put("ignoreWhitespace", self.ignore_whitespace.to_string());

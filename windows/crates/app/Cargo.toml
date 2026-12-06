@@ -28,14 +28,22 @@ windows = { version = "0.62", features = [
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
+    # Export as PDF draws sheets with Direct2D on a Direct3D device and prints them (#42).
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
     "Win32_Networking_WinInet",
     "Win32_Security",
+    "Win32_Storage_Xps",
+    "Win32_Storage_Xps_Printing",
     "Win32_System_Com",
+    # The PNG encoder's frame options, for a screenshot pasted on a Markdown page.
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
@@ -45,6 +53,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Registry",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -57,7 +66,7 @@ windows = { version = "0.62", features = [
 gtk = "0.18"
 gdk-pixbuf = "0.18"
 pangocairo = "0.18"
-cairo-rs = { version = "0.18", features = ["png"] }
+cairo-rs = { version = "0.18", features = ["png", "pdf"] }
 async-channel = "2"
 libc = "0.2"
 

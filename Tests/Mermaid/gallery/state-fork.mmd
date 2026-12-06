@@ -1,0 +1,15 @@
+stateDiagram-v2
+    state fork_state <<fork>>
+    [*] --> fork_state
+    fork_state --> Fetch
+    fork_state --> Index
+    state join_state <<join>>
+    Fetch --> join_state
+    Index --> join_state
+    join_state --> Compare
+    state changed <<choice>>
+    Compare --> changed
+    changed --> ShowDiff : files differ
+    changed --> Nothing : same
+    ShowDiff --> [*]
+    Nothing --> [*]

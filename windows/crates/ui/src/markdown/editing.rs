@@ -495,6 +495,250 @@ pub fn toggle_task(cx: EditContext, line: usize) -> Smart {
     apply(cx, &changes)
 }
 
+// MARK: Tables (#42)
+
+/// A line of a table split at its pipes (those no backslash escapes), as the reader splits it: the line's text
+/// without its container markers and the spaces around it, whether it starts and ends with a pipe, and what is
+/// between the pipes, spaces included, cell by cell. A pipe follows every cell but a last one with none after it.
+struct TableLine {
+    content: Range<usize>,
+    leading: bool,
+    trailing: bool,
+    slots: Vec<Range<usize>>,
+}
+
+fn is_blank_byte(b: u8) -> bool {
+    b == b' ' || b == b'\t'
+}
+
+/// `text[from..end]` split as a table line (offsets in `text`).
+fn split_table_line(text: &str, from: usize, end: usize) -> TableLine {
+    let bytes = text.as_bytes();
+    let (mut a, mut b) = (from, end);
+    while a < b && is_blank_byte(bytes[a]) {
+        a += 1;
+    }
+    while b > a && is_blank_byte(bytes[b - 1]) {
+        b -= 1;
+    }
+    let leading = a < b && bytes[a] == b'|';
+    let mut start = if leading { a + 1 } else { a };
+    let (mut p, mut slots, mut trailing) = (start, Vec::new(), false);
+    while p < b {
+        if bytes[p] == b'\\' && p + 1 < b {
+            p += 2;
+            continue;
+        }
+        if bytes[p] == b'|' {
+            slots.push(start..p);
+            start = p + 1;
+            trailing = p + 1 == b;
+        }
+        p += 1;
+    }
+    if start < b {
+        slots.push(start..b);
+        trailing = false;
+    }
+    TableLine { content: a..b, leading, trailing, slots }
+}
+
+fn table_line(text: &str, line: &Line) -> TableLine {
+    split_table_line(text, line.content_start.min(line.range.end), line.range.end)
+}
+
+/// The line a row of a table is on: the header's, or a row's (the delimiter line comes between).
+fn row_line(table: &crate::core::markdown::Table, row: usize) -> usize {
+    table.lines.start + if row == 0 { 0 } else { row + 1 }
+}
+
+/// Text for a table cell: pipes escaped (but one a backslash already escapes), so that they stay in the cell, and
+/// line breaks spaces. `escaped`: what comes before it ends with a backslash that escapes the next character.
+pub fn cell_text(text: &str, mut escaped: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '|' if !escaped => out.push_str("\\|"),
+            '\r' => {}
+            '\n' => out.push(' '),
+            _ => out.push(c),
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    out
+}
+
+/// What is typed into an empty cell (the caret before the pipe that closes it) goes in with a space either side
+/// of it, `| x |`, not against the pipe.
+pub fn into_empty_cell(cx: EditContext, at: usize, typed: &str) -> Option<MdEdit> {
+    let bytes = cx.text.as_bytes();
+    let spaces = bytes[..at].iter().rev().take_while(|b| is_blank_byte(**b)).count();
+    let pipe = at.checked_sub(spaces + 1)?;
+    if bytes.get(pipe) != Some(&b'|') || bytes.get(at) != Some(&b'|') {
+        return None;
+    }
+    let put = (pipe + 2).min(at);
+    let before = if spaces == 0 { " " } else { "" };
+    let after = if spaces <= 1 { " " } else { "" };
+    let caret = put + before.len() + typed.len();
+    Some(MdEdit { range: put..put, text: format!("{before}{typed}{after}"), selection: caret..caret })
+}
+
+/// Pieces of the text replaced by others, in order, made one replacement.
+fn spliced(text: &str, pieces: &[(Range<usize>, String)], selection: Range<usize>) -> Option<MdEdit> {
+    let (start, end) = (pieces.first()?.0.start, pieces.last()?.0.end);
+    let mut out = String::new();
+    let mut at = start;
+    for (range, new) in pieces {
+        out.push_str(&text[at..range.start]);
+        out.push_str(new);
+        at = range.end;
+    }
+    out.push_str(&text[at..end]);
+    Some(MdEdit { range: start..end, text: out, selection })
+}
+
+/// A row of empty cells after row `after` (after the delimiter line, for the header), the caret in its cell
+/// `column`. Its cells are as wide as the header's, so that a table lined up in the source stays lined up.
+pub fn table_insert_row(cx: EditContext, table: usize, after: usize, column: usize) -> Option<MdEdit> {
+    let info = cx.doc.tables.get(table)?;
+    let line = cx.doc.lines.get(if after == 0 { info.lines.start + 1 } else { row_line(info, after) })?;
+    let header = table_line(cx.text, cx.doc.lines.get(info.lines.start)?);
+    let count = info.alignments.len().max(1);
+    // The container markers the line above has (a quote's, a list item's indent).
+    let mut row = String::from(&cx.text[line.range.start..line.content_start.min(line.range.end)]);
+    row.push('|');
+    let mut caret = 0;
+    for index in 0..count {
+        let width = header.slots.get(index).map_or(2, |slot| cx.text[slot.clone()].chars().count()).max(2);
+        row.push_str(&" ".repeat(width));
+        if index == column.min(count - 1) {
+            // An empty cell's text is before the pipe that closes it.
+            caret = row.len();
+        }
+        row.push('|');
+    }
+    let at = line.range.end;
+    let caret = at + 1 + caret;
+    Some(MdEdit { range: at..at, text: format!("\n{row}"), selection: caret..caret })
+}
+
+/// Row `row` taken out (never the header), the caret going to the row above, in the same column.
+pub fn table_delete_row(cx: EditContext, table: usize, row: usize, column: usize) -> Option<MdEdit> {
+    let info = cx.doc.tables.get(table)?;
+    if row == 0 || row >= info.rows.len() {
+        return None;
+    }
+    let line = cx.doc.lines.get(row_line(info, row))?;
+    let above = &info.rows[row - 1];
+    let caret = above.get(column).or(above.last()).map_or(cx.doc.lines[info.lines.start].range.start, |cell| cell.end);
+    Some(MdEdit { range: line.range.start - 1..line.range.end, text: String::new(), selection: caret..caret })
+}
+
+/// A column of empty cells put in before column `column`, or after it with `after`, on every line long enough;
+/// the caret goes into its cell in row `row`.
+pub fn table_insert_column(cx: EditContext, table: usize, row: usize, column: usize, after: bool) -> Option<MdEdit> {
+    let info = cx.doc.tables.get(table)?;
+    let (caret_line, header_line) = (row_line(info, row), info.lines.start);
+    let mut pieces: Vec<(Range<usize>, String)> = Vec::new();
+    let (mut shift, mut caret, mut header_caret) = (0isize, None, 0usize);
+    for index in info.lines.clone() {
+        let parts = table_line(cx.text, &cx.doc.lines[index]);
+        let cell = if index == info.lines.start + 1 { " --- " } else { "  " };
+        let (at, insert, closing) = if after || column > 0 {
+            let left = if after { column } else { column - 1 };
+            let Some(slot) = parts.slots.get(left) else { continue };
+            if left + 1 < parts.slots.len() || parts.trailing {
+                // After the pipe that closes the cell on its left.
+                (slot.end + 1, format!("{cell}|"), cell.len())
+            } else {
+                // After a last cell with no pipe after it: a pipe before the new cell, and one after it.
+                (slot.end, format!(" |{cell}|"), 2 + cell.len())
+            }
+        } else if parts.leading {
+            (parts.content.start + 1, format!("{cell}|"), cell.len())
+        } else {
+            // Before a first cell with no pipe before it: the line starts with one now.
+            (parts.content.start, format!("|{cell}| "), 1 + cell.len())
+        };
+        let place = (at as isize + shift) as usize + closing;
+        if index == caret_line {
+            caret = Some(place);
+        }
+        if index == header_line {
+            header_caret = place;
+        }
+        shift += insert.len() as isize;
+        pieces.push((at..at, insert));
+    }
+    let caret = caret.unwrap_or(header_caret);
+    spliced(cx.text, &pieces, caret..caret)
+}
+
+/// Column `column` taken out of every line that has it (a table keeps one column at least); the caret goes into the
+/// cell before it in row `row`, or after it for the first column.
+pub fn table_delete_column(cx: EditContext, table: usize, row: usize, column: usize) -> Option<MdEdit> {
+    let info = cx.doc.tables.get(table)?;
+    if info.alignments.len() < 2 || column >= info.alignments.len() {
+        return None;
+    }
+    let (caret_line, header_line) = (row_line(info, row), info.lines.start);
+    let mut pieces: Vec<(Range<usize>, String)> = Vec::new();
+    let (mut shift, mut caret, mut header_caret) = (0isize, None, 0usize);
+    for index in info.lines.clone() {
+        let parts = table_line(cx.text, &cx.doc.lines[index]);
+        let Some(slot) = parts.slots.get(column) else { continue };
+        let content = parts.content.clone();
+        let cut = if parts.leading || column > 0 { slot.start - 1..slot.end } else { slot.start..(slot.end + 1).min(content.end) };
+        let mut new = format!("{}{}", &cx.text[content.start..cut.start], &cx.text[cut.end..content.end]);
+        let split = split_table_line(&new, 0, new.len());
+        if !split.leading && !split.trailing && split.slots.len() < 2 {
+            // No pipe left (a table of two columns without pipes at its sides): one each side keeps it a table.
+            new = format!("| {} |", new.trim());
+        }
+        let split = split_table_line(&new, 0, new.len());
+        let target = if column == 0 { 0 } else { column - 1 };
+        let start = (content.start as isize + shift) as usize;
+        let place = split.slots.get(target).map(|slot| {
+            let inside = &new[slot.clone()];
+            start + slot.start + inside.trim_end().len()
+        });
+        if index == caret_line {
+            caret = place;
+        }
+        if index == header_line {
+            header_caret = place.unwrap_or(start);
+        }
+        shift += new.len() as isize - content.len() as isize;
+        pieces.push((content, new));
+    }
+    let caret = caret.unwrap_or(header_caret);
+    spliced(cx.text, &pieces, caret..caret)
+}
+
+/// Column `column` aligned: its delimiter cell gets the colons for it, as long as it was where it can be.
+pub fn table_align(cx: EditContext, table: usize, column: usize, alignment: crate::core::markdown::Alignment) -> Option<MdEdit> {
+    use crate::core::markdown::Alignment;
+    let info = cx.doc.tables.get(table)?;
+    let parts = table_line(cx.text, cx.doc.lines.get(info.lines.start + 1)?);
+    let slot = parts.slots.get(column)?;
+    let inside = &cx.text[slot.clone()];
+    let trimmed = inside.trim();
+    let start = slot.start + (inside.len() - inside.trim_start().len());
+    let range = start..start + trimmed.len();
+    let (left, right) = match alignment {
+        Alignment::None => (false, false),
+        Alignment::Left => (true, false),
+        Alignment::Center => (true, true),
+        Alignment::Right => (false, true),
+    };
+    let dashes = trimmed.len().saturating_sub(usize::from(left) + usize::from(right)).max(1);
+    let new = format!("{}{}{}", if left { ":" } else { "" }, "-".repeat(dashes), if right { ":" } else { "" });
+    let moved = |at: usize| if at >= range.end { at + new.len() - trimmed.len() } else { at };
+    let selection = moved(cx.selection.start)..moved(cx.selection.end);
+    Some(MdEdit { range, text: new, selection })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,6 +809,111 @@ mod tests {
     }
 
     // MARK: The cases of the Mac version (MarkdownViewTests.swift)
+
+    /// `marked` with the table the caret is in changed by `change` (given the table, row and column of the cell).
+    fn table_after(marked: &str, change: impl Fn(EditContext, usize, usize, usize) -> Option<MdEdit>) -> String {
+        let (text, selection) = hat_unmarked(marked);
+        let doc = MarkdownDocument::parse(&text);
+        let cx = EditContext { text: &text, doc: &doc, selection: &selection };
+        let at = selection.start;
+        let (table, row, column) = doc
+            .tables
+            .iter()
+            .enumerate()
+            .find_map(|(t, info)| info.rows.iter().enumerate().find_map(|(r, cells)| cells.iter().position(|c| c.start <= at && at <= c.end).map(|c| (t, r, c))))
+            .expect("the caret is in a cell");
+        let edit = change(cx, table, row, column).expect("a change");
+        let mut out = text.clone();
+        out.replace_range(edit.range.clone(), &edit.text);
+        marked_text(&out, &edit.selection)
+    }
+
+    /// Tables have pipes: their tests mark the caret with `^`.
+    fn hat_unmarked(marked: &str) -> (String, Range<usize>) {
+        let at = marked.find('^').expect("a `^` for the caret");
+        (marked.replacen('^', "", 1), at..at)
+    }
+
+    fn marked_text(text: &str, selection: &Range<usize>) -> String {
+        assert!(selection.is_empty());
+        let mut out = text.to_string();
+        out.insert(selection.start, '^');
+        out
+    }
+
+    #[test]
+    fn rows_and_columns_come_and_go_without_the_rest_of_the_table_changing() {
+        let table = "| Name | Count |\n|:-----|------:|\n| a^ | 1 |\n| b | 2 |\n";
+        // A row below, its cells as wide as the header's; the caret in the same column.
+        assert_eq!(table_after(table, table_insert_row), "| Name | Count |\n|:-----|------:|\n| a | 1 |\n|      ^|       |\n| b | 2 |\n");
+        // Below the header: after the delimiter line.
+        assert_eq!(
+            table_after("| N^ame | Count |\n|---|---|\n| a | 1 |", table_insert_row),
+            "| Name | Count |\n|---|---|\n|      ^|       |\n| a | 1 |"
+        );
+        // Taken out: the caret goes to the row above.
+        assert_eq!(table_after("| N | C |\n|---|---|\n| a | 1 |\n| b^ | 2 |\n", table_delete_row), "| N | C |\n|---|---|\n| a^ | 1 |\n");
+        assert!(table_after_none("| N^ | C |\n|---|---|\n| a | 1 |", table_delete_row));
+        // A column after, on every line; the delimiter gets dashes.
+        assert_eq!(
+            table_after("| N | C |\n|---|--:|\n| a^ | 1 |\n", |cx, t, r, c| table_insert_column(cx, t, r, c, true)),
+            "| N |  | C |\n|---| --- |--:|\n| a |  ^| 1 |\n"
+        );
+        // Before the first, in a table without pipes at its sides: the lines start with one.
+        assert_eq!(table_after("N | C\n--|--\na^ | 1\n", |cx, t, r, c| table_insert_column(cx, t, r, c, false)), "|  | N | C\n| --- | --|--\n|  ^| a | 1\n");
+        // After a last cell without a pipe after it.
+        assert_eq!(table_after("N | C^\n--|--\na | 1\n", |cx, t, r, c| table_insert_column(cx, t, r, c, true)), "N | C |  ^|\n--|-- | --- |\na | 1 |  |\n");
+        // Taken out: the caret goes to the cell before.
+        assert_eq!(table_after("| N | C | D |\n|---|:-:|---|\n| a | 1^ | x |\n", table_delete_column), "| N | D |\n|---|---|\n| a^ | x |\n");
+        assert_eq!(table_after("| N^ | C |\n|---|---|\n| a | 1 |\n", table_delete_column), "| C^ |\n|---|\n| 1 |\n");
+        // Two columns without pipes at the sides: the one left gets them.
+        assert_eq!(table_after("N | C^\n--|--\na | 1\n", table_delete_column), "| N^ |\n| -- |\n| a |\n");
+        assert!(table_after_none("| N^ |\n|---|\n| a |", table_delete_column));
+    }
+
+    #[test]
+    fn a_column_is_aligned_by_its_delimiter_cell() {
+        use crate::core::markdown::Alignment;
+        let align = |marked: &str, a: Alignment| table_after(marked, move |cx, t, _, c| table_align(cx, t, c, a));
+        assert_eq!(align("| N | C |\n|-----|---|\n| a | 1^ |", Alignment::Center), "| N | C |\n|-----|:-:|\n| a | 1^ |");
+        assert_eq!(align("| N^ | C |\n|-----|---|\n| a | 1 |", Alignment::Right), "| N^ | C |\n|----:|---|\n| a | 1 |");
+        assert_eq!(align("| N^ | C |\n|:---:|---|", Alignment::None), "| N^ | C |\n|-----|---|");
+        assert_eq!(align("| N | C |\n|-|---|\n| a^ | 1 |", Alignment::Center), "| N | C |\n|:-:|---|\n| a^ | 1 |");
+    }
+
+    #[test]
+    fn text_for_a_cell_keeps_its_pipes_in_it() {
+        assert_eq!(cell_text("a|b\r\nc", false), "a\\|b c");
+        assert_eq!(cell_text("a\\|b", false), "a\\|b");
+        assert_eq!(cell_text("|", true), "|");
+        assert_eq!(cell_text("\\\\|", false), "\\\\\\|");
+        let typed = |marked: &str, put: &str| {
+            let (text, selection) = hat_unmarked(marked);
+            let doc = MarkdownDocument::parse(&text);
+            let edit = into_empty_cell(EditContext { text: &text, doc: &doc, selection: &selection }, selection.start, put).expect("an empty cell");
+            let mut out = text.clone();
+            out.replace_range(edit.range.clone(), &edit.text);
+            marked_text(&out, &edit.selection)
+        };
+        assert_eq!(typed("|  ^|", "x"), "| x^ |");
+        assert_eq!(typed("| ^|", "x"), "| x^ |");
+        assert_eq!(typed("|^|", "x"), "| x^ |");
+        assert_eq!(typed("|    ^|", "xy"), "| xy^   |");
+    }
+
+    fn table_after_none(marked: &str, change: impl Fn(EditContext, usize, usize, usize) -> Option<MdEdit>) -> bool {
+        let (text, selection) = hat_unmarked(marked);
+        let doc = MarkdownDocument::parse(&text);
+        let cx = EditContext { text: &text, doc: &doc, selection: &selection };
+        let at = selection.start;
+        let (table, row, column) = doc
+            .tables
+            .iter()
+            .enumerate()
+            .find_map(|(t, info)| info.rows.iter().enumerate().find_map(|(r, cells)| cells.iter().position(|c| c.start <= at && at <= c.end).map(|c| (t, r, c))))
+            .expect("the caret is in a cell");
+        change(cx, table, row, column).is_none()
+    }
 
     #[test]
     fn return_carries_on_lists_and_quotes() {

@@ -91,6 +91,14 @@ fn main() {
         }
         return;
     }
+    if let Some(out) = flag("--math") {
+        render_math(&out, dark);
+        return;
+    }
+    if let Some(out) = flag("--mermaid") {
+        render_mermaid(&args, &out, dark);
+        return;
+    }
     if let Some(out) = flag("--diff") {
         render_diff(&args, &out, dark);
         return;
@@ -99,9 +107,391 @@ fn main() {
         render_app(&args, &out, dark);
         return;
     }
+    if let (Some(file), Some(out)) = (flag("--print"), flag("--pages")) {
+        print_markdown(&backend, &file, &out);
+        return;
+    }
+    if let Some(file) = flag("--page") {
+        render_page(&backend, &args, &file, dark);
+        return;
+    }
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
+    eprintln!("       DiffCode --math out.png [--dark]");
+    eprintln!("       DiffCode --mermaid out.png [--file diagram.mmd] [--only name-prefix] [--width points] [--dark]");
     eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
     eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--fold context] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--click x,y] [--mouse x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
+}
+
+/// `--print file.md --pages out`: the file as Export as PDF prints it, a PNG a sheet (out-1.png, out-2.png…).
+#[cfg(target_os = "macos")]
+fn print_markdown(backend: &mac::MacBackend, file: &str, out: &str) {
+    use diffcode_ui::platform::PdfDocument;
+    let path = std::path::Path::new(file);
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = std::fs::canonicalize(path).ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let mut export = diffcode_ui::markdown::export::MarkdownExport::new(text, name, folder.clone(), folder, None, 13.0, None);
+    let paper = diffcode_ui::platform::A4;
+    let pages = export.paginate(paper, backend);
+    for index in 0..pages {
+        let mut painter = mac::MacPainter::new(backend, paper, 1.5);
+        export.paint(index, &mut painter, backend);
+        let png = format!("{out}-{}.png", index + 1);
+        if !painter.write_png(std::path::Path::new(&png)) {
+            eprintln!("could not write {png}");
+            std::process::exit(1);
+        }
+    }
+    println!("{pages}");
+}
+
+/// `--page file.md --out page.png`: the Markdown page alone, being edited, after the steps given in order
+/// (`--click x,y`, `--dclick x,y`, `--type text`, `--key name`), with `--size WxH`.
+#[cfg(target_os = "macos")]
+fn render_page(backend: &mac::MacBackend, args: &[String], file: &str, dark: bool) {
+    use diffcode_ui::canvas::{CodeCanvas, Mode};
+    use diffcode_ui::core::diff::{DiffDocument, EditInfo, TextBuffer};
+    use diffcode_ui::core::editor_session::EditorSession;
+    use diffcode_ui::geom::{Point, Rect, Size};
+    use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
+    use diffcode_ui::markdown::view::MarkdownView;
+    use diffcode_ui::text_field::Clipboard;
+    use diffcode_ui::ui::{Id, Ui, UiState};
+
+    struct NoClip;
+    impl Clipboard for NoClip {
+        fn get(&mut self) -> Option<String> {
+            None
+        }
+        fn set(&mut self, _: &str) {}
+    }
+    let values = |name: &str| -> Vec<String> { args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect() };
+    let out = values("--out").into_iter().next().unwrap_or_else(|| "page.png".into());
+    let size = values("--size")
+        .into_iter()
+        .next()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some(Size::new(w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or(Size::new(760.0, 560.0));
+    let path = std::path::Path::new(file);
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    let mut doc = DiffDocument::new(TextBuffer::new(Vec::new()), TextBuffer::new(lines), Vec::new(), diffcode_ui::core::syntax::detect("a.md"));
+    doc.is_plain_file = true;
+    doc.editing = Some(EditInfo { fingerprint: Some([0; 32]), ..Default::default() });
+    let mut canvas = CodeCanvas::new();
+    canvas.set_document(Some(doc), Mode::Single, false);
+    let folder = std::fs::canonicalize(path).ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    canvas.editor = EditorSession::new(canvas.document().unwrap(), folder.clone().unwrap_or_default(), "a.md".into(), false);
+    let spec = diffcode_ui::theme_file::builtin("default").unwrap_or_else(diffcode_ui::theme_file::standard);
+    let theme = diffcode_ui::theme::Theme::new(spec, dark, 13.0, 13.0);
+    let mut view = MarkdownView::new(&theme);
+    view.reset(folder.clone(), folder);
+    let mut st = UiState::default();
+    let id = Id::new("page");
+    let frame = |view: &mut MarkdownView, canvas: &mut CodeCanvas, st: &mut UiState, event: Option<Event>, write: bool| {
+        if let Some(e) = &event {
+            st.observe(e);
+        }
+        let mut painter = mac::MacPainter::new(backend, size, 2.0);
+        let mut ui = Ui::begin(st, &mut painter, backend, &theme, event, size);
+        ui.focus(id);
+        view.show(&mut ui, id, Rect::new(0.0, 0.0, size.w, size.h), canvas, &mut NoClip);
+        ui.finish();
+        if write && !painter.write_png(std::path::Path::new(&out)) {
+            eprintln!("could not write {out}");
+            std::process::exit(1);
+        }
+    };
+    for _ in 0..3 {
+        frame(&mut view, &mut canvas, &mut st, None, false);
+    }
+    let point = |text: &str| -> Option<Point> {
+        let (x, y) = text.split_once(',')?;
+        Some(Point::new(x.parse().ok()?, y.parse().ok()?))
+    };
+    let steps: Vec<(String, String)> = args
+        .windows(2)
+        .filter(|w| matches!(w[0].as_str(), "--click" | "--dclick" | "--type" | "--key"))
+        .map(|w| (w[0].clone(), w[1].clone()))
+        .collect();
+    for (kind, value) in steps {
+        match kind.as_str() {
+            "--click" | "--dclick" => {
+                let Some(at) = point(&value) else { continue };
+                frame(&mut view, &mut canvas, &mut st, Some(Event::MouseMove(at)), false);
+                for clicks in 1..=if kind == "--dclick" { 2 } else { 1 } {
+                    frame(&mut view, &mut canvas, &mut st, Some(Event::MouseDown { pos: at, button: MouseButton::Left, clicks, mods: Modifiers::NONE }), false);
+                    frame(&mut view, &mut canvas, &mut st, Some(Event::MouseUp { pos: at, button: MouseButton::Left, mods: Modifiers::NONE }), false);
+                }
+            }
+            "--type" => {
+                for c in value.chars() {
+                    frame(&mut view, &mut canvas, &mut st, Some(Event::Text(c.to_string())), false);
+                }
+            }
+            "--key" => {
+                let (mods, name) = match value.split_once('+') {
+                    Some(("shift", name)) => (Modifiers::SHIFT, name),
+                    Some(("ctrl", name)) => (Modifiers::CTRL, name),
+                    _ => (Modifiers::NONE, value.as_str()),
+                };
+                let key = match name {
+                    "tab" => Key::Tab,
+                    "enter" => Key::Enter,
+                    "left" => Key::Left,
+                    "right" => Key::Right,
+                    "up" => Key::Up,
+                    "down" => Key::Down,
+                    "home" => Key::Home,
+                    "end" => Key::End,
+                    "backspace" => Key::Backspace,
+                    _ => continue,
+                };
+                frame(&mut view, &mut canvas, &mut st, Some(Event::Key { key, mods, repeat: false }), false);
+            }
+            _ => {}
+        }
+        frame(&mut view, &mut canvas, &mut st, None, false);
+    }
+    frame(&mut view, &mut canvas, &mut st, None, true);
+    println!("{}", view.document().0);
+}
+
+/// Draws formulas set by the math engine, each under its TeX, to look at how they are typeset; prints how long
+/// laying them out took.
+#[cfg(target_os = "macos")]
+fn render_math(out: &str, dark: bool) {
+    use diffcode_ui::geom::{Color, Point, Rect, Size};
+    use diffcode_ui::markdown::math::{self, MathCache, MathText};
+    use diffcode_ui::paint::{Backend, Font, Painter, TextRequest, TextStyle};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    const SIZE: f32 = 20.0;
+    const TEXT_SIZE: f32 = 15.0;
+    const WIDTH: f32 = 1300.0;
+    const MARGIN: f32 = 24.0;
+    let inline = [
+        r"x^2 + y^2 = z^2",
+        r"e^{i\pi} + 1 = 0",
+        r"\frac{a}{b}",
+        r"\sum_{i=1}^n i",
+        r"\int_0^1 f(x)\,dx",
+        r"\sqrt{2}",
+        r"\lim_{x \to 0} \frac{\sin x}{x} = 1",
+        r"\binom{n}{k}",
+        r"\left( \frac{1}{2} \right)",
+        r"\mathbb{R}^n",
+    ];
+    let displayed = [
+        r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}",
+        r"\sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}",
+        r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}",
+        r"\left( \sum_{k=1}^n a_k b_k \right)^2 \le \left( \sum_{k=1}^n a_k^2 \right) \left( \sum_{k=1}^n b_k^2 \right)",
+        r"\big( \Big( \bigg( \Bigg( \quad \big[ \Big[ \bigg[ \Bigg[ \quad \big\{ \Big\{ \bigg\{ \Bigg\{ \quad \big\langle \Big\langle \bigg\langle \Bigg\langle \quad \big| \Big| \bigg\| \Bigg\| \quad \big\lfloor \Big\rceil \bigg/ \Bigg\backslash \quad \Big\uparrow \Bigg\Downarrow",
+        r"\left\{ x \in \mathbb{R} \;\middle|\; x^2 < 2 \right\} \quad \left. \frac{df}{dx} \right|_{x=0} \quad \left\lVert \vec{v} \right\rVert",
+        r"\sqrt{x} \quad \sqrt{\frac{a}{b}} \quad \sqrt[3]{x^3+y^3} \quad \sqrt{\sqrt{\sqrt{x}}} \quad \sqrt{\frac{\frac{1}{2}}{3}}",
+        r"\hat{a} \check{b} \tilde{c} \acute{d} \grave{e} \dot{f} \ddot{g} \breve{h} \bar{i} \vec{v} \mathring{A} \quad \widehat{xyz} \widetilde{abc} \overline{AB} \underline{CD} \overrightarrow{AB} \overleftarrow{BA}",
+        r"\overbrace{a + b + c}^{\text{three}} \quad \underbrace{x_1 + \cdots + x_n}_{n} \quad \overset{!}{=} \quad \underset{n \to \infty}{\longrightarrow} \quad \stackrel{\text{def}}{=}",
+        r"\mathbb{N} \subset \mathbb{Z} \subset \mathbb{Q} \subset \mathbb{R} \subset \mathbb{C} \quad \mathcal{L}\{f\} \quad \mathfrak{g} \quad \mathbf{F} = m\mathbf{a} \quad \boldsymbol{\alpha} \quad \mathsf{T} \mathtt{x} \quad \mathrm{d}x",
+        r"A = \begin{pmatrix} a_{11} & a_{12} & \cdots & a_{1n} \\ a_{21} & a_{22} & \cdots & a_{2n} \\ \vdots & \vdots & \ddots & \vdots \\ a_{m1} & a_{m2} & \cdots & a_{mn} \end{pmatrix}",
+        r"\begin{bmatrix} 1 & 0 \\ 0 & 1 \end{bmatrix} \begin{vmatrix} a & b \\ c & d \end{vmatrix} \begin{Bmatrix} x \\ y \end{Bmatrix} \begin{Vmatrix} u \end{Vmatrix} \left( \begin{smallmatrix} a & b \\ c & d \end{smallmatrix} \right) \begin{matrix} 1 & 2 \end{matrix}",
+        r"|x| = \begin{cases} x & \text{if } x \ge 0 \\ -x & \text{otherwise} \end{cases}",
+        r"\begin{aligned} f(x) &= (x+1)^2 \\ &= x^2 + 2x + 1 \\ g &\le h \end{aligned} \qquad \begin{gathered} a = b \\ c + d = e \end{gathered}",
+        r"\begin{array}{c|cc} \oplus & 0 & 1 \\ \hline 0 & 0 & 1 \\ 1 & 1 & 0 \end{array} \qquad \begin{array}{|l|r|} \hline \text{left} & 1 \\ \hline \text{text} & 22 \\ \hline \end{array}",
+        r"E = mc^2 \tag{1}",
+        r"\nabla \times \mathbf{B} = \mu_0 \mathbf{J} + \mu_0 \varepsilon_0 \frac{\partial \mathbf{E}}{\partial t}",
+        r"\prod_{p \text{ prime}} \frac{1}{1 - p^{-s}} \quad \bigcup_{i \in I} A_i \quad \bigoplus_{k} V_k \quad \oint_C \mathbf{F} \cdot d\mathbf{r} \quad \iint_S f \quad \int\limits_a^b g",
+        r"f'(x) = \lim_{h \to 0} \frac{f(x+h) - f(x)}{h} \quad \max_{x \in X} g(x) \quad \operatorname*{arg\,min}_\theta L(\theta) \quad f''(x) \quad g'^2",
+        r"a \to b \Rightarrow c \longrightarrow d \mapsto e \Longleftrightarrow f \hookrightarrow g \uparrow \Downarrow \quad a \not= b \not\in C \not\subset D \ne E",
+        r"\color{red} x^2 + \color{blue} y^2 \quad \textcolor{#0a0}{z} \quad \boxed{E = mc^2} \quad a\phantom{bbb}c \quad \foo + \text{text, \textbf{bold} and \textit{italic}}",
+        r"\cfrac{1}{1 + \cfrac{1}{1 + \cfrac{1}{1 + x}}} \qquad \frac{1}{1 + \frac{1}{1 + \frac{1}{x}}} \qquad \dbinom{n}{k} \tbinom{n}{k}",
+        r"\textstyle\sum_{i} x_i \quad \scriptstyle \sum_i x_i \quad \displaystyle \frac{\int_0^1 f}{\tfrac{1}{2}} \quad x_{i_{j_k}}^{2^{2^2}}",
+        r"\forall \epsilon > 0\; \exists \delta > 0 : |x - a| < \delta \implies |f(x) - f(a)| < \epsilon",
+        r"\hbar \ell \Re \Im \aleph \infty \partial \emptyset \varnothing \angle \triangle \top \bot \therefore \because \cdots \ldots \vdots \ddots \pm \mp \times \div \cdot \circ \oplus \otimes \cup \cap \wedge \vee",
+        r"a = b + c \\ d = e",
+        r"\alpha \beta \gamma \delta \epsilon \varepsilon \zeta \eta \theta \vartheta \iota \kappa \lambda \mu \nu \xi \pi \rho \sigma \tau \upsilon \phi \varphi \chi \psi \omega \Gamma \Delta \Theta \Lambda \Xi \Pi \Sigma \Phi \Psi \Omega",
+        r"\frac{a}{b",
+    ];
+    let backend = mac::MacBackend::new();
+    let mut cache = MathCache::default();
+    let (background, ink, muted, guide) = if dark {
+        (Color::hex(0x1E1F22), Color::hex(0xDFE1E5), Color::hex(0x8C8F94), Color::hex(0x2F3136))
+    } else {
+        (Color::hex(0xFFFFFF), Color::hex(0x1F2328), Color::hex(0x6E7781), Color::hex(0xEEF0F2))
+    };
+    let label = |text: &str, size: f32| {
+        backend.layout(&TextRequest { text: Arc::from(text), style: TextStyle::new(Font::ui(size)), runs: Vec::new(), bold_ranges: Vec::new() })
+    };
+
+    // Everything laid out once to size the picture, then again from the warm cache to time the engine alone.
+    let cold = Instant::now();
+    let mut text = MathText::new(&backend, &mut cache);
+    let lines: Vec<_> = inline.iter().map(|tex| text.layout_tex(tex, false, TEXT_SIZE)).collect();
+    let blocks: Vec<_> = displayed.iter().map(|tex| text.layout_tex(tex, true, SIZE)).collect();
+    let cold = cold.elapsed();
+    let warm = Instant::now();
+    let rounds = 20;
+    for _ in 0..rounds {
+        for tex in &inline {
+            let _ = text.layout_tex(tex, false, TEXT_SIZE);
+        }
+        for tex in &displayed {
+            let _ = text.layout_tex(tex, true, SIZE);
+        }
+    }
+    let count = (inline.len() + displayed.len()) * rounds;
+    let warm = warm.elapsed().as_secs_f64() / count as f64;
+    eprintln!("math: {} formulas, first layout {:.1} ms in all, then {:.3} ms a formula", inline.len() + displayed.len(), cold.as_secs_f64() * 1000.0, warm * 1000.0);
+
+    let label_height = 18.0;
+    let gap = 14.0;
+    let inline_height = lines.iter().flatten().map(|l| l.ascent + l.descent).fold(TEXT_SIZE * 1.5, f32::max);
+    let mut height = MARGIN + label_height + inline_height + gap;
+    for block in &blocks {
+        let body = block.as_ref().map_or(SIZE * 1.4, |l| l.ascent + l.descent);
+        height += label_height + body + gap;
+    }
+    height += MARGIN;
+
+    let mut painter = mac::MacPainter::new(&backend, Size::new(WIDTH, height.ceil()), 2.0);
+    painter.fill_rect(Rect::new(0.0, 0.0, WIDTH, height.ceil()), background);
+    let mut y = MARGIN;
+    painter.text(label("Inline, between words, on one baseline:", 11.0).as_ref(), Point::new(MARGIN, y), muted);
+    y += label_height;
+    let ascent = lines.iter().flatten().map(|l| l.ascent).fold(TEXT_SIZE, f32::max);
+    let baseline = y + ascent;
+    painter.fill_rect(Rect::new(MARGIN, baseline, WIDTH - 2.0 * MARGIN, 0.5), guide);
+    let mut x = MARGIN;
+    for (i, line) in lines.iter().enumerate() {
+        let word = label(if i == 0 { "Text" } else { "and" }, TEXT_SIZE);
+        painter.text(word.as_ref(), Point::new(x, baseline - word.baseline()), ink);
+        x += word.size().w + 5.0;
+        if let Ok(line) = line {
+            math::draw(&mut painter, &mut text, line, Point::new(x, baseline), ink);
+            x += line.width + 5.0;
+        }
+    }
+    y += inline_height + gap;
+    for (tex, block) in displayed.iter().zip(&blocks) {
+        painter.text(label(tex, 11.0).as_ref(), Point::new(MARGIN, y), muted);
+        y += label_height;
+        match block {
+            Ok(block) => {
+                let baseline = y + block.ascent;
+                let left = ((WIDTH - block.width) / 2.0).max(MARGIN);
+                math::draw(&mut painter, &mut text, block, Point::new(left, baseline), ink);
+                if let Some(tag) = &block.tag {
+                    math::draw(&mut painter, &mut text, tag, Point::new(WIDTH - MARGIN - tag.width, baseline), ink);
+                }
+                y += block.ascent + block.descent + gap;
+            }
+            Err(error) => {
+                let message = label(&format!("{} ({}..{})", error.message, error.range.start, error.range.end), 13.0);
+                painter.text(message.as_ref(), Point::new(MARGIN, y), Color::hex(0xCC0000));
+                y += SIZE * 1.4 + gap;
+            }
+        }
+    }
+    if !painter.write_png(std::path::Path::new(out)) {
+        eprintln!("could not write {out}");
+        std::process::exit(1);
+    }
+}
+
+/// Draws Mermaid diagrams as the Markdown page shows them, through the engine and the page's colours: one file at
+/// its natural size, or the diagrams of `Tests/Mermaid/gallery` one under another in a column of the page's width
+/// (`--only` keeps those whose names start with it), each scaled down to the column when it is wider.
+#[cfg(target_os = "macos")]
+fn render_mermaid(args: &[String], out: &str, dark: bool) {
+    use diffcode_ui::core::mermaid;
+    use diffcode_ui::geom::{Point, Size};
+    use diffcode_ui::markdown::diagram;
+    use diffcode_ui::markdown::model::{MdMetrics, MdTheme};
+    use diffcode_ui::paint::{Backend, Font, Painter, TextRequest, TextStyle};
+    use diffcode_ui::theme::Theme;
+
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let single = flag("--file");
+    let files: Vec<std::path::PathBuf> = match &single {
+        Some(file) => vec![std::path::PathBuf::from(file)],
+        None => {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Tests/Mermaid/gallery");
+            let prefix = flag("--only").unwrap_or_default();
+            let mut files: Vec<_> = std::fs::read_dir(&dir)
+                .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect())
+                .unwrap_or_default();
+            files.retain(|p: &std::path::PathBuf| {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                name.ends_with(".mmd") && name.starts_with(&prefix)
+            });
+            files.sort();
+            files
+        }
+    };
+    let backend = mac::MacBackend::new();
+    let theme = Theme::new(scheme_flag(args), dark, 13.0, 13.0);
+    let md = MdTheme::of(&theme);
+    let colors = diagram::theme(&md);
+    let metrics = MdMetrics::new(13.0);
+    let size = diagram::font_size(metrics.base);
+    let column = flag("--width").and_then(|w| w.parse::<f32>().ok()).unwrap_or(metrics.max_width);
+    let mut laid = Vec::new();
+    for file in &files {
+        let source = std::fs::read_to_string(file).unwrap_or_default();
+        let mut measure = diagram::DiagramMeasure { backend: &backend };
+        let started = std::time::Instant::now();
+        let result = mermaid::layout(&source, size, &mut measure);
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        eprintln!("{name}: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+        laid.push((name, result));
+    }
+    let margin = 24.0;
+    let caption = Font::ui(11.0);
+    let caption_height = 22.0;
+    let scale_of = |d: &mermaid::Diagram| if single.is_some() && flag("--width").is_none() { 1.0 } else { (column / d.width.max(1.0)).min(1.0) };
+    let width = match (&single, laid.first()) {
+        (Some(_), Some((_, Ok(d)))) if flag("--width").is_none() => d.width,
+        _ => column,
+    };
+    let mut height = 0.0;
+    for (_, result) in &laid {
+        height += caption_height + result.as_ref().map_or(30.0, |d| d.height * scale_of(d)) + margin;
+    }
+    let canvas = Size::new(width + 2.0 * margin, height + margin);
+    let mut painter = mac::MacPainter::new(&backend, canvas, 2.0);
+    painter.fill_rect(diffcode_ui::geom::Rect::new(0.0, 0.0, canvas.w, canvas.h), md.background.with_alpha(1.0));
+    let text = |painter: &mut mac::MacPainter, line: &str, at: Point, color| {
+        let request = TextRequest { text: std::sync::Arc::from(line), style: TextStyle::new(caption), runs: Vec::new(), bold_ranges: Vec::new() };
+        let layout = backend.layout(&request);
+        painter.text(layout.as_ref(), at, color);
+    };
+    let mut y = margin;
+    for (name, result) in &laid {
+        match result {
+            Ok(d) => {
+                let scale = scale_of(d);
+                let note = if scale < 1.0 { format!("{name}  ({:.0} x {:.0}, shown at {:.0}%)", d.width, d.height, scale * 100.0) } else { format!("{name}  ({:.0} x {:.0})", d.width, d.height) };
+                text(&mut painter, &note, Point::new(margin, y), md.tertiary);
+                y += caption_height;
+                diagram::draw(&mut painter, &backend, d, Point::new(margin, y), scale, &colors);
+                y += d.height * scale + margin;
+            }
+            Err(e) => {
+                text(&mut painter, name, Point::new(margin, y), md.tertiary);
+                y += caption_height;
+                text(&mut painter, &e.to_string(), Point::new(margin, y), md.deleted);
+                y += 30.0 + margin;
+            }
+        }
+    }
+    if !painter.write_png(std::path::Path::new(out)) {
+        eprintln!("could not write {out}");
+        std::process::exit(1);
+    }
 }
 
 /// `--solarized` draws the gallery and the diff renders in Solarized; the app takes its scheme from its settings.

@@ -130,7 +130,7 @@ final class MarkdownStyler {
 
     /// What of line `index` the selection shows as written. Two selections with the same answer draw the line alike.
     func revealKey(_ index: Int, _ reveal: MarkdownReveal) -> [Int] {
-        guard reveal.selection != nil, index < doc.lines.count else { return [] }
+        guard reveal.selection != nil || reveal.cell != nil, index < doc.lines.count else { return [] }
         let line = doc.lines[index]
         var key: [Int] = []
         if reveal.shows(line.range) { key.append(-1) }
@@ -138,7 +138,11 @@ final class MarkdownStyler {
         case .fenceOpen(let block), .fenceClose(let block), .code(let block):
             if reveal.shows(codeRange(block)) { key.append(-2) }
         case .tableHeader(let table), .tableDelimiter(let table), .tableRow(let table, _):
-            if reveal.shows(tableRange(table)) { key.append(-2) }
+            if reveal.shows(tableRange(table)) {
+                key.append(-2)
+            } else if let open = openCell(table, reveal) {
+                key.append(contentsOf: [-4, open.row, open.column])
+            }
         case .html(let number):
             if reveal.shows(htmlRange(number)) { key.append(-2) }
         case .setextUnderline:
@@ -262,6 +266,22 @@ final class MarkdownStyler {
             look.marker = nil
             extras.append { hide(content) }
         }
+        /// A formula or a diagram drawn on the first line of its block, whose other lines take no room (#42).
+        func drawBlock(_ block: Int) {
+            let lines = doc.codeBlocks[block].lines
+            guard case .fenceOpen = line.kind else {
+                collapse()
+                if index == lines.upperBound - 1 { look.spaceAfter = metrics.fenceHeight }
+                return
+            }
+            look.spaceBefore = metrics.fenceHeight
+            widthDependent.insert(index)
+            let box = drawnBox(block, width: max(120, width - place.indent))
+            extras.append {
+                add(.markdownBox, box, content.lowerBound..<(content.lowerBound + 1))
+                hide((content.lowerBound + 1)..<end)
+            }
+        }
 
         switch line.kind {
         case .blank:
@@ -310,6 +330,10 @@ final class MarkdownStyler {
             }
 
         case .fenceOpen(let block), .fenceClose(let block):
+            if isDrawn(block, reveal) {
+                drawBlock(block)
+                break
+            }
             source(.code(block))
             color = theme.tertiary
             if !reveal.shows(codeRange(block)) {
@@ -319,9 +343,18 @@ final class MarkdownStyler {
             } else if case .fenceOpen = line.kind {
                 let info = doc.codeBlocks[block].info
                 extras.append { [self] in add(.foregroundColor, theme.secondary, info) }
+            } else if drawnKind(block) != nil {
+                // A formula or a diagram being typed shows under its source as it goes (#42).
+                widthDependent.insert(index)
+                look.preview = drawnBox(block, width: max(120, width - place.indent))
+                look.spaceAfter += look.previewRoom
             }
 
         case .code(let block):
+            if isDrawn(block, reveal) {
+                drawBlock(block)
+                break
+            }
             source(.code(block))
             let lines = doc.codeBlocks[block].lines
             let flavor = doc.codeBlocks[block].flavor
@@ -348,7 +381,7 @@ final class MarkdownStyler {
                 extras.append { [self] in styleTableSource(index, table: table, content: content, in: storage) }
             } else if case .tableHeader = line.kind, !content.isEmpty {
                 widthDependent.insert(index)
-                let layout = tableLayout(table, width: max(120, width - place.indent))
+                let layout = tableLayout(table, width: max(120, width - place.indent), reveal: reveal)
                 extras.append {
                     add(.markdownBox, MarkdownBox(.table(table), size: layout.size), content.lowerBound..<(content.lowerBound + 1))
                     hide((content.lowerBound + 1)..<end)
@@ -430,6 +463,46 @@ final class MarkdownStyler {
 
     // MARK: Code
 
+    /// Whether a block of code is drawn as what it describes instead of its source (#42): a formula (`$$`, a `math`
+    /// fence) or a Mermaid diagram, once it is closed. `true` for a diagram.
+    func drawnKind(_ block: Int) -> Bool? {
+        let info = doc.codeBlocks[block]
+        guard info.closed else { return nil }
+        switch info.flavor {
+        case .math: return false
+        case .fenced where info.language == "math": return false
+        case .fenced where info.language == "mermaid": return MarkdownDiagram.isAvailable ? true : nil
+        default: return nil
+        }
+    }
+
+    /// Whether a block is drawn now: it is one that is, and the selection is not in it.
+    func isDrawn(_ block: Int, _ reveal: MarkdownReveal) -> Bool {
+        drawnKind(block) != nil && !reveal.shows(codeRange(block))
+    }
+
+    /// The text of a block of code between its fences, as the HTML export takes it.
+    func codeText(_ block: Int) -> String {
+        let info = doc.codeBlocks[block]
+        return info.lines.filter { $0 < doc.lines.count && doc.lines[$0].kind == .code(block) }.map { index -> String in
+            let line = doc.lines[index]
+            let start = min(line.contentStart, line.range.upperBound)
+            return text.substring(with: NSRange(start..<line.range.upperBound))
+        }.joined(separator: "\n")
+    }
+
+    /// The box a drawn block stands for, set to `width`.
+    private func drawnBox(_ block: Int, width: CGFloat) -> MarkdownBox {
+        let source = codeText(block)
+        if drawnKind(block) == true {
+            let figure = MarkdownFigure.diagram(source, font: metrics.body, mono: metrics.mono, width: width)
+            return MarkdownBox(.diagram(source), size: figure.size, figure: figure)
+        }
+        let tex = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let figure = MarkdownFigure.formula(tex, display: true, block: true, font: metrics.body, mono: metrics.mono, width: width)
+        return MarkdownBox(.formula(tex, display: true, block: true), size: figure.size, figure: figure)
+    }
+
     private func highlight(_ block: Int) -> [[SyntaxSpan]] {
         if let cached = highlights[block] { return cached }
         let info = doc.codeBlocks[block]
@@ -476,50 +549,104 @@ final class MarkdownStyler {
 
     /// The layout a table is drawn and hit with. A table whose lines kept their look across an edit was styled by
     /// the styler before this one: its layout is made here again, at the width it was styled for.
-    func layout(ofTable table: Int) -> MarkdownTableLayout? {
-        if let cached = tables[table] { return cached }
+    /// - Parameter reveal: what the view shows; the cell being edited in it is drawn from its source.
+    func layout(ofTable table: Int, reveal: MarkdownReveal = MarkdownReveal()) -> MarkdownTableLayout? {
+        if let cached = tables[table], cached.open == openCell(table, reveal) { return cached }
         guard doc.tables.indices.contains(table) else { return nil }
         let header = doc.tables[table].lines.lowerBound
         guard geometry.indices.contains(header) else { return nil }
-        return tableLayout(table, width: max(120, width - geometry[header].indent))
+        return tableLayout(table, width: max(120, width - geometry[header].indent), reveal: reveal)
     }
 
-    private func tableLayout(_ table: Int, width: CGFloat) -> MarkdownTableLayout {
+    /// The cell of a table that is being edited in the field over it (#42).
+    func openCell(_ table: Int, _ reveal: MarkdownReveal) -> MarkdownTableLayout.CellIndex? {
+        guard let cell = reveal.cell, cell.table == table, doc.tables.indices.contains(table) else { return nil }
+        let rows = doc.tables[table].rows
+        guard rows.indices.contains(cell.row), rows[cell.row].indices.contains(cell.column) else { return nil }
+        return MarkdownTableLayout.CellIndex(row: cell.row, column: cell.column)
+    }
+
+    /// The font a row of a table is drawn in: the header's is bold.
+    func cellFont(row: Int) -> NSFont {
+        row == 0 ? MarkdownFonts.variant(metrics.body, bold: true, italic: false) : metrics.body
+    }
+
+    private func tableLayout(_ table: Int, width: CGFloat, reveal: MarkdownReveal) -> MarkdownTableLayout {
+        let open = openCell(table, reveal)
         let layout: MarkdownTableLayout
-        if let cached = tables[table] {
+        if let cached = tables[table], cached.open == open {
             layout = cached
         } else {
             let info = doc.tables[table]
             var rows: [[MarkdownTableLayout.Cell]] = []
             for (row, cells) in info.rows.enumerated() {
-                let font = row == 0 ? MarkdownFonts.variant(metrics.body, bold: true, italic: false) : metrics.body
-                rows.append(cells.map { MarkdownTableLayout.Cell(text: cellText($0, font: font), picture: cellPicture($0)) })
+                let font = cellFont(row: row)
+                rows.append(cells.enumerated().map { column, range in
+                    // The cell being edited: what the field over it holds (the cell's text, with any spaces typed at
+                    // its ends that the cell itself leaves out).
+                    if open == MarkdownTableLayout.CellIndex(row: row, column: column), let edited = reveal.cell?.text {
+                        let text = max(0, min(edited.lowerBound, self.text.length))..<max(0, min(edited.upperBound, self.text.length))
+                        return MarkdownTableLayout.Cell(text: cellText(text, font: font, open: true), picture: nil)
+                    }
+                    return MarkdownTableLayout.Cell(text: cellText(range, font: font), picture: cellPicture(range))
+                })
             }
-            layout = MarkdownTableLayout(cells: rows, alignments: info.alignments, images: images)
+            layout = MarkdownTableLayout(cells: rows, alignments: info.alignments, images: images, open: open)
             tables[table] = layout
         }
         layout.layout(width: width)
         return layout
     }
 
-    /// The text of a cell as it reads: styled, without the markers.
-    private func cellText(_ range: Range<Int>, font: NSFont) -> NSAttributedString {
+    /// The text of a cell as it reads: styled, without the markers. The cell being edited (`open`) reads as written,
+    /// markers and all, and keeps every character of its source: the field over it shows the same text.
+    private func cellText(_ range: Range<Int>, font: NSFont, open: Bool = false) -> NSAttributedString {
         guard !range.isEmpty else { return NSAttributedString() }
         let result = NSMutableAttributedString(string: text.substring(with: NSRange(range)),
                                                attributes: [.font: font, .foregroundColor: theme.text])
         let line = doc.lineIndex(at: range.lowerBound)
-        styleSpans(line, clip: range, in: result, shift: range.lowerBound, font: font, reveal: MarkdownReveal(), pictures: false, line: line)
+        styleSpans(line, clip: range, in: result, shift: range.lowerBound, font: font,
+                   reveal: open ? MarkdownReveal(whole: range) : MarkdownReveal(), pictures: false, line: line)
         let whole = NSRange(location: 0, length: result.length)
         result.enumerateAttribute(.markdownChip, in: whole) { value, range, _ in
             if value != nil { result.addAttribute(.backgroundColor, value: theme.chipBackground, range: range) }
         }
+        if open {
+            result.removeAttribute(.markdownHidden, range: whole)
+            result.removeAttribute(.markdownBox, range: whole)
+            return result
+        }
         // What is not drawn in the text is not part of the cell: the hidden markers, and the room they leave.
+        for range in hiddenRanges(result).reversed() { result.deleteCharacters(in: range) }
+        return result
+    }
+
+    private func hiddenRanges(_ styled: NSAttributedString) -> [NSRange] {
         var hidden: [NSRange] = []
-        result.enumerateAttributes(in: whole) { attributes, range, _ in
+        styled.enumerateAttributes(in: NSRange(location: 0, length: styled.length)) { attributes, range, _ in
             if attributes[.markdownHidden] != nil || attributes[.markdownBox] != nil { hidden.append(range) }
         }
-        for range in hidden.reversed() { result.deleteCharacters(in: range) }
-        return result
+        return hidden
+    }
+
+    /// Where in the source a place in a cell's text as it is drawn stands: the drawn text leaves the markers out.
+    func sourceOffset(inCell range: Range<Int>, row: Int, drawn index: Int) -> Int {
+        guard !range.isEmpty else { return range.lowerBound }
+        let styled = NSMutableAttributedString(string: text.substring(with: NSRange(range)), attributes: [.font: cellFont(row: row)])
+        let line = doc.lineIndex(at: range.lowerBound)
+        styleSpans(line, clip: range, in: styled, shift: range.lowerBound, font: cellFont(row: row), reveal: MarkdownReveal(), pictures: false, line: line)
+        let hidden = hiddenRanges(styled)
+        var kept = 0, offset = 0
+        while offset < range.count {
+            if let run = hidden.first(where: { NSLocationInRange(offset, $0) }) {
+                offset = NSMaxRange(run)
+                continue
+            }
+            if kept == index { return range.lowerBound + offset }
+            kept += 1
+            offset += 1
+        }
+        return range.upperBound
     }
 
     /// The picture a cell holds, when it holds nothing else.
@@ -654,9 +781,9 @@ final class MarkdownStyler {
                 add(.markdownLink, span.url.isEmpty ? text.substring(with: NSRange(span.content)) : span.url, span.content)
             case .image:
                 guard pictures, clip.contains(span.range.lowerBound) else {
-                    // In a table cell the picture is its name.
-                    mark(span.open, shown: false)
-                    mark(span.close, shown: false)
+                    // In a table cell the picture is its name (and its whole reference in the cell being edited).
+                    mark(span.open, shown: shown)
+                    mark(span.close, shown: shown)
                     add(.foregroundColor, theme.secondary, span.content)
                     continue
                 }
@@ -681,6 +808,16 @@ final class MarkdownStyler {
                 refont(span.range) { MarkdownFonts.resized($0, to: ($0.pointSize * 0.78).rounded()) }
                 add(.baselineOffset, font.pointSize * 0.32, span.range)
             case .math:
+                // A formula is set (#42), but where the caret is and in a table's cell.
+                let first = span.range.lowerBound
+                if !shown, pictures, clip.contains(first), span.range.upperBound <= clip.upperBound {
+                    let tex = text.substring(with: NSRange(span.content)).trimmingCharacters(in: .whitespaces)
+                    let display = span.open.count == 2
+                    let figure = MarkdownFigure.formula(tex, display: display, block: false, font: font, mono: metrics.mono, width: width)
+                    add(.markdownBox, MarkdownBox(.formula(tex, display: display, block: false), size: figure.size, figure: figure), first..<(first + 1))
+                    add(.markdownHidden, true, (first + 1)..<span.range.upperBound)
+                    continue
+                }
                 add(.foregroundColor, theme.secondary, span.range)
                 refont(span.range) { MarkdownFonts.resized(metrics.mono, to: ($0.pointSize * 0.88).rounded()) }
             case .html:

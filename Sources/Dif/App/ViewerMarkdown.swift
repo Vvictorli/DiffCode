@@ -85,6 +85,8 @@ extension ViewerModel {
             guard let self else { return }
             if self.findVisible { self.hideFind() } else { self.onExit?() }
         }
+        text.onOutline = { [weak self] in self?.onShowOutline?() }
+        text.onExport = { [weak self] format in self?.onExportMarkdown?(format) }
         view.onScrolled = { [weak self] in self?.markdownDidScroll() }
         container?.onScrolled = { [weak self] in self?.canvasDidScroll() }
         applyMarkdownLook()
@@ -95,6 +97,15 @@ extension ViewerModel {
         guard let text = markdownView?.textView else { return }
         let dark = text.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         text.setLook(theme: MarkdownTheme(dark: dark), metrics: MarkdownMetrics(codeSize: settings.fontSize, codeFamily: settings.codeFontFamily))
+        text.fetchesWebPictures = settings.markdownWebPictures
+    }
+
+    /// Whether rendered Markdown fetches pictures from the web (a setting, off by default).
+    func setWebPictures(_ on: Bool) {
+        guard settings.markdownWebPictures != on else { return }
+        settings.markdownWebPictures = on
+        settings.save()
+        applyMarkdownLook()
     }
 
     /// Puts the text on screen into the rendered view, with what changed in it and whether it can be typed in.
@@ -106,25 +117,31 @@ extension ViewerModel {
         let source = doc.right.lines.joined(separator: "\n")
         if markdownDocument !== doc {
             markdownDocument = doc
+            // A commit's version shows the pictures of the same commit, read with git (on the other computer too, for a
+            // repository there); otherwise they are read from this computer's working tree.
+            var revision: MarkdownImages.Revision?
+            if case .commit(let hash, _) = request.source {
+                revision = .init(commit: hash, folder: (request.path as NSString).deletingLastPathComponent, repository: request.root)
+            }
             if let shown = markdownFile, shown.root == request.root, shown.path == request.path {
                 // The same file read again (a commit moved what it is compared with, say): the caret stays in its
                 // text and the page where it was.
                 isSyncingMarkdown = true
                 text.syncSource(source)
+                text.setPictureRevision(revision)
                 isSyncingMarkdown = false
             } else {
                 markdownFile = (request.root, request.path)
                 let file = request.root.appendingPathComponent(request.path)
-                // Pictures are read from this computer; a repository on another one has none here.
                 let local = request.root.isFileURL && !request.root.isSSH
-                text.setSource(source, base: local ? file.deletingLastPathComponent() : nil, root: local ? request.root : nil)
+                text.setSource(source, base: local ? file.deletingLastPathComponent() : nil, root: local ? request.root : nil, revision: revision)
                 text.scroll(toLine: 0, fraction: 0)
             }
         } else if text.source != source {
             let wanted = takingCaret && !isApplyingMarkdownEdit ? container?.canvas.editSelection : nil
             isSyncingMarkdown = true
             text.syncSource(source)
-            if let wanted, text.window?.firstResponder === text, !text.hasMarkedText() {
+            if let wanted, text.hasKeyboard, !text.isComposing {
                 let anchor = text.offset(of: wanted.anchor), head = text.offset(of: wanted.head)
                 let range = NSRange(location: min(anchor, head), length: abs(head - anchor))
                 if range != text.selectedRange() { text.setSelectedRange(range) }
@@ -150,7 +167,7 @@ extension ViewerModel {
     /// editor at its line, the line number copied with the path) works from either, and a run of typing ends where
     /// the caret is moved away.
     private func markdownSelectionChanged() {
-        guard !isSyncingMarkdown, !isApplyingMarkdownEdit, let text = markdownView?.textView, !text.hasMarkedText(),
+        guard !isSyncingMarkdown, !isApplyingMarkdownEdit, let text = markdownView?.textView, !text.isComposing,
               let canvas = container?.canvas, let editor, canvas.editor === editor, editor.marked == nil else { return }
         let selection = text.selectedRange()
         editor.closeGroup()
@@ -200,7 +217,15 @@ extension ViewerModel {
             NSWorkspace.shared.open(url)
             return
         }
-        guard !trimmed.hasPrefix("#"), !trimmed.contains("://") else { return }
+        if trimmed.hasPrefix("#") {
+            // A heading of this file, by the anchor GitHub gives it.
+            let fragment = String(trimmed.dropFirst())
+            let name = (fragment.removingPercentEncoding ?? fragment).lowercased()
+            let wanted = name.hasPrefix("user-content-") ? String(name.dropFirst("user-content-".count)) : name
+            if let entry = markdownOutline().entries.first(where: { $0.anchor == wanted }) { goToHeading(line: entry.line) }
+            return
+        }
+        guard !trimmed.contains("://") else { return }
         // A file of the repository opens here.
         var path = trimmed
         if let cut = path.firstIndex(where: { $0 == "#" || $0 == "?" }) { path = String(path[..<cut]) }
@@ -210,6 +235,62 @@ extension ViewerModel {
         let standard = (joined as NSString).standardizingPath
         guard !standard.isEmpty, !standard.hasPrefix("..") else { return }
         onOpenRepositoryFile?(standard)
+    }
+
+    // MARK: Outline
+
+    /// A heading of the Markdown file on screen, as the outline lists it.
+    struct OutlineEntry: Equatable {
+        var line: Int
+        var level: Int
+        var title: String
+        var anchor: String
+    }
+
+    /// The headings of the Markdown file on screen, and the index of the one the reader is in: the last one at or
+    /// above the caret in the rendered view, or above the top of the code view.
+    func markdownOutline() -> (entries: [OutlineEntry], current: Int?) {
+        guard markdownMode != nil, let doc = document, case .text = doc.content else { return ([], nil) }
+        let page = markdownMode != .source ? markdownView?.textView : nil
+        let text: [UInt16]
+        let parsed: MarkdownDocument
+        if let page {
+            text = Array(page.source.utf16)
+            parsed = page.document
+        } else {
+            text = Array(doc.right.lines.joined(separator: "\n").utf16)
+            parsed = MarkdownDocument.parse(text)
+        }
+        let anchors = parsed.headingAnchors(in: text)
+        let entries = parsed.headings.enumerated().map { index, heading in
+            OutlineEntry(line: heading.line, level: heading.level, title: parsed.plainText(heading.text, in: text), anchor: anchors[index])
+        }
+        let here: Int
+        if let page, markdownMode == .rendered {
+            here = parsed.lineIndex(at: page.selectedRange().location)
+        } else {
+            here = container?.canvas.topLinePosition().line ?? 0
+        }
+        return (entries, entries.lastIndex { $0.line <= here })
+    }
+
+    /// Goes to a heading: its line near the top of the page and of the code view, with the caret at its start.
+    func goToHeading(line: Int) {
+        guard let container, let doc = document, case .text = doc.content, doc.right.lines.indices.contains(line) else { return }
+        container.canvas.placeCaret(line: line)
+        container.canvas.focusLine = (.right, line)
+        container.scroll(toRow: container.canvas.row(forLine: line, side: .right), fraction: 0.08, animated: false)
+        detachedFromFocus = true
+        guard let text = markdownView?.textView, let mode = markdownMode, mode != .source, text.document.lines.indices.contains(line) else { return }
+        if mode == .rendered {
+            isSyncingMarkdown = true
+            text.setSelectedRange(NSRange(location: text.document.lines[line].textStart, length: 0))
+            isSyncingMarkdown = false
+        }
+        guard let rect = text.lineRect(line) else { return }
+        isFollowingScroll = true
+        text.scroll(NSPoint(x: 0, y: max(0, rect.minY + text.textContainerOrigin.y - text.visibleRect.height * 0.08)))
+        isFollowingScroll = false
     }
 
     // MARK: Finding

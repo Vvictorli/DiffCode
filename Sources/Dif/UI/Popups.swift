@@ -31,6 +31,7 @@ struct PopupLayer: View {
                     case .quickOpen: QuickOpenView().frame(width: UI.s(660))
                     case .findInPath: FindInPathView().frame(width: UI.s(900), height: 640)
                     case .goToLine: GoToLineView().frame(width: UI.s(320))
+                    case .outline: OutlineView().frame(width: UI.s(480))
                     case .keymap: KeymapView().frame(width: UI.s(720))
                     case .settings: SettingsView().frame(width: UI.s(460))
                     case .gitGraph, .dialog: EmptyView()
@@ -562,6 +563,131 @@ struct GoToLineView: View {
     }
 }
 
+// MARK: - Outline
+
+/// The headings of the Markdown file on screen, indented by level: typing narrows the list, Return goes to the one
+/// picked (#42). It opens on the heading the reader is in.
+struct OutlineView: View {
+    @Environment(AppStore.self) private var store
+    @State private var query = ""
+    @State private var entries: [ViewerModel.OutlineEntry] = []
+    @State private var selected = 0
+
+    var body: some View {
+        let shown = filtered
+        let top = entries.map(\.level).min() ?? 1
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "list.bullet.indent").font(.ui(size: 14, weight: .medium)).foregroundStyle(Color.difText2)
+                SearchField(text: $query, placeholder: L("Go to heading", "跳到标题"), font: .systemFont(ofSize: 15 * UI.scale),
+                            focusToken: 1,
+                            onMove: { move($0, in: shown.count) },
+                            onSubmit: { if shown.indices.contains(selected) { go(shown[selected]) } },
+                            onCancel: { store.dismissPopup() })
+                    .frame(height: UI.s(22))
+            }
+            .padding(.horizontal, 16)
+            .frame(height: UI.s(48))
+
+            Rectangle().fill(Color.difHairline).frame(height: 1)
+
+            if shown.isEmpty {
+                Text(entries.isEmpty ? L("No headings in this file", "这个文件里没有标题") : L("No heading matches", "没有匹配的标题"))
+                    .font(.ui(size: 12.5))
+                    .foregroundStyle(Color.difText3)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: UI.s(64))
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(shown.enumerated()), id: \.element.line) { index, entry in
+                                OutlineRow(entry: entry, indent: query.isEmpty ? entry.level - top : 0, isSelected: index == selected)
+                                    .id(index)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { go(entry) }
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    .frame(maxHeight: 440)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onChange(of: selected) { _, index in proxy.scrollTo(index) }
+                    .onAppear { proxy.scrollTo(selected, anchor: .center) }
+                }
+            }
+
+            Rectangle().fill(Color.difHairline).frame(height: 1)
+            HStack(spacing: 14) {
+                Hint(keys: "↑↓", text: L("Navigate", "选择"))
+                Hint(keys: "↩", text: L("Go to", "跳转"))
+                Spacer()
+                Text(entries.count == 1 ? L("1 heading", "1 个标题") : L("\(entries.count) headings", "\(entries.count) 个标题"))
+                    .font(.ui(size: 11))
+                    .foregroundStyle(Color.difText3)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: UI.s(30))
+        }
+        .onAppear {
+            let outline = store.viewer.markdownOutline()
+            entries = outline.entries
+            selected = outline.current ?? 0
+        }
+        .onChange(of: query) { _, _ in selected = 0 }
+    }
+
+    /// The headings that hold every word typed, in any case.
+    private var filtered: [ViewerModel.OutlineEntry] {
+        let words = query.lowercased().split(separator: " ")
+        guard !words.isEmpty else { return entries }
+        return entries.filter { entry in
+            let title = entry.title.lowercased()
+            return words.allSatisfy { title.contains($0) }
+        }
+    }
+
+    private func move(_ delta: Int, in count: Int) {
+        guard count > 0 else { return }
+        selected = max(0, min(count - 1, selected + delta))
+    }
+
+    private func go(_ entry: ViewerModel.OutlineEntry) {
+        store.dismissPopup(restoreFocus: false)
+        store.viewer.goToHeading(line: entry.line)
+        store.viewer.focusCanvas()
+    }
+}
+
+private struct OutlineRow: View {
+    var entry: ViewerModel.OutlineEntry
+    var indent: Int
+    var isSelected: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("H\(entry.level)")
+                .font(.ui(size: 9.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(Color.difText3)
+                .frame(width: UI.s(20), alignment: .leading)
+            Text(entry.title.isEmpty ? L("(untitled)", "（无标题）") : entry.title)
+                .font(.ui(size: 13, weight: entry.level <= 2 ? .medium : .regular))
+                .foregroundStyle(entry.title.isEmpty ? Color.difText3 : (entry.level <= 2 ? Color.difText : Color.difText2))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 6)
+        }
+        .padding(.leading, 12 + UI.s(16) * CGFloat(min(indent, 5)))
+        .padding(.trailing, 12)
+        .frame(height: UI.s(28))
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isSelected ? Color.difSelection : Color.clear)
+                .padding(.horizontal, 6)
+        )
+    }
+}
+
 // MARK: - Keymap
 
 struct KeymapView: View {
@@ -759,6 +885,23 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
+            }
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Pictures from the web in Markdown", "Markdown 里的网络图片")) {
+                    Picker("", selection: Binding(get: { settings.markdownWebPictures }, set: { store.viewer.setWebPictures($0) })) {
+                        Text(L("Names only", "只显示名称")).tag(false)
+                        Text(L("Load", "加载")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                Text(L("Loading a picture tells the server it is on that the file was opened",
+                       "加载图片时，图片所在的服务器会知道这个文件被打开了"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .trailing, spacing: 6) {
                 row(L("Commit takes", "提交的内容")) {

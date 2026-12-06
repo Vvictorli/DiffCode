@@ -1,0 +1,27 @@
+erDiagram
+    direction LR
+    TEAM ||--|{ MEMBER : has
+    MEMBER }o--o{ PROJECT : "works on"
+    PROJECT ||--o{ ISSUE : tracks
+    ISSUE }o--|| MEMBER : "assigned to"
+    ISSUE ||--o{ COMMENT : has
+    MEMBER ||--o{ COMMENT : writes
+    ISSUE }o..o{ LABEL : "tagged with"
+    PROJECT ||--o{ MILESTONE : plans
+    MILESTONE |o..o{ ISSUE : groups
+    PROJECT ||--o{ REPOSITORY : owns
+    REPOSITORY ||--o{ PULL-REQUEST : receives
+    PULL-REQUEST }o..o| ISSUE : closes
+    PULL-REQUEST }o--|| MEMBER : "opened by"
+    PULL-REQUEST ||--o{ REVIEW : gets
+    REVIEW }o--|| MEMBER : "written by"
+    MEMBER |o--o{ MEMBER : mentors
+    LABEL {
+        string name PK
+        string color
+    }
+    MEMBER {
+        int id PK
+        string handle UK
+        int team FK
+    }

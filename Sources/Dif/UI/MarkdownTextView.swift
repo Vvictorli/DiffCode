@@ -77,6 +77,10 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     var onSelectionChange: (() -> Void)?
     /// Escape, with nothing of the view's own to close.
     var onExit: (() -> Void)?
+    /// The outline was asked for from the context menu.
+    var onOutline: (() -> Void)?
+    /// Export as HTML or as PDF was picked from the menu.
+    var onExport: ((MarkdownExportFormat) -> Void)?
 
     /// The text is being set from outside: not a change to report.
     private var isSyncing = false
@@ -95,6 +99,28 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     private var storage: NSTextStorage { textStorage! }
     private var manager: NSLayoutManager { layoutManager! }
 
+    // MARK: The table cell being edited (#42)
+
+    /// The field the table cell being edited is typed in, over the cell; the cell (its table, row and column); and the
+    /// part of the source the field holds: the cell's text, with any spaces typed at its ends that the cell leaves out.
+    var cellEditor: MarkdownCellEditor?
+    var editedCell: (table: Int, row: Int, column: Int)?
+    var cellStart = 0
+    var cellLength = 0
+    /// The field's own change or selection is being copied into the page: the page's caret follows it.
+    var isMirroringCell = false
+    /// How the caret is moving with the keys, for one that moves into a table.
+    var tableEntry: MarkdownTableEntry?
+
+    /// An input method's composition is under way, on the page or in a table cell's field.
+    var isComposing: Bool { hasMarkedText() || cellEditor?.hasMarkedText() == true }
+
+    /// The keyboard is the page's, or the field's over a table cell on it.
+    var hasKeyboard: Bool {
+        guard let responder = window?.firstResponder else { return false }
+        return responder === self || (cellEditor != nil && responder === cellEditor)
+    }
+
     init(theme: MarkdownTheme, metrics: MarkdownMetrics) {
         self.theme = theme
         self.metrics = metrics
@@ -111,6 +137,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         manager.owner = self
         manager.delegate = self
         storage.delegate = self
+        images.onArrival = { [weak self] in self?.picturesArrived() }
 
         isRichText = false
         allowsUndo = false
@@ -161,6 +188,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         insertionPointColor = theme.text
         selectedTextAttributes = [.backgroundColor: theme.selection]
         typingAttributes = [.font: metrics.body, .foregroundColor: theme.text]
+        cellEditor?.setLook(text: theme.text, selection: theme.selection)
     }
 
     /// The room left of the text for the bars that mark changes, and at least this much on its right.
@@ -183,6 +211,16 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         placeColumn()
+        if cellEditor != nil { positionCellEditor() }
+    }
+
+    override func viewWillDraw() {
+        if cellEditor != nil { positionCellEditor() }
+        super.viewWillDraw()
+    }
+
+    override var isEditable: Bool {
+        didSet { if !isEditable, cellEditor != nil { closeCellEditor(focusPage: false) } }
     }
 
     // MARK: Text
@@ -191,9 +229,13 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     var source: String { storage.string }
 
     /// Shows a new document.
-    func setSource(_ string: String, base: URL?, root: URL?) {
+    /// - Parameter revision: the commit the document is the version of, whose pictures it shows; nil for the
+    ///   working tree's.
+    func setSource(_ string: String, base: URL?, root: URL?, revision: MarkdownImages.Revision? = nil) {
+        if cellEditor != nil { closeCellEditor(focusPage: window?.firstResponder === cellEditor) }
         images.base = base
         images.root = root
+        images.revision = revision
         pending = nil
         found = nil
         isSyncing = true
@@ -419,7 +461,8 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         })
         // The caret will most likely stand after what was typed.
         let caret = NSMaxRange(edited)
-        let predicted = shouldReveal ? MarkdownReveal(selection: caret..<caret) : MarkdownReveal()
+        var predicted = shouldReveal && tableIndex(at: caret) == nil ? MarkdownReveal(selection: caret..<caret) : MarkdownReveal()
+        predicted.cell = editedRevealCell()
         var newLooks = Array(looks.prefix(kept.before))
         var newKeys = Array(lineKeys.prefix(kept.before))
         newLooks.reserveCapacity(count)
@@ -457,6 +500,37 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
             manager.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
         }
         needsDisplay = true
+        if cellEditor != nil { loadCellEditor(selection: nil) }
+    }
+
+    /// The commit whose pictures show, for the same file shown as another commit's version.
+    func setPictureRevision(_ revision: MarkdownImages.Revision?) {
+        guard images.revision != revision else { return }
+        images.revision = revision
+        restyleEverything()
+    }
+
+    /// Whether pictures on the web are fetched (a setting).
+    var fetchesWebPictures: Bool {
+        get { images.fetchesWeb }
+        set {
+            guard images.fetchesWeb != newValue else { return }
+            images.fetchesWeb = newValue
+            restyleEverything()
+        }
+    }
+
+    private var restyleForPictures = false
+
+    /// Pictures read in the background take their room once they arrive: those that come together, in one go.
+    private func picturesArrived() {
+        guard !restyleForPictures else { return }
+        restyleForPictures = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.restyleForPictures = false
+            self.restyleEverything()
+        }
     }
 
     private func restyleEverything() {
@@ -491,12 +565,17 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         var next = MarkdownReveal()
         if shouldReveal {
             let selection = selectedRange()
-            next.selection = selection.location..<NSMaxRange(selection)
+            // The caret in a table goes into the field over its cell: the table stays drawn (#42).
+            if !(selection.length == 0 && tableIndex(at: selection.location) != nil) {
+                next.selection = selection.location..<NSMaxRange(selection)
+            }
         } else if let found {
             next.selection = found
         }
+        next.cell = editedRevealCell()
         var candidates = Set(lineKeys.indices.filter { !lineKeys[$0].isEmpty })
         if let shown = styler.linesShown(by: next) { candidates.formUnion(shown) }
+        if let cell = next.cell, document.tables.indices.contains(cell.table) { candidates.formUnion(document.tables[cell.table].lines) }
         let changed = candidates.filter { $0 < lineKeys.count && styler.revealKey($0, next) != lineKeys[$0] }
         reveal = next
         // A block opens and closes as a whole.
@@ -509,7 +588,18 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
 
     override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()
-        if result { DispatchQueue.main.async { [weak self] in self?.updateReveal() } }
+        if result {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.updateReveal()
+                // The keyboard came back to the page with its caret in a table (from the find bar, say): the cell opens.
+                let selection = self.selectedRange()
+                if self.cellEditor == nil, !self.isDragging, self.caretPlaced, self.isEditable, self.window?.firstResponder === self,
+                   selection.length == 0, let table = self.tableIndex(at: selection.location) {
+                    self.enterTable(table, at: selection.location, entry: nil)
+                }
+            }
+        }
         return result
     }
 
@@ -545,12 +635,50 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         }
         if !stillSelecting, !isSyncing, !isDragging { updateReveal() }
         if !stillSelecting, !isSyncing, pending == nil, selectedRange() != before { onSelectionChange?() }
+        if !stillSelecting, !isSyncing, !isDragging, !isRestoringSelection, !isMirroringCell { caretMovedForTables() }
+    }
+
+    /// The page's caret moved by itself (not as the field over a cell moved it): with a cell open, the field follows
+    /// it; otherwise a caret that the keys put in a table opens the cell there (#42).
+    private func caretMovedForTables() {
+        if cellEditor != nil {
+            followPageCaret()
+            return
+        }
+        let selection = selectedRange()
+        guard isEditable, window?.firstResponder === self, selection.length == 0, let table = tableIndex(at: selection.location) else { return }
+        let entry = tableEntry
+        // After the key's own work is done.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.cellEditor == nil, self.window?.firstResponder === self, self.selectedRange() == selection else { return }
+            self.enterTable(table, at: selection.location, entry: entry)
+        }
+    }
+
+    /// Where the caret stands across, in the view.
+    private func caretX() -> CGFloat {
+        guard let container = textContainer else { return 0 }
+        let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: min(selectedRange().location, storage.length), length: 0),
+                                        actualCharacterRange: nil)
+        return manager.boundingRect(forGlyphRange: glyphs, in: container).minX + textContainerOrigin.x
     }
 
     /// Keeps the caret out of the markers before a line's text, which are not shown.
     private func snap(_ range: NSRange, from old: NSRange, byKeyboard: Bool) -> NSRange {
         let length = storage.length
         guard range.location <= length, NSMaxRange(range) <= length else { return range }
+        // On a formula or a diagram: into its source, which then shows (#42). Coming from before it, the start of
+        // the source; from after it, or clicked, the end.
+        if range.length == 0, let source = figureSource(at: range.location) {
+            // Already in that block, as an edit in its source leaves the caret while the block is drawn again for a
+            // moment: left where it is, or Return there would send it to the end of the source.
+            if old.location <= length, let lines = drawnLines(document.lineIndex(at: range.location)),
+               lines.contains(document.lineIndex(at: old.location)) {
+                return range
+            }
+            let forward = byKeyboard && old.length == 0 && old.location < range.location
+            return NSRange(location: forward ? source.lowerBound : source.upperBound, length: 0)
+        }
         if range.length == 0 {
             let index = document.lineIndex(at: range.location)
             let start = document.lines[index].range.lowerBound, content = contentStart(index)
@@ -580,8 +708,16 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     override func moveToBeginningOfLineAndModifySelection(_ sender: Any?) { onLine { super.moveToBeginningOfLineAndModifySelection(sender) } }
     override func moveToLeftEndOfLineAndModifySelection(_ sender: Any?) { onLine { super.moveToLeftEndOfLineAndModifySelection(sender) } }
     override func moveToBeginningOfParagraph(_ sender: Any?) { onLine { super.moveToBeginningOfParagraph(sender) } }
-    override func moveUp(_ sender: Any?) { onLine { super.moveUp(sender) } }
-    override func moveDown(_ sender: Any?) { onLine { super.moveDown(sender) } }
+    override func moveUp(_ sender: Any?) { entering(.vertical(down: false, x: caretX())) { onLine { super.moveUp(sender) } } }
+    override func moveDown(_ sender: Any?) { entering(.vertical(down: true, x: caretX())) { onLine { super.moveDown(sender) } } }
+    override func moveLeft(_ sender: Any?) { entering(.sideways(forward: false)) { super.moveLeft(sender) } }
+    override func moveRight(_ sender: Any?) { entering(.sideways(forward: true)) { super.moveRight(sender) } }
+
+    private func entering(_ entry: MarkdownTableEntry, _ body: () -> Void) {
+        tableEntry = entry
+        body()
+        tableEntry = nil
+    }
 
     private func onLine(_ body: () -> Void) {
         staysOnLine = true
@@ -647,6 +783,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
 
     /// Ends an input method's composition, keeping what it shows as text that was typed.
     func commitComposition() {
+        cellEditor?.commitComposition()
         guard hasMarkedText() else { return }
         inputContext?.discardMarkedText()
         unmarkText()
@@ -692,7 +829,17 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     }
 
     override func paste(_ sender: Any?) {
+        if insertPictures(from: .general) { return }
         if !pasteLink() { pasteAsPlainText(sender) }
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let index = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
+        if insertPictures(from: sender.draggingPasteboard, at: index) {
+            window?.makeFirstResponder(self)
+            return true
+        }
+        return super.performDragOperation(sender)
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -846,6 +993,8 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     /// Where a line shows, for the marks of what changed: a line of a table drawn as one is its row there (the
     /// delimiter line, `| --- |`, the header's), since the table's own lines take no room.
     func markRect(_ index: Int) -> NSRect? {
+        // A line of a formula or a diagram drawn in place of its block is the figure (#42).
+        if let lines = drawnLines(index) { return lineRect(lines.lowerBound) }
         guard let table = document.tables.firstIndex(where: { $0.lines.contains(index) }) else { return lineRect(index) }
         let lines = document.tables[table].lines
         let header = document.lines[lines.lowerBound].range
@@ -859,7 +1008,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
             }
         }
         // Not drawn as a table (the caret is in it): its lines show as written.
-        guard let drawn, let layout = styler?.layout(ofTable: table) else { return lineRect(index) }
+        guard let drawn, let layout = styler?.layout(ofTable: table, reveal: reveal) else { return lineRect(index) }
         let frame = boxRect(drawn.box, at: drawn.at)
         let row = max(0, index - lines.lowerBound - 1)
         guard layout.rows.indices.contains(row) else { return frame }
@@ -868,7 +1017,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     }
 
     /// The rectangle of a box in the text container.
-    private func boxRect(_ box: MarkdownBox, at character: Int) -> NSRect {
+    func boxRect(_ box: MarkdownBox, at character: Int) -> NSRect {
         let glyph = manager.glyphIndexForCharacter(at: character)
         let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
         let location = manager.location(forGlyphAt: glyph)
@@ -884,7 +1033,44 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
               let bottom = lineRect(block.upperBound - 1) else { return nil }
         let x = looks[index].panelX
         let gap = looks[block.lowerBound].gapBefore
-        return NSRect(x: x, y: top.minY + gap, width: columnWidth - x, height: bottom.maxY - top.minY - gap)
+        // A preview under the source is not in its panel.
+        let preview = block.upperBound - 1 < looks.count ? looks[block.upperBound - 1].previewRoom : 0
+        return NSRect(x: x, y: top.minY + gap, width: columnWidth - x, height: bottom.maxY - top.minY - gap - preview)
+    }
+
+    /// The lines of the block of code line `index` is in, when a formula or a diagram is drawn in its place (#42):
+    /// its first line holds the figure.
+    func drawnLines(_ index: Int) -> Range<Int>? {
+        guard index < document.lines.count else { return nil }
+        switch document.lines[index].kind {
+        case .fenceOpen(let block), .code(let block), .fenceClose(let block):
+            let lines = document.codeBlocks[block].lines
+            let open = document.lines[lines.lowerBound].range
+            guard open.lowerBound < storage.length,
+                  (storage.attribute(.markdownBox, at: open.lowerBound, effectiveRange: nil) as? MarkdownBox)?.isBlockFigure == true else { return nil }
+            return lines
+        default:
+            return nil
+        }
+    }
+
+    /// Where the formula or the diagram typed above line `index` is drawn under it (#42), in the text container.
+    func previewRect(_ index: Int) -> NSRect? {
+        guard index < looks.count, let preview = looks[index].preview, let rect = lineRect(index) else { return nil }
+        let look = looks[index]
+        return NSRect(x: look.indent, y: rect.maxY - look.previewRoom + MarkdownLineLook.previewGap, width: preview.size.width, height: preview.size.height)
+    }
+
+    /// The source of a formula or a diagram drawn in place of its block (#42) that `offset` is on: from the start of
+    /// its first line between the fences to the end of its last (the end of the opening fence when it has none).
+    func figureSource(at offset: Int) -> Range<Int>? {
+        guard !document.lines.isEmpty, offset <= storage.length, let lines = drawnLines(document.lineIndex(at: offset)),
+              case .fenceOpen(let block) = document.lines[lines.lowerBound].kind else { return nil }
+        let open = document.lines[lines.lowerBound].range
+        let source = lines.filter { $0 < document.lines.count && document.lines[$0].kind == .code(block) }
+        guard let first = source.first, let last = source.last else { return open.upperBound..<open.upperBound }
+        let start = document.lines[first]
+        return min(start.contentStart, start.range.upperBound)..<document.lines[last].range.upperBound
     }
 
     private func visibleLines(glyphs: NSRange) -> ClosedRange<Int>? {
@@ -1011,6 +1197,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         guard let lines = visibleLines(glyphs: glyphs) else { return }
         for index in lines {
             if let marker = looks[index].marker { drawMarker(marker, line: index, origin: origin) }
+            if let rect = previewRect(index) { looks[index].preview?.figure?.draw(in: rect.offsetBy(dx: origin.x, dy: origin.y), theme: theme, mono: metrics.mono) }
         }
         let characters = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let selection = selectedRange()
@@ -1064,7 +1251,9 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
             let height = ceil(MarkdownStyler.placeholderFont.ascender - MarkdownStyler.placeholderFont.descender)
             (name as NSString).draw(in: NSRect(x: x, y: rect.midY - height / 2, width: rect.maxX - x - 6, height: height), withAttributes: withStyle)
         case .table(let table):
-            styler?.layout(ofTable: table)?.draw(at: rect.origin, theme: theme)
+            styler?.layout(ofTable: table, reveal: reveal)?.draw(at: rect.origin, theme: theme)
+        case .formula, .diagram:
+            box.figure?.draw(in: rect, theme: theme, mono: metrics.mono)
         }
     }
 
@@ -1339,6 +1528,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil, cellEditor != nil { closeCellEditor(focusPage: false) }
         NotificationCenter.default.removeObserver(self, name: .difSchemeChanged, object: nil)
         if window != nil {
             NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
@@ -1370,24 +1560,59 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
             return true
         }
         guard storage.length > 0 else { return false }
-        if let box = storage.attribute(.markdownBox, at: character, effectiveRange: nil) as? MarkdownBox, case .table(let table) = box.content,
-           isEditable {
-            let rect = boxRect(box, at: character)
-            if rect.contains(inContainer), let cell = styler?.layout(ofTable: table)?.cell(at: NSPoint(x: inContainer.x - rect.minX, y: inContainer.y - rect.minY)) {
-                let rows = document.tables[table].rows
-                if cell.row < rows.count {
-                    let target = cell.column < rows[cell.row].count ? rows[cell.row][cell.column].lowerBound : (rows[cell.row].last?.upperBound ?? character)
-                    window?.makeFirstResponder(self)
-                    setSelectedRange(NSRange(location: target, length: 0))
-                    return true
-                }
-            }
+        // A table's cell opens for typing where it was clicked (#42).
+        if isEditable, !event.modifierFlags.contains(.command), let cell = tableCell(at: point) {
+            let columns = document.tables[cell.table].rows[cell.row].count
+            editCell(table: cell.table, row: cell.row, column: cell.column, at: cell.column < columns ? .drawn(point) : .end)
+            return true
         }
         if event.modifierFlags.contains(.command) || !isEditable, let link = link(at: point) {
             onOpenLink?(link)
             return true
         }
         return false
+    }
+
+    // MARK: Context menu
+
+    /// The system's menu (cut, copy, paste, spelling, services…) with Markdown's own items before it: the link
+    /// under the pointer, then bold, italic, strikethrough and inline code while the page can be edited.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        let cell = link(at: point) == nil ? tableCell(at: point) : nil
+        // The system's items; asking for them moves the caret to the click.
+        let menu = super.menu(for: event) ?? NSMenu()
+        if let cell {
+            let columns = document.tables[cell.table].rows[cell.row].count
+            editCell(table: cell.table, row: cell.row, column: cell.column, at: cell.column < columns ? .drawn(point) : .end)
+            if cellEditor != nil { return cellMenu(base: menu) }
+        }
+        var items: [NSMenuItem] = []
+        if let link = link(at: convert(event.locationInWindow, from: nil)) {
+            items.append(ClosureMenuItem(L("Open Link", "打开链接")) { [weak self] in self?.onOpenLink?(link) })
+            items.append(ClosureMenuItem(L("Copy Link Address", "复制链接地址")) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(link, forType: .string)
+            })
+            items.append(.separator())
+        }
+        if isEditable {
+            items.append(ClosureMenuItem(L("Bold", "加粗"), key: "b", modifiers: .command) { [weak self] in self?.toggle(.strong, marker: "**") })
+            items.append(ClosureMenuItem(L("Italic", "斜体"), key: "i", modifiers: .command) { [weak self] in self?.toggle(.emphasis, marker: "*") })
+            items.append(ClosureMenuItem(L("Strikethrough", "删除线")) { [weak self] in self?.toggle(.strike, marker: "~~") })
+            items.append(ClosureMenuItem(L("Inline Code", "行内代码")) { [weak self] in self?.toggle(.code, marker: "`") })
+            items.append(.separator())
+        }
+        if onOutline != nil {
+            items.append(ClosureMenuItem(L("Outline…", "大纲…"), key: KeyLabel.function(12), modifiers: .command) { [weak self] in self?.onOutline?() })
+        }
+        if onExport != nil {
+            items.append(ClosureMenuItem(L("Export as HTML…", "导出为 HTML…")) { [weak self] in self?.onExport?(.html) })
+            items.append(ClosureMenuItem(L("Export as PDF…", "导出为 PDF…")) { [weak self] in self?.onExport?(.pdf) })
+        }
+        if onOutline != nil || onExport != nil { items.append(.separator()) }
+        for (index, item) in items.enumerated() { menu.insertItem(item, at: index) }
+        return menu
     }
 
     /// Where the link under a point leads.

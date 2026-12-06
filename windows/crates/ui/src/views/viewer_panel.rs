@@ -163,6 +163,12 @@ fn text_content(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: R
             rect.take_left(1.0);
         }
         app.viewer.markdown_follows_canvas();
+        // A commit's version shows the commit's pictures; pictures on the web come only when Settings says so.
+        let web = app.picture_fetcher(&*platform);
+        let revision = app.viewer.picture_revision();
+        if let Some(view) = app.viewer.markdown.as_deref_mut() {
+            view.set_picture_sources(revision, web, Some(platform.waker()));
+        }
         let viewer = &mut app.viewer;
         let told = match viewer.markdown.as_deref_mut() {
             Some(view) => view.show(ui, ids::markdown(), rect, &mut viewer.canvas, platform.clipboard()),
@@ -180,6 +186,7 @@ fn text_content(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: R
                     ui.request_repaint();
                 }
                 MdAction::OpenLink(link) => viewer.open_markdown_link(&link),
+                MdAction::ContextMenu { at, link } => viewer.markdown_menu(at, link),
             }
         }
     }
@@ -286,11 +293,12 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
                 app.focus_request = Some(ids::find_field());
             }
         }
-        // How a Markdown file shows (#42). Its three switches come last (furthest left) and keep their room: in a
-        // narrow viewer the code's switches give way before them. As it reads, the code's switches have nothing to act on.
+        // How a Markdown file shows (#42). Its three switches and the outline come last (furthest left) and keep their
+        // room: in a narrow viewer the code's switches give way before them. As it reads, the code's switches have
+        // nothing to act on.
         let markdown = app.viewer.markdown_mode;
         let shows_code = markdown != Some(MarkdownMode::Rendered);
-        let kept = if markdown.is_some() { 3.0 } else { 0.0 };
+        let kept = if markdown.is_some() { 4.0 } else { 0.0 };
         let fits = |right: f32, count: f32| fits(right, count + kept);
         if is_text && shows_code && fits(right, 1.0) {
             let annotating = app.viewer.annotating;
@@ -346,6 +354,9 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
         }
         if let Some(mode) = markdown.filter(|_| fits(right, 0.0)) {
             divider(ui, &mut right);
+            if icon_button(ui, Id::new("viewer-md-outline"), next(&mut right), Icon::TextBulletListTree, &l("Outline (Ctrl+F12)", "大纲 (Ctrl+F12)"), true, false).clicked {
+                app.show_outline();
+            }
             let switches = [
                 (MarkdownMode::Rendered, "viewer-md-rendered", Icon::DocumentText, l("Rendered · edit as it reads (Ctrl+Shift+M switches)", "渲染视图 · 所见即所得地编辑（Ctrl+Shift+M 切换）")),
                 (MarkdownMode::Split, "viewer-md-split", Icon::SplitPreview, l("Source and Rendered Side by Side", "源码与渲染并排")),

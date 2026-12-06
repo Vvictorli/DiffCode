@@ -51,6 +51,7 @@ use crate::core::diff::{DiffRequest, Source};
 use crate::core::git::{self, FileChange};
 use crate::core::lang::l;
 use crate::core::lf;
+use crate::core::markdown::SpanKind;
 use crate::geom::Point;
 use crate::markdown::MarkdownMode;
 use crate::platform::{Platform, Program};
@@ -65,12 +66,27 @@ pub enum Popup {
     QuickOpen,
     FindInPath,
     GoToLine,
+    /// The headings of the Markdown file on screen (#42).
+    Outline,
     Keymap,
     Settings,
     /// Branches and the commit graph, dropped down from the branch button.
     GitGraph,
     /// A question or notice (`App::dialog`).
     Dialog,
+}
+
+/// What the outline popup shows: the headings it opened with, those the filter keeps, and the one picked.
+#[derive(Default)]
+pub struct OutlinePopup {
+    pub field: crate::text_field::TextField,
+    pub entries: Vec<viewer::OutlineEntry>,
+    /// Indexes into `entries` of the headings that hold every word typed.
+    pub shown: Vec<usize>,
+    pub selected: usize,
+    pub scroll: crate::widgets::Scroll,
+    /// Scroll the picked row into view at the next draw.
+    pub reveal: bool,
 }
 
 /// The widgets the app moves the keyboard to by name.
@@ -195,6 +211,12 @@ pub enum PlatformRequest {
     PickFolder { title: String, then: Box<dyn FnOnce(&mut App, PathBuf)> },
     PickFile { title: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
     SaveFile { title: String, name: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
+    /// The save dialog, starting in a folder.
+    SaveFileIn { title: String, folder: Option<PathBuf>, name: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
+    /// Writes a PDF file, then says how that went.
+    WritePdf { path: PathBuf, document: Box<dyn crate::platform::PdfDocument>, then: Box<dyn FnOnce(&mut App, Result<(), String>)> },
+    /// A Markdown page written as HTML; its diagrams' text is measured as the screen's is.
+    WriteHtml { path: PathBuf, document: Box<crate::markdown::export::MarkdownExport>, then: Box<dyn FnOnce(&mut App, Result<(), String>)> },
     OpenFolder(PathBuf),
     /// A folder's repositories in a window of their own.
     NewWindow(PathBuf),
@@ -279,6 +301,9 @@ pub struct App {
     pub window_visible: bool,
     started: bool,
     pub go_to_line: crate::text_field::TextField,
+    pub outline: OutlinePopup,
+    /// What fetches pictures on the web for Markdown pages, asked of the platform the first time it is needed.
+    picture_fetcher: Option<Option<crate::platform::HttpBytes>>,
     pub settings_open_section: usize,
     pub quick_open: search::QuickOpen,
     pub find_in_path: search::FindInPath,
@@ -381,6 +406,8 @@ impl App {
             window_visible: true,
             started: false,
             go_to_line: Default::default(),
+            outline: Default::default(),
+            picture_fetcher: None,
             settings_open_section: 0,
             quick_open: Default::default(),
             find_in_path: Default::default(),
@@ -691,6 +718,13 @@ impl App {
             ViewerEvent::ContextMenu { at, hunk } => {
                 self.context_hunk = hunk;
                 let items = self.viewer_context_menu();
+                if !items.is_empty() {
+                    self.menu = Some(Menu::new(at, items));
+                }
+            }
+            ViewerEvent::MarkdownMenu { at, link } => {
+                self.context_hunk = None;
+                let items = self.markdown_context_menu(link);
                 if !items.is_empty() {
                     self.menu = Some(Menu::new(at, items));
                 }
@@ -2032,6 +2066,93 @@ impl App {
         self.present(Popup::GoToLine);
     }
 
+    /// What fetches pictures on the web for Markdown pages, when Settings says they are fetched.
+    pub fn picture_fetcher(&mut self, platform: &dyn Platform) -> Option<crate::platform::HttpBytes> {
+        if !self.settings.markdown_web_pictures {
+            return None;
+        }
+        self.picture_fetcher.get_or_insert_with(|| platform.http_bytes()).clone()
+    }
+
+    /// Export as HTML or as PDF (#42): the save dialog, in the file's folder, then the file.
+    pub fn present_markdown_export(&mut self, pdf: bool) {
+        let code_family = self.settings.code_font.as_deref().map(Arc::from);
+        let Some((export, folder)) = self.viewer.markdown_export(self.settings.font_size, code_family) else { return };
+        let (extension, kind) = if pdf { ("pdf", l("PDF document", "PDF 文档")) } else { ("html", l("Web page", "网页")) };
+        self.requests.push(PlatformRequest::SaveFileIn {
+            title: if pdf { l("Export as PDF", "导出为 PDF") } else { l("Export as HTML", "导出为 HTML") },
+            folder,
+            name: export.file_name(extension),
+            kind: crate::platform::FileKind { name: kind, extension: extension.into() },
+            then: Box::new(move |app, path| {
+                let path = if path.extension().is_none() { path.with_extension(extension) } else { path };
+                if pdf {
+                    app.requests.push(PlatformRequest::WritePdf {
+                        path: path.clone(),
+                        document: Box::new(export),
+                        then: Box::new(move |app, result| app.exported(path, result)),
+                    });
+                } else {
+                    app.requests.push(PlatformRequest::WriteHtml {
+                        path: path.clone(),
+                        document: Box::new(export),
+                        then: Box::new(move |app, result| app.exported(path, result)),
+                    });
+                }
+            }),
+        });
+    }
+
+    fn exported(&mut self, path: PathBuf, result: Result<(), String>) {
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match result {
+            Ok(()) => self.show_toast_action(lf!("Exported {file}", "已导出 {file}"), l("Reveal in File Explorer", "在资源管理器中显示"), move |app| {
+                app.requests.push(PlatformRequest::Reveal(path))
+            }),
+            Err(e) => self.show_failure_text(lf!("Couldn't export {file}", "无法导出 {file}"), e),
+        }
+    }
+
+    /// The outline of the Markdown file on screen, opened on the heading the reader is in.
+    pub fn show_outline(&mut self) {
+        if self.viewer.markdown_mode.is_none() {
+            return;
+        }
+        let (entries, current) = self.viewer.markdown_outline();
+        self.outline = OutlinePopup { shown: (0..entries.len()).collect(), entries, selected: current.unwrap_or(0), reveal: true, ..Default::default() };
+        self.present(Popup::Outline);
+    }
+
+    /// Keeps the headings that hold every word typed, in any case.
+    pub fn filter_outline(&mut self) {
+        let query = self.outline.field.text.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let shown = self.outline.entries.iter().enumerate().filter(|(_, entry)| {
+            let title = entry.title.to_lowercase();
+            words.iter().all(|word| title.contains(word))
+        });
+        self.outline.shown = shown.map(|(index, _)| index).collect();
+        self.outline.selected = 0;
+        self.outline.reveal = true;
+    }
+
+    pub fn move_outline_selection(&mut self, delta: isize) {
+        let n = self.outline.shown.len() as isize;
+        if n > 0 {
+            self.outline.selected = (self.outline.selected as isize + delta).clamp(0, n - 1) as usize;
+            self.outline.reveal = true;
+        }
+    }
+
+    /// Goes to a heading of the outline (the picked one when None).
+    pub fn go_to_outline_entry(&mut self, index: Option<usize>) {
+        let pick = index.unwrap_or(self.outline.selected);
+        let Some(line) = self.outline.shown.get(pick).and_then(|&i| self.outline.entries.get(i)).map(|entry| entry.line) else { return };
+        self.dismiss_popup(false);
+        self.viewer.go_to_heading(line);
+        self.focus_viewer();
+    }
+
     // MARK: File actions
 
     pub fn current_file_path(&self) -> Option<PathBuf> {
@@ -2087,6 +2208,94 @@ impl App {
             items.push(MenuItem::new(l("Copy", "复制"), |app| app.canvas_clipboard(ClipboardCommand::Copy)).shortcut("Ctrl+C"));
             items.push(MenuItem::separator());
         }
+        self.add_file_menu_items(&mut items);
+        items
+    }
+
+    /// The context menu of the rendered Markdown: the link under the pointer, editing and formatting, then what
+    /// the file's own menu offers.
+    pub fn markdown_context_menu(&mut self, link: Option<String>) -> Vec<MenuItem> {
+        let Some(view) = self.viewer.markdown.as_deref().filter(|_| self.viewer.request.is_some()) else { return Vec::new() };
+        let editable = view.is_editable();
+        let selected = !view.selection().is_empty();
+        let mut items = Vec::new();
+        if let Some(link) = link {
+            let target = link.clone();
+            items.push(MenuItem::new(l("Open Link", "打开链接"), move |app| app.viewer.open_markdown_link(&target)));
+            items.push(MenuItem::new(l("Copy Link Address", "复制链接地址"), move |app| app.requests.push(PlatformRequest::Copy(link))));
+            items.push(MenuItem::separator());
+        }
+        if editable {
+            items.push(MenuItem::new(l("Cut", "剪切"), |app| app.canvas_clipboard(ClipboardCommand::Cut)).shortcut("Ctrl+X").disabled(!selected));
+        }
+        items.push(MenuItem::new(l("Copy", "复制"), |app| app.canvas_clipboard(ClipboardCommand::Copy)).shortcut("Ctrl+C").disabled(!selected));
+        if editable {
+            items.push(MenuItem::new(l("Paste", "粘贴"), |app| app.canvas_clipboard(ClipboardCommand::Paste)).shortcut("Ctrl+V"));
+        }
+        items.push(
+            MenuItem::new(l("Select All", "全选"), |app| {
+                let viewer = &mut app.viewer;
+                if let Some(view) = viewer.markdown.as_deref_mut() {
+                    view.select_all(&mut viewer.canvas);
+                }
+            })
+            .shortcut("Ctrl+A"),
+        );
+        items.push(MenuItem::separator());
+        if editable {
+            let formats = [
+                (l("Bold", "加粗"), SpanKind::Strong, "**", "Ctrl+B"),
+                (l("Italic", "斜体"), SpanKind::Emphasis, "*", "Ctrl+I"),
+                (l("Strikethrough", "删除线"), SpanKind::Strike, "~~", ""),
+                (l("Inline Code", "行内代码"), SpanKind::Code, "`", ""),
+            ];
+            for (title, kind, marker, shortcut) in formats {
+                let item = MenuItem::new(title, move |app| {
+                    let viewer = &mut app.viewer;
+                    if let Some(view) = viewer.markdown.as_deref_mut() {
+                        view.format(&mut viewer.canvas, kind, marker);
+                    }
+                });
+                items.push(if shortcut.is_empty() { item } else { item.shortcut(shortcut) });
+            }
+            items.push(MenuItem::separator());
+        }
+        // The table the caret is in (#42).
+        if let Some(spot) = view.table_spot() {
+            use crate::core::markdown::Alignment;
+            use crate::markdown::view::TableChange;
+            fn change(change: TableChange) -> impl FnOnce(&mut App) {
+                move |app| {
+                    let viewer = &mut app.viewer;
+                    if let Some(view) = viewer.markdown.as_deref_mut() {
+                        view.change_table(&mut viewer.canvas, change);
+                    }
+                }
+            }
+            items.push(MenuItem::new(l("Insert Row Above", "在上方插入行"), change(TableChange::RowAbove)).disabled(spot.row == 0));
+            items.push(MenuItem::new(l("Insert Row Below", "在下方插入行"), change(TableChange::RowBelow)).shortcut("Ctrl+Enter"));
+            items.push(MenuItem::new(l("Insert Column Left", "在左侧插入列"), change(TableChange::ColumnLeft)));
+            items.push(MenuItem::new(l("Insert Column Right", "在右侧插入列"), change(TableChange::ColumnRight)));
+            items.push(MenuItem::new(l("Delete Row", "删除行"), change(TableChange::DeleteRow)).disabled(spot.row == 0));
+            items.push(MenuItem::new(l("Delete Column", "删除列"), change(TableChange::DeleteColumn)).disabled(spot.columns < 2));
+            items.push(MenuItem::separator());
+            let aligned = |alignment: Alignment| spot.alignment == alignment || (alignment == Alignment::Left && spot.alignment == Alignment::None);
+            items.push(MenuItem::new(l("Align Left", "左对齐"), change(TableChange::Align(Alignment::Left))).checked(aligned(Alignment::Left)));
+            items.push(MenuItem::new(l("Align Center", "居中对齐"), change(TableChange::Align(Alignment::Center))).checked(aligned(Alignment::Center)));
+            items.push(MenuItem::new(l("Align Right", "右对齐"), change(TableChange::Align(Alignment::Right))).checked(aligned(Alignment::Right)));
+            items.push(MenuItem::separator());
+        }
+        items.push(MenuItem::new(l("Outline…", "大纲…"), |app| app.show_outline()).shortcut("Ctrl+F12"));
+        items.push(MenuItem::new(l("Export as HTML…", "导出为 HTML…"), |app| app.present_markdown_export(false)));
+        items.push(MenuItem::new(l("Export as PDF…", "导出为 PDF…"), |app| app.present_markdown_export(true)));
+        items.push(MenuItem::separator());
+        self.add_file_menu_items(&mut items);
+        items
+    }
+
+    /// What the context menu of the file on screen offers in either view: its changes, its history, where else
+    /// to open or find it.
+    fn add_file_menu_items(&mut self, items: &mut Vec<MenuItem>) {
         if let Some(id) = self.selected {
             if let Some(change) = self.viewer_change(id) {
                 let mut added = false;
@@ -2109,11 +2318,11 @@ impl App {
                 if added {
                     items.push(MenuItem::separator());
                 }
-                if self.add_commit_pick_items(&mut items, id) {
+                if self.add_commit_pick_items(items, id) {
                     items.push(MenuItem::separator());
                 }
             }
-            self.add_history_items(&mut items, id);
+            self.add_history_items(items, id);
         }
         if let Some(request) = &self.viewer.request {
             let (root, path) = (request.root.clone(), request.path.clone());
@@ -2137,7 +2346,6 @@ impl App {
         items.push(MenuItem::separator());
         items.push(MenuItem::new(l("Copy Path", "复制路径"), |app| app.copy_path(false)).shortcut("Ctrl+Shift+C"));
         items.push(MenuItem::new(l("Copy Path with Line Number", "复制路径和行号"), |app| app.copy_path(true)).shortcut("Ctrl+Alt+Shift+C"));
-        items
     }
 
     /// A clipboard command from a menu, run on the canvas at the end of the frame (where the clipboard is).
@@ -2218,17 +2426,25 @@ impl Program for App {
         if let Some(Event::Files(paths)) = &ui.event {
             self.drop_targeted = false;
             let paths = paths.clone();
-            // Dropped on a terminal: typed in as quoted paths. Anywhere else: added as projects.
+            // Dropped on a terminal: typed in as quoted paths. Pictures dropped on a Markdown page: shown there (#42).
+            // Anywhere else: added as projects.
             let mouse = ui.mouse();
             let pane = self.terminals.visible.then(|| self.terminals.pane_rects.iter().find(|(_, r)| r.contains(mouse)).map(|(id, _)| *id)).flatten();
-            match pane.and_then(|id| self.terminals.session(id)) {
-                Some(s) => {
-                    let text: Vec<String> = paths.iter().map(|p| s.shell.quote(&p.to_string_lossy())).collect();
-                    let id = s.id;
-                    s.write_input(format!("{} ", text.join(" ")).into_bytes());
-                    self.focus_terminal_session(id);
+            let viewer = &mut self.viewer;
+            let on_page = pane.is_none()
+                && viewer.markdown.as_deref_mut().is_some_and(|view| view.contains(mouse) && view.drop_pictures(&mut viewer.canvas, &paths, mouse));
+            if on_page {
+                self.focus_request = Some(ids::markdown());
+            } else {
+                match pane.and_then(|id| self.terminals.session(id)) {
+                    Some(s) => {
+                        let text: Vec<String> = paths.iter().map(|p| s.shell.quote(&p.to_string_lossy())).collect();
+                        let id = s.id;
+                        s.write_input(format!("{} ", text.join(" ")).into_bytes());
+                        self.focus_terminal_session(id);
+                    }
+                    None => self.add_projects(paths),
                 }
-                None => self.add_projects(paths),
             }
         }
         if let Some(id) = self.focus_request.take() {
@@ -2282,6 +2498,19 @@ impl Program for App {
                     if let Some(path) = platform.save_file(&title, &name, &kind) {
                         then(self, path);
                     }
+                }
+                PlatformRequest::SaveFileIn { title, folder, name, kind, then } => {
+                    if let Some(path) = platform.save_file_in(&title, folder.as_deref(), &name, &kind) {
+                        then(self, path);
+                    }
+                }
+                PlatformRequest::WritePdf { path, mut document, then } => {
+                    let result = platform.write_pdf(&path, &mut *document);
+                    then(self, result);
+                }
+                PlatformRequest::WriteHtml { path, document, then } => {
+                    let result = std::fs::write(&path, document.html(ui.backend)).map_err(|e| e.to_string());
+                    then(self, result);
                 }
                 PlatformRequest::OpenFolder(path) => platform.open_folder(&path),
                 PlatformRequest::NewWindow(path) => platform.open_window(&path),

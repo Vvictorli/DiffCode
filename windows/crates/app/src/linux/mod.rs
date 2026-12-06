@@ -19,7 +19,7 @@ use std::sync::Arc;
 use diffcode_ui::geom::{Point, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
-use diffcode_ui::platform::{FileKind, HttpGet, Platform, Program, Waker, WindowCommand};
+use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, Platform, Program, Waker, WindowCommand};
 use diffcode_ui::text_field::Clipboard;
 use diffcode_ui::ui::{Id, Ui, UiState};
 
@@ -95,6 +95,7 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
     let mono = paint::monospace_families();
     let platform = LinuxPlatform {
         window: window.clone(),
+        backend: backend.clone(),
         quit: false,
         command: None,
         waker,
@@ -753,10 +754,30 @@ impl Clipboard for LinuxClipboard {
         board.set_text(text);
         board.store();
     }
+
+    fn image(&mut self) -> Option<Vec<u8>> {
+        let display = gdk::Display::default()?;
+        let board = gtk::Clipboard::default(&display)?;
+        if !board.wait_is_image_available() {
+            return None;
+        }
+        board.wait_for_image()?.save_to_bufferv("png", &[]).ok()
+    }
+
+    fn files(&mut self) -> Vec<PathBuf> {
+        let Some(board) = gdk::Display::default().and_then(|display| gtk::Clipboard::default(&display)) else {
+            return Vec::new();
+        };
+        if !board.wait_is_uris_available() {
+            return Vec::new();
+        }
+        board.wait_for_uris().iter().filter_map(|uri| gtk::gio::File::for_uri(uri).path()).collect()
+    }
 }
 
 struct LinuxPlatform {
     window: gtk::Window,
+    backend: Rc<LinuxBackend>,
     quit: bool,
     command: Option<WindowCommand>,
     waker: Waker,
@@ -830,10 +851,17 @@ impl Platform for LinuxPlatform {
     }
 
     fn save_file(&mut self, title: &str, name: &str, kind: &FileKind) -> Option<PathBuf> {
+        self.save_file_in(title, None, name, kind)
+    }
+
+    fn save_file_in(&mut self, title: &str, folder: Option<&Path>, name: &str, kind: &FileKind) -> Option<PathBuf> {
         let dialog = self.file_dialog(title, gtk::FileChooserAction::Save, &diffcode_core::lang::l("Save", "保存"));
         add_file_filters(&dialog, kind, false);
         // Replacing a file that is there is asked about first.
         dialog.set_do_overwrite_confirmation(true);
+        if let Some(folder) = folder {
+            dialog.set_current_folder(folder);
+        }
         dialog.set_current_name(name);
         let path = if dialog.run() == gtk::ResponseType::Accept { dialog.filename() } else { None };
         dialog.close();
@@ -842,6 +870,31 @@ impl Platform for LinuxPlatform {
 
     fn open_url(&mut self, url: &str) {
         let _ = gtk::gio::AppInfo::launch_default_for_uri(url, None::<&gtk::gio::AppLaunchContext>);
+    }
+
+    fn write_pdf(&mut self, path: &Path, document: &mut dyn diffcode_ui::platform::PdfDocument) -> Result<(), String> {
+        // The paper the locale prints on; a sheet's DIPs are three quarters of a point.
+        let letter = gtk::PaperSize::default().is_some_and(|name| name.starts_with("na_letter") || name.starts_with("na_legal"));
+        let paper = if letter { diffcode_ui::platform::LETTER } else { diffcode_ui::platform::A4 };
+        let pages = document.paginate(paper, self.backend.as_ref());
+        let surface = cairo::PdfSurface::new(f64::from(paper.w) * 0.75, f64::from(paper.h) * 0.75, path).map_err(|e| e.to_string())?;
+        let result = (|| -> Result<(), String> {
+            let cr = cairo::Context::new(&surface).map_err(|e| e.to_string())?;
+            cr.scale(0.75, 0.75);
+            for index in 0..pages {
+                {
+                    let mut painter = LinuxPainter::new(&cr, &self.backend);
+                    document.paint(index, &mut painter, self.backend.as_ref());
+                }
+                cr.show_page().map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })();
+        surface.finish();
+        if result.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        result
     }
 
     fn open_folder(&mut self, path: &Path) {
@@ -921,6 +974,11 @@ impl Platform for LinuxPlatform {
         // Without curl or wget there is no update check, and Settings does not offer one.
         let tool = web::WebTool::find()?;
         Some(Arc::new(move |url: &str| tool.get(url)))
+    }
+
+    fn http_bytes(&self) -> Option<HttpBytes> {
+        let tool = web::WebTool::find()?;
+        Some(Arc::new(move |url: &str| tool.picture(url)))
     }
 
     fn app_icon(&self, _pixels: u32) -> Option<Arc<Vec<u8>>> {

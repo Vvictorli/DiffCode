@@ -6,6 +6,8 @@ enum Popup: Equatable {
     case quickOpen
     case findInPath
     case goToLine
+    /// The headings of the Markdown file on screen (#42).
+    case outline
     case keymap
     case settings
     /// Branches and the commit graph, dropped down from the branch button.
@@ -128,6 +130,8 @@ final class AppStore {
             guard let self, let root = self.viewer.request?.root, let project = self.projects.first(where: { $0.url == root }) else { return }
             self.openFile(in: project, path: path, line: nil)
         }
+        viewer.onShowOutline = { [weak self] in self?.present(.outline) }
+        viewer.onExportMarkdown = { [weak self] format in self?.presentMarkdownExport(format) }
         quickOpen.store = self
         finder.store = self
         terminals.store = self

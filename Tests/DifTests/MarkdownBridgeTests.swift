@@ -34,6 +34,31 @@ final class MarkdownBridgeTests: XCTestCase {
         String(decoding: try Data(contentsOf: root.appendingPathComponent(path)), as: UTF8.self)
     }
 
+    /// A small picture of one colour.
+    private func writePicture(_ path: String, red: Bool) throws {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                   isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let color = red ? NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1) : NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 1)
+        for x in 0..<4 { for y in 0..<4 { rep.setColor(color, atX: x, y: y) } }
+        let url = root.appendingPathComponent(path)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: url)
+    }
+
+    private func gitOutput(_ arguments: String...) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: Git.executable)
+        process.arguments = arguments
+        process.currentDirectoryURL = root
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func git(_ arguments: String...) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: Git.executable)
@@ -128,6 +153,39 @@ final class MarkdownBridgeTests: XCTestCase {
         XCTAssertEqual(Settings(defaults: UserDefaults(suiteName: defaultsName)!).markdownFileView, "rendered")
         h.viewer.attachMarkdown(h.markdown)
         XCTAssertEqual(h.text.changes, [MarkdownChange(lines: 1..<2, kind: .added)], "what changed is marked beside the text")
+    }
+
+    /// The pictures of a commit's version are the commit's, read with git, whatever the working tree has now.
+    @MainActor
+    func testACommitsVersionShowsTheCommitsPictures() async throws {
+        try writePicture("docs/img/dot.png", red: true)
+        try write("docs/notes.md", "# Notes\n\n![dot](img/dot.png)\n")
+        try git("add", ".")
+        try git("commit", "-q", "-m", "first")
+        let hash = try gitOutput("rev-parse", "HEAD")
+        try writePicture("docs/img/dot.png", red: false)
+        let h = Harness(defaults: defaultsName)
+        h.viewer.settings.markdownDiffView = "rendered"
+        try await h.open(DiffRequest(root: root, path: "docs/notes.md", kind: .added, source: .commit(hash: hash, parent: nil)))
+        XCTAssertEqual(h.viewer.markdownMode, .rendered)
+        // Read in the background, it takes the place of its name once it is here.
+        func picture() -> URL? {
+            var found: URL?
+            h.text.textStorage?.enumerateAttribute(.markdownBox, in: NSRange(location: 0, length: h.text.textStorage?.length ?? 0)) { value, _, stop in
+                if let box = value as? MarkdownBox, case .image(let url) = box.content {
+                    found = url
+                    stop.pointee = true
+                }
+            }
+            return found
+        }
+        for _ in 0..<300 where picture() == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        let url = try XCTUnwrap(picture())
+        XCTAssertNotEqual(url.standardizedFileURL.path, root.appendingPathComponent("docs/img/dot.png").standardizedFileURL.path)
+        let rep = try XCTUnwrap(NSBitmapImageRep(data: try Data(contentsOf: url)))
+        let color = try XCTUnwrap(rep.colorAt(x: 1, y: 1))
+        XCTAssertGreaterThan(color.redComponent, 0.9)
+        XCTAssertLessThan(color.blueComponent, 0.1)
     }
 
     @MainActor

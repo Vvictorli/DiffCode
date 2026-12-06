@@ -133,16 +133,32 @@ impl MdMetrics {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reveal {
     pub selection: Option<Range<usize>>,
+    /// The selection is where text is typed, not a match Find shows: a table it is in stays a table, and the cell it
+    /// is in shows as written (#42).
+    pub editing: bool,
+    /// Everything inside shows as written, whatever is selected: the cell of a table being edited.
+    pub whole: Option<Range<usize>>,
 }
 
 impl Reveal {
     pub fn at(selection: Range<usize>) -> Reveal {
-        Reveal { selection: Some(selection) }
+        Reveal { selection: Some(selection), ..Reveal::default() }
     }
 
-    /// Whether the selection lies inside `range`, its ends included.
+    /// The selection of the page being typed in.
+    pub fn editing(selection: Range<usize>) -> Reveal {
+        Reveal { selection: Some(selection), editing: true, whole: None }
+    }
+
+    /// All of `range` as written.
+    pub fn whole(range: Range<usize>) -> Reveal {
+        Reveal { selection: None, editing: false, whole: Some(range) }
+    }
+
+    /// Whether the selection lies inside `range`, its ends included (or `range` inside what shows whole).
     pub fn shows(&self, range: &Range<usize>) -> bool {
-        self.selection.as_ref().is_some_and(|s| range.start <= s.start && s.end <= range.end)
+        self.whole.as_ref().is_some_and(|w| w.start <= range.start && range.end <= w.end)
+            || self.selection.as_ref().is_some_and(|s| range.start <= s.start && s.end <= range.end)
     }
 }
 
@@ -205,6 +221,9 @@ pub struct LineLook {
     pub align: LineAlign,
     /// The next source line flows on from this one, a space between them (inside rendered HTML).
     pub joins_next: bool,
+    /// What the block of source this line closes makes, drawn under it while it is typed in (#42): its formula or
+    /// its diagram.
+    pub preview: Option<BoxContent>,
 }
 
 impl LineLook {
@@ -228,6 +247,7 @@ impl LineLook {
             collapsed: false,
             align: LineAlign::Left,
             joins_next: false,
+            preview: None,
         }
     }
 }
@@ -245,6 +265,11 @@ pub enum BoxContent {
     Badge { label: String, message: String, color: u32 },
     /// An index into the document's tables. Its size is found when the line is laid out.
     Table(usize),
+    /// A formula (#42): TeX, set when the line is laid out; `display` for one shown on its own, a block of its own
+    /// (`block`) as wide as the column with the formula in the middle.
+    Math { tex: Arc<str>, display: bool, block: bool },
+    /// A Mermaid diagram's source (#42), laid out when the line is, as wide as the column.
+    Diagram(Arc<str>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

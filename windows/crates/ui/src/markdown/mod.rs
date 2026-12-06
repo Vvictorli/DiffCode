@@ -5,8 +5,12 @@
 //! looks (which markers hide, what is bold, what is a picture); `layout` flows that into rows; `view` draws it and
 //! takes the mouse and the keyboard; `editing` holds what Return, Tab and the like do to Markdown.
 
+pub mod diagram;
 pub mod editing;
+pub mod figure;
+pub mod export;
 pub mod layout;
+pub mod math;
 pub mod model;
 pub mod pictures;
 pub mod styler;

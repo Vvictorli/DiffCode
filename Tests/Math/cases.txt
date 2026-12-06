@@ -1,0 +1,415 @@
+=== letters, digits and signs
+x + 12.5 - y_1
+--->
+x bin:+ 12.5 bin:− (sub y 1)
+
+=== numbers
+3.14 1. x2
+--->
+3.14 1 . x 2
+
+=== greek
+\alpha \beta \Gamma \varepsilon \epsilon \phi \varphi \Omega
+--->
+α β Γ ε ϵ ϕ φ Ω
+
+=== groups
+{a b} {}
+--->
+{a b} {}
+
+=== scripts
+x^2 y_i z_{ij}^{k}
+--->
+(sup x 2) (sub y i) (subsup z {i j} k)
+
+=== a script takes one digit
+x^12
+--->
+(sup x 1) 2
+
+=== scripts on nothing
+^2 x
+--->
+(sup {} 2) x
+
+=== primes
+f' g'' h'^2 f'_1
+--->
+(sup f ′) (sup g {′ ′}) (sup h {′ 2}) (subsup f 1 ′)
+
+=== comments and spaces
+a % comment
+ b
+--->
+a b
+
+=== binary operators
+a \pm b \times c \cdot d
+--->
+a bin:± b bin:× c bin:⋅ d
+
+=== relations
+a \le b \ne c \equiv d
+--->
+a rel:≤ b rel:≠ c rel:≡ d
+
+=== arrows
+A \to B \Rightarrow C \longrightarrow D \mapsto E \uparrow
+--->
+A rel:→ B rel:⇒ C rel:⟶ D rel:↦ E rel:↑
+
+=== negations
+\not= \not\in \not\subset \not\approx \not\perp
+--->
+rel:≠ rel:∉ rel:⊄ rel:≉ rel:⊥̸
+
+=== big operators
+\sum_{i=1}^n \prod \int_0^1 \iint \oint \bigcup \bigoplus
+--->
+(subsup (op ∑) {i rel:= 1} n) (op ∏) (subsup (op ∫) 0 1) (op ∬) (op ∮) (op ⋃) (op ⨁)
+
+=== big operators typed as themselves
+∑_{i} ∫ x ∯
+--->
+(sub (op ∑) i) (op ∫) x (op ∯)
+
+=== limits and nolimits
+\sum\nolimits_i \int\limits_0^1 \lim\nolimits_{x} \lim\limits_{n} \int\displaylimits_a^b
+--->
+(sub (op ∑ nolimits) i) (subsup (op ∫ limits) 0 1) (sub (fn lim nolimits) x) (sub (fn lim limits) n) (subsup (op ∫ displaylimits) a b)
+
+=== functions
+\sin x \cos y \log_2 n \lim_{x \to 0} \max \det \Pr
+--->
+(fn sin) x (fn cos) y (sub (fn log) 2) n (sub (fn lim) {x rel:→ 0}) (fn max) (fn det) (fn Pr)
+
+=== operatorname
+\operatorname{tr} A \operatorname*{arg\,max}_x f
+--->
+(fn tr) A (sub (fn "arg max" displaylimits) x) f
+
+=== fractions
+\frac{a}{b} \dfrac12 \tfrac{1}{2} \cfrac{1}{1+x}
+--->
+(frac a b) (dfrac 1 2) (tfrac 1 2) (cfrac 1 {1 bin:+ x})
+
+=== binomials
+\binom{n}{k} \dbinom nk \tbinom{n}{2}
+--->
+(binom n k) (dbinom n k) (tbinom n 2)
+
+=== radicals
+\sqrt{x} \sqrt[3]{y+1} \sqrt\alpha
+--->
+(sqrt x) (root 3 {y bin:+ 1}) (sqrt α)
+
+=== left and right
+\left( \frac{a}{b} \right) \left(\right)
+--->
+(left "(" (frac a b) right ")") (left "(" right ")")
+
+=== middle
+\left\{ x \middle| x > 0 \right\}
+--->
+(left "{" x (middle "|") x rel:> 0 right "}")
+
+=== a null delimiter
+\left. \frac{df}{dx} \right|_{x=0}
+--->
+(sub (left "." (frac {d f} {d x}) right "|") {x rel:= 0})
+
+=== big delimiters
+\big( \Big[ \bigg\{ \Bigg\langle \bigl| \bigr\| \bigm/
+--->
+(big "(") (Big "[") (bigg "{") (Bigg "⟨") (bigl "|") (bigr "‖") (bigm "/")
+
+=== delimiters as atoms
+\langle x \rangle \lfloor y \rfloor \lceil z \rceil |w| \|v\|
+--->
+open:⟨ x close:⟩ open:⌊ y close:⌋ open:⌈ z close:⌉ | w | ‖ v ‖
+
+=== accents
+\hat a \check b \tilde c \acute d \grave e \dot f \ddot g \breve h \bar i \vec j \mathring k
+--->
+(hat a) (check b) (tilde c) (acute d) (grave e) (dot f) (ddot g) (breve h) (bar i) (vec j) (mathring k)
+
+=== wide accents
+\widehat{AB} \widetilde{xyz} \overline{z} \underline{w} \overrightarrow{AB} \overleftarrow{CD}
+--->
+(widehat {A B}) (widetilde {x y z}) (overline z) (underline w) (overrightarrow {A B}) (overleftarrow {C D})
+
+=== braces with labels
+\overbrace{a+b}^{n} \underbrace{c+d}_{m}
+--->
+(sup (overbrace {a bin:+ b}) n) (sub (underbrace {c bin:+ d}) m)
+
+=== stacks
+\overset{!}{=} \underset{x}{\min} \stackrel{\text{def}}{=}
+--->
+(overset close:! rel:=) (underset x (fn min)) (stackrel (text "def") rel:=)
+
+=== fonts
+\mathrm{d}x \mathit{if} \mathbf{v} \boldsymbol\alpha \bm{x} \mathsf{S} \mathtt{t}
+--->
+(normal d) x (italic {i f}) (bold v) (bolditalic α) (bolditalic x) (sans S) (mono t)
+
+=== alphabets
+\mathcal{L} \mathscr{H} \mathfrak{g} \mathbb{R} \mathbb R^n
+--->
+(script L) (script H) (fraktur g) (doublestruck R) (sup (doublestruck R) n)
+
+=== old font switches
+{\rm d}x {\bf v}
+--->
+{(normal d)} x {(bold v)}
+
+=== classes
+a \mathbin{\#} b \mathrel{R} c
+--->
+a (mathbin #) b (mathrel R) c
+
+=== text
+\text{if } x > 0 \textbf{bold} \textit{it} \textsf{sans} \texttt{mono} \mbox{box}
+--->
+(text "if ") x rel:> 0 (textbf "bold") (textit "it") (textsf "sans") (texttt "mono") (text "box")
+
+=== text with mathematics and spaces
+\text{for all  $x$ in {A}}
+--->
+{(text "for all ") x (text " in ") (text "A")}
+
+=== text in text
+\text{a \textbf{b} c}^2
+--->
+(sup {(text "a ") (textbf "b") (text " c")} 2)
+
+=== text escapes and dashes
+\text{50\% -- a---b \{c\} \$}
+--->
+(text "50% – a—b {c} $")
+
+=== spaces
+a\,b\:c\;d\!e\ f\quad g\qquad h\enspace i~j
+--->
+a (space 3) b (space 4) c (space 5) d (space -3) e (space 4.5) f (space 18) g (space 36) h (space 9) i (space 4.5) j
+
+=== matrix
+\begin{matrix} a & b \\ c & d \end{matrix}
+--->
+(matrix (a & b) (c & d))
+
+=== pmatrix and bmatrix
+\begin{pmatrix} 1 & 0 \\ 0 & 1 \end{pmatrix} \begin{bmatrix} x \end{bmatrix}
+--->
+(pmatrix (1 & 0) (0 & 1)) (bmatrix (x))
+
+=== braced and barred matrices
+\begin{Bmatrix} a \end{Bmatrix} \begin{vmatrix} b \end{vmatrix} \begin{Vmatrix} c \end{Vmatrix}
+--->
+(Bmatrix (a)) (vmatrix (b)) (Vmatrix (c))
+
+=== smallmatrix
+\left(\begin{smallmatrix} a & b \\ c & d \end{smallmatrix}\right)
+--->
+(left "(" (smallmatrix (a & b) (c & d)) right ")")
+
+=== cases
+f(x) = \begin{cases} 1 & x > 0 \\ 0 & \text{otherwise} \end{cases}
+--->
+f open:( x close:) rel:= (cases (1 & {x rel:> 0}) (0 & (text "otherwise")))
+
+=== array with rules
+\begin{array}{c|cl} a & b & c \\ \hline d & e & f \end{array}
+--->
+(array "c|cl" (a & b & c) hline (d & e & f))
+
+=== array with rules all around
+\begin{array}{|l|} \hline x \\ \hline\hline y \\ \hline \end{array}
+--->
+(array "|l|" hline (x) hline hline (y) hline)
+
+=== aligned
+\begin{aligned} a &= b + c \\ &= d \end{aligned}
+--->
+(aligned (a & {rel:= b bin:+ c}) ({} & {rel:= d}))
+
+=== align and split
+\begin{align*} x &= 1 \end{align*} \begin{split} y &= 2 \end{split}
+--->
+(align* (x & {rel:= 1})) (split (y & {rel:= 2}))
+
+=== gathered
+\begin{gathered} a \\ b \end{gathered}
+--->
+(gathered (a) (b))
+
+=== a last row break makes no row
+\begin{matrix} a \\ b \\ \end{matrix}
+--->
+(matrix (a) (b))
+
+=== a row break with a gap
+\begin{matrix} a \\[2pt] b \end{matrix}
+--->
+(matrix (a) (b))
+
+=== lines
+a = b \\ c = d
+--->
+(lines ({a rel:= b}) ({c rel:= d}))
+
+=== tag
+E = mc^2 \tag{1}
+--->
+E rel:= m (sup c 2) (tag (text "1"))
+
+=== tag without parentheses
+x \tag*{A.1}
+--->
+x (tag* (text "A.1"))
+
+=== tag with words
+y \tag{eq. 1}
+--->
+y (tag (text "eq. 1"))
+
+=== dots
+\cdots \ldots \vdots \ddots \dots
+--->
+inner:⋯ inner:… ⋮ inner:⋱ inner:…
+
+=== symbols
+\infty \partial \nabla \forall \exists \neg \emptyset \varnothing \hbar \ell \Re \Im \aleph \prime \angle \triangle \top \bot \therefore \because
+--->
+∞ ∂ ∇ ∀ ∃ ¬ ∅ ⌀ ℏ ℓ ℜ ℑ ℵ ′ ∠ △ ⊤ ⊥ rel:∴ rel:∵
+
+=== boxed and phantom
+\boxed{x} \phantom{y}
+--->
+(boxed x) (phantom y)
+
+=== colour
+\color{red} a + b
+--->
+(color #ff0000 a bin:+ b)
+
+=== colours by name and number
+{\color{#00f} a} \textcolor{Blue}{b} \color{nosuch} c
+--->
+{(color #0000ff a)} (color #0000ff b) (color none c)
+
+=== styles
+\displaystyle \sum x \textstyle y
+--->
+(displaystyle (op ∑) x (textstyle y))
+
+=== unknown commands
+\foo + \unknownthing x
+--->
+(unknown \foo) bin:+ (unknown \unknownthing) x
+
+=== error: double superscript
+x^1^2
+--->
+error: Double superscript @ ^
+
+=== error: a prime after a superscript
+f^2'
+--->
+error: Double superscript @ '
+
+=== error: an open brace
+\frac{a}{b
+--->
+error: Missing } for this { @ {
+
+=== error: a closing brace
+a}
+--->
+error: Unmatched } @ }
+
+=== error: left without right
+\left( x
+--->
+error: Missing \right for this \left @ \left
+
+=== error: right without left
+x \right)
+--->
+error: \right without \left @ \right
+
+=== error: middle outside
+a \middle| b
+--->
+error: \middle outside \left…\right @ \middle
+
+=== error: a missing argument
+\frac{a}
+--->
+error: Missing argument for \frac @ \frac
+
+=== error: a missing script
+x^
+--->
+error: Missing argument for ^ @ ^
+
+=== error: a missing delimiter
+\left x \right)
+--->
+error: Missing delimiter after \left @ \left
+
+=== error: an open bracket
+\sqrt[n
+--->
+error: Missing ] for this [ @ [
+
+=== error: open text
+\text{abc
+--->
+error: Missing } for this { @ {
+
+=== error: an unknown environment
+\begin{foo} x \end{foo}
+--->
+error: Unknown environment foo @ \begin{foo}
+
+=== error: the wrong end
+\begin{matrix} x \end{pmatrix}
+--->
+error: \begin{matrix} ended by \end{pmatrix} @ \end{pmatrix}
+
+=== error: no end
+\begin{matrix} x
+--->
+error: Missing \end{matrix} @ \begin
+
+=== error: an end alone
+x \end{matrix}
+--->
+error: \end without \begin @ \end
+
+=== error: an ampersand outside an array
+a & b
+--->
+error: & outside an array @ &
+
+=== error: hline inside a row
+\begin{array}{c} a \hline \end{array}
+--->
+error: \hline must start a row @ \hline
+
+=== error: a dollar inside
+a $ b
+--->
+error: $ inside mathematics @ $
+
+=== error: two tags
+x \tag{1} \tag{2}
+--->
+error: Only one \tag in a formula @ \tag
+
+=== error: a tag in a line [inline]
+x \tag{1}
+--->
+error: \tag works only in displayed formulas @ \tag

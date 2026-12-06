@@ -107,12 +107,13 @@ impl LinuxBackend {
     fn family(&self, kind: FontKind) -> String {
         let families = self.families.borrow();
         let picked = match kind {
-            FontKind::Ui => None,
+            FontKind::Ui | FontKind::Math => None,
             FontKind::Mono => families.0.as_deref(),
             FontKind::Terminal => families.1.as_deref(),
         };
         match (kind, picked) {
             (FontKind::Ui, _) => "Sans".to_string(),
+            (FontKind::Math, _) => "STIX Two Math, Latin Modern Math, Libertinus Math, DejaVu Math TeX Gyre, TeX Gyre Termes Math, serif".to_string(),
             (_, Some(name)) => name.to_string(),
             _ => self.default_mono.clone(),
         }

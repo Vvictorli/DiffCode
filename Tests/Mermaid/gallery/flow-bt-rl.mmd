@@ -1,0 +1,8 @@
+graph BT
+    a1[Bottom] --> a2[Middle] --> a3[Top]
+    a1 --> a3
+    subgraph side [Side, right to left]
+        direction RL
+        s1 --> s2 --> s3
+    end
+    a3 --> side

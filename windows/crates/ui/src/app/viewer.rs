@@ -33,6 +33,15 @@ const DIFF_DELAY: Duration = Duration::from_millis(150);
 const BLAME_DELAY: Duration = Duration::from_millis(350);
 const HISTORY_LIMIT: usize = 8;
 
+/// A heading of the Markdown file on screen, as the outline lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutlineEntry {
+    pub line: usize,
+    pub level: usize,
+    pub title: String,
+    pub anchor: String,
+}
+
 /// What the viewer asks of the app.
 #[derive(Clone, Debug)]
 pub enum ViewerEvent {
@@ -49,6 +58,8 @@ pub enum ViewerEvent {
     ToggleCommitHunk(usize),
     OpenAnnotation(AnnotationEntry),
     ContextMenu { at: Point, hunk: Option<usize> },
+    /// The rendered Markdown was right-clicked: where, and the link under the pointer, as written.
+    MarkdownMenu { at: Point, link: Option<String> },
     FocusCanvas,
     /// A link of the Markdown on screen (#42): a web or mail address, for the system to open.
     OpenAddress(String),
@@ -601,14 +612,109 @@ impl Viewer {
         }
     }
 
-    /// A link of the Markdown on screen was clicked: the web opens in the browser, a file of the repository here.
+    /// A link of the Markdown on screen was clicked: the web opens in the browser, a file of the repository here,
+    /// a heading of the same file by the anchor GitHub gives it.
     pub fn open_markdown_link(&mut self, link: &str) {
         let Some(request) = &self.request else { return };
+        if let Some(fragment) = link.trim().strip_prefix('#') {
+            let name = crate::markdown::pictures::percent_decoded(fragment).to_lowercase();
+            let wanted = name.strip_prefix("user-content-").unwrap_or(&name).to_string();
+            if let Some(line) = self.markdown_outline().0.iter().find(|entry| entry.anchor == wanted).map(|entry| entry.line) {
+                self.go_to_heading(line);
+            }
+            return;
+        }
         match link_target(&request.path, link) {
             Some(LinkTarget::Address(address)) => self.events.push(ViewerEvent::OpenAddress(address)),
             Some(LinkTarget::File(path)) => self.events.push(ViewerEvent::OpenRepositoryFile(path)),
             None => {}
         }
+    }
+
+    /// The commit whose pictures the rendered Markdown shows: the request's, for a commit's version.
+    pub fn picture_revision(&self) -> Option<crate::markdown::pictures::Revision> {
+        let request = self.request.as_ref()?;
+        match &request.source {
+            Source::Commit { hash, .. } => Some(crate::markdown::pictures::Revision {
+                commit: hash.clone(),
+                folder: request.path.rsplit_once('/').map_or(String::new(), |(folder, _)| folder.to_string()),
+                repository: request.root.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The Markdown file on screen as it is now (what was typed and not saved included), to export (#42), with its
+    /// folder (where an export is offered to go).
+    pub fn markdown_export(&self, code_size: f32, code_family: Option<std::sync::Arc<str>>) -> Option<(crate::markdown::export::MarkdownExport, Option<PathBuf>)> {
+        let mode = self.markdown_mode?;
+        let request = self.request.as_ref()?;
+        let text = match self.markdown.as_ref().filter(|_| mode != MarkdownMode::Source) {
+            Some(view) => view.document().0.to_string(),
+            None => self.document().filter(|d| matches!(d.content, Content::Text))?.right.lines().join("\n"),
+        };
+        let local = !crate::core::ssh::is_remote(&request.root);
+        let folder = request.root.join(&request.path).parent().map(Path::to_path_buf).filter(|_| local);
+        let name = request.path.rsplit('/').next().unwrap_or(&request.path).to_string();
+        let export = crate::markdown::export::MarkdownExport::new(
+            text,
+            name,
+            folder.clone(),
+            local.then(|| request.root.clone()),
+            self.picture_revision(),
+            code_size,
+            code_family,
+        );
+        Some((export, folder))
+    }
+
+    /// The rendered Markdown was right-clicked, on a link or not.
+    pub fn markdown_menu(&mut self, at: Point, link: Option<String>) {
+        self.events.push(ViewerEvent::MarkdownMenu { at, link });
+    }
+
+    /// The headings of the Markdown file on screen, and the index of the one the reader is in: the last one at or
+    /// above the caret in the rendered view, or above the top of the code view.
+    pub fn markdown_outline(&self) -> (Vec<OutlineEntry>, Option<usize>) {
+        let Some(mode) = self.markdown_mode else { return (Vec::new(), None) };
+        let page = self.markdown.as_ref().filter(|_| mode != MarkdownMode::Source);
+        let joined;
+        let read;
+        let (text, doc) = match page {
+            Some(view) => view.document(),
+            None => {
+                joined = self.document().map(|d| d.right.lines().join("\n")).unwrap_or_default();
+                read = crate::core::markdown::MarkdownDocument::parse(&joined);
+                (joined.as_str(), &read)
+            }
+        };
+        let anchors = doc.heading_anchors(text);
+        let entries: Vec<OutlineEntry> = doc
+            .headings
+            .iter()
+            .zip(anchors)
+            .map(|(heading, anchor)| OutlineEntry { line: heading.line, level: heading.level, title: doc.plain_text(heading.text.clone(), text), anchor })
+            .collect();
+        let here = match page {
+            Some(view) if mode == MarkdownMode::Rendered => doc.line_index(view.selection().start),
+            _ => self.canvas.top_line_position().0,
+        };
+        let current = entries.iter().rposition(|entry| entry.line <= here);
+        (entries, current)
+    }
+
+    /// Goes to a heading: its line near the top of the page and of the code view, with the caret at its start.
+    pub fn go_to_heading(&mut self, line: usize) {
+        if !self.is_text_document() {
+            return;
+        }
+        self.canvas.place_caret(line, 0);
+        let row = self.canvas.row_for_line(line, Side::Right);
+        self.canvas.scroll_to_row(row, 0.08, false);
+        if let (Some(view), Some(MarkdownMode::Rendered)) = (self.markdown.as_mut(), self.markdown_mode) {
+            view.show_line_near_top(line, true);
+        }
+        self.detached_from_focus = true;
     }
 
     // MARK: Navigation

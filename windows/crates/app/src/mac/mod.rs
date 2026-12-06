@@ -83,6 +83,11 @@ impl MacBackend {
                         .and_then(|name| family_font(name, size))
                         .unwrap_or_else(|| Cf(CTFontCreateWithName(cfstr(default_mono_name()).ptr(), size, std::ptr::null())))
                 }
+                // The math face has no bold or italic: text inside formulas takes them from its text family.
+                FontKind::Math if font.italic || font.weight >= Weight::Semibold => {
+                    Cf(CTFontCreateWithName(cfstr("STIX Two Text").ptr(), size, std::ptr::null()))
+                }
+                FontKind::Math => Cf(CTFontCreateWithName(cfstr("STIX Two Math").ptr(), size, std::ptr::null())),
             }
         };
         let mut traits = 0u32;

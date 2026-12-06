@@ -398,6 +398,8 @@ enum Extra<'a> {
     Source(&'a [SyntaxSpan]),
     TableSource(usize),
     TableBox(usize),
+    /// A block of mathematics or a diagram, drawn in place of its lines.
+    BlockBox(BoxContent),
     Html(&'a HtmlPlan),
 }
 
@@ -704,6 +706,45 @@ impl Styler {
         self.range_of_lines(&self.doc.code_blocks[block].lines)
     }
 
+    /// Whether a block of code is drawn as what it describes instead of its source (#42): a formula (`$$`, a
+    /// `math` fence) or a Mermaid diagram, once it is closed. `Some(true)` for a diagram.
+    fn drawn_kind(&self, block: usize) -> Option<bool> {
+        let info = &self.doc.code_blocks[block];
+        match info.flavor {
+            _ if !info.closed => None,
+            Flavor::Math => Some(false),
+            Flavor::Fenced if info.language == "math" => Some(false),
+            Flavor::Fenced if info.language == "mermaid" => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Whether a block is drawn now: it is one that is, and the caret is not in it.
+    fn is_drawn(&self, block: usize, reveal: &Reveal) -> bool {
+        self.drawn_kind(block).is_some() && !reveal.shows(&self.code_range(block))
+    }
+
+    /// The text of a block of code between its fences, as the HTML export takes it.
+    fn code_text(&self, block: usize) -> String {
+        let info = &self.doc.code_blocks[block];
+        let lines = info.lines.start..info.lines.end.min(self.doc.lines.len());
+        self.doc.lines[lines]
+            .iter()
+            .filter(|line| line.kind == LineKind::Code(block))
+            .map(|line| &self.text[line.content_start.min(line.range.end)..line.range.end])
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// What a drawn block stands for.
+    fn drawn_content(&self, block: usize) -> BoxContent {
+        let text = self.code_text(block);
+        match self.drawn_kind(block) {
+            Some(true) => BoxContent::Diagram(Arc::from(text)),
+            _ => BoxContent::Math { tex: Arc::from(text.trim()), display: true, block: true },
+        }
+    }
+
     fn table_range(&self, table: usize) -> Range<usize> {
         self.range_of_lines(&self.doc.tables[table].lines)
     }
@@ -769,7 +810,14 @@ impl Styler {
                 }
             }
             LineKind::FenceOpen(block) | LineKind::FenceClose(block) => block_shown(hasher, self.code_range(*block)),
-            LineKind::TableHeader(table) | LineKind::TableDelimiter(table) | LineKind::TableRow { table, .. } => block_shown(hasher, self.table_range(*table)),
+            LineKind::Code(block) if self.drawn_kind(*block).is_some() => block_shown(hasher, self.code_range(*block)),
+            LineKind::TableHeader(table) | LineKind::TableDelimiter(table) | LineKind::TableRow { table, .. } => {
+                block_shown(hasher, self.table_range(*table));
+                if reveal.editing {
+                    // The line stands for the table: which of its cells is being edited.
+                    (5u8, self.open_cell(*table, reveal)).hash(hasher);
+                }
+            }
             LineKind::Html(number) => {
                 // A block that is not simple is shown as written whatever is selected.
                 if let Some(block) = self.html_block(*number, index).filter(|block| block.simple) {
@@ -784,7 +832,7 @@ impl Styler {
         // By where the span is in its line, not by its number: lines that keep their look through a change of the
         // text keep their key, and the spans are counted anew.
         for span in self.spans_by_line[index].iter().map(|span| &self.doc.spans[*span]) {
-            if !matches!(span.kind, SpanKind::Html | SpanKind::Math) && reveal.shows(&span.range) {
+            if !matches!(span.kind, SpanKind::Html) && reveal.shows(&span.range) {
                 (4u8, relative(span.range.start, line.range.start), span.range.len()).hash(hasher);
             }
         }
@@ -874,8 +922,18 @@ impl Styler {
             LineKind::FenceOpen(block) => {
                 (5u8, block).hash(hasher);
                 hash_range(hasher, &self.doc.code_blocks[*block].info, base);
+                // A formula or a diagram is drawn on it.
+                if let Some(diagram) = self.drawn_kind(*block) {
+                    (diagram, self.doc.code_blocks[*block].lines.len(), self.code_text(*block)).hash(hasher);
+                }
             }
-            LineKind::FenceClose(block) => (6u8, block).hash(hasher),
+            LineKind::FenceClose(block) => {
+                (6u8, block).hash(hasher);
+                // What is typed above it shows under it.
+                if let Some(diagram) = self.drawn_kind(*block) {
+                    (diagram, self.code_text(*block)).hash(hasher);
+                }
+            }
             LineKind::Code(block) => {
                 let info = &self.doc.code_blocks[*block];
                 (7u8, block, info.flavor, &info.language, ends(&info.lines)).hash(hasher);
@@ -1048,6 +1106,19 @@ impl Styler {
                     extra = Extra::Hide;
                 }
             }
+            LineKind::FenceOpen(block) | LineKind::FenceClose(block) | LineKind::Code(block) if self.is_drawn(*block, reveal) => {
+                // A formula or a diagram, drawn on its first line; its other lines take no room (#42).
+                let lines = self.doc.code_blocks[*block].lines.clone();
+                if matches!(line.kind, LineKind::FenceOpen(_)) {
+                    look.space_before = metrics.fence_height;
+                    extra = Extra::BlockBox(self.drawn_content(*block));
+                } else {
+                    extra = collapse(&mut look);
+                    if index + 1 == lines.end {
+                        look.space_after = metrics.fence_height;
+                    }
+                }
+            }
             LineKind::FenceOpen(block) | LineKind::FenceClose(block) => {
                 font = self.source(&mut look, Panel::Code(*block));
                 color = theme.tertiary;
@@ -1057,6 +1128,9 @@ impl Styler {
                     extra = Extra::Hide;
                 } else if matches!(line.kind, LineKind::FenceOpen(_)) {
                     extra = Extra::Info(&self.doc.code_blocks[*block].info);
+                } else if self.drawn_kind(*block).is_some() {
+                    // A formula or a diagram being typed shows under its source as it goes (#42).
+                    look.preview = Some(self.drawn_content(*block));
                 }
             }
             LineKind::Code(block) => {
@@ -1071,7 +1145,9 @@ impl Styler {
                 }
             }
             LineKind::TableHeader(table) | LineKind::TableDelimiter(table) | LineKind::TableRow { table, .. } => {
-                if reveal.shows(&self.table_range(*table)) {
+                // A table being typed in stays a table, its cells edited where they are (#42); one Find shows a match
+                // in shows as written.
+                if reveal.shows(&self.table_range(*table)) && !reveal.editing {
                     font = self.source(&mut look, Panel::Table(*table));
                     self.pad_ends(&mut look, &self.doc.tables[*table].lines, index);
                     extra = Extra::TableSource(*table);
@@ -1152,6 +1228,15 @@ impl Styler {
                 runs.apply(content.start..first, |a| a.boxed = Some(MdBox { content: BoxContent::Table(table), size: Size::new(0.0, 0.0) }));
                 runs.apply(first..content.end, |a| a.hidden = true);
             }
+            Extra::BlockBox(boxed) => {
+                // Its size too.
+                let first = self.after_char(content.start);
+                runs.apply(content.start..first, |a| {
+                    a.boxed = Some(MdBox { content: boxed.clone(), size: Size::new(0.0, 0.0) });
+                    a.font = metrics.body;
+                });
+                runs.apply(first..content.end, |a| a.hidden = true);
+            }
             Extra::Html(plan) => self.apply_html(plan, index, &mut runs, font, true, sizing),
         }
         StyledLine { look, runs }
@@ -1190,29 +1275,48 @@ impl Styler {
 
     // MARK: Tables
 
-    /// The cells of a table as they read: styled, the markers in them hidden.
-    fn cells(&self, table: usize, pictures: &mut dyn Pictures) -> TableCells {
+    /// The cell of a table being typed in that the selection is in, as (row, column): it shows as written.
+    pub fn open_cell(&self, table: usize, reveal: &Reveal) -> Option<(usize, usize)> {
+        if !reveal.editing {
+            return None;
+        }
+        let info = self.doc.tables.get(table)?;
+        info.rows.iter().enumerate().find_map(|(row, cells)| cells.iter().position(|cell| reveal.shows(cell)).map(|column| (row, column)))
+    }
+
+    /// The cells of a table as they read: styled, the markers in them hidden, but for the cell being edited, which
+    /// shows its markers.
+    fn cells(&self, table: usize, reveal: &Reveal, pictures: &mut dyn Pictures) -> TableCells {
         let info = &self.doc.tables[table];
+        let open = self.open_cell(table, reveal);
         let mut rows = Vec::with_capacity(info.rows.len());
         for (row, cells) in info.rows.iter().enumerate() {
             let font = if row == 0 { self.metrics.body.weight(Weight::Bold) } else { self.metrics.body };
-            rows.push(cells.iter().map(|cell| TableCell { runs: self.cell_text(cell, font), picture: self.cell_picture(cell, pictures) }).collect());
+            let mut line = Vec::with_capacity(cells.len());
+            for (column, cell) in cells.iter().enumerate() {
+                line.push(if open == Some((row, column)) {
+                    TableCell { runs: self.cell_text(cell, font, &Reveal::whole(cell.clone())), source: cell.clone(), picture: None }
+                } else {
+                    TableCell { runs: self.cell_text(cell, font, &Reveal::default()), source: cell.clone(), picture: self.cell_picture(cell, pictures) }
+                });
+            }
+            rows.push(line);
         }
         let alignments = info.alignments.iter().map(|alignment| match alignment {
             Alignment::None | Alignment::Left => LineAlign::Left,
             Alignment::Center => LineAlign::Center,
             Alignment::Right => LineAlign::Right,
         });
-        TableCells { rows, alignments: alignments.collect() }
+        TableCells { rows, alignments: alignments.collect(), open, range: self.table_range(table) }
     }
 
-    fn cell_text(&self, range: &Range<usize>, font: Font) -> Runs {
+    fn cell_text(&self, range: &Range<usize>, font: Font, reveal: &Reveal) -> Runs {
         let mut runs = Runs::new(range.clone(), Attrs::plain(font, self.theme.text));
         if range.is_empty() {
             return runs;
         }
         let line = self.doc.line_index(range.start);
-        self.style_spans(line, range.clone(), &mut runs, font, &Reveal::default(), None);
+        self.style_spans(line, range.clone(), &mut runs, font, reveal, None);
         // What is not drawn in the text is not part of the cell: the room hidden markers leave is not either.
         for run in &mut runs.runs {
             if run.attrs.boxed.take().is_some() {
@@ -1365,6 +1469,14 @@ impl Styler {
                             a.rise = font.size * 0.32;
                         });
                     }
+                }
+                // A formula is set (#42), but where the caret is, in a table's cell, and in a line being measured.
+                SpanKind::Math if !shown && sizing.is_some() && target.clip.contains(&span.range.start) && span.range.end <= target.clip.end => {
+                    let tex: Arc<str> = Arc::from(self.text[content].trim());
+                    let first = self.after_char(span.range.start);
+                    let display = span.open.len() == 2;
+                    target.set(span.range.start..first, |a| a.boxed = Some(MdBox { content: BoxContent::Math { tex: tex.clone(), display, block: false }, size: Size::new(0.0, 0.0) }));
+                    target.set(first..span.range.end, |a| a.hidden = true);
                 }
                 SpanKind::Math => target.set(span.range.clone(), |a| {
                     a.color = theme.secondary;
@@ -1644,8 +1756,8 @@ impl LineSource for Styler {
         self.styled(index, reveal, &mut Sizing { pictures, measure, width })
     }
 
-    fn table_cells(&mut self, table: usize, pictures: &mut dyn Pictures) -> TableCells {
-        self.cells(table, pictures)
+    fn table_cells(&mut self, table: usize, reveal: &Reveal, pictures: &mut dyn Pictures) -> TableCells {
+        self.cells(table, reveal, pictures)
     }
 }
 
@@ -1729,6 +1841,8 @@ mod tests {
                 Some(MdBox { content: BoxContent::Placeholder(name), .. }) => out += &format!("[{name}]"),
                 Some(MdBox { content: BoxContent::Badge { label, message, .. }, .. }) => out += &format!("{{{label}|{message}}}"),
                 Some(MdBox { content: BoxContent::Table(table), .. }) => out += &format!("<table {table}>"),
+                Some(MdBox { content: BoxContent::Math { tex, display, block }, .. }) => out += &format!("<math {tex:?}{}{}>", if *display { " display" } else { "" }, if *block { " block" } else { "" }),
+                Some(MdBox { content: BoxContent::Diagram(source), .. }) => out += &format!("<diagram {source:?}>"),
             }
         }
         out
@@ -1925,7 +2039,7 @@ mod tests {
 
     /// The cells of a table as they read, row by row.
     fn cell_readings(s: &mut Styler, table: usize) -> Vec<Vec<String>> {
-        let cells = s.table_cells(table, &mut Folder);
+        let cells = s.table_cells(table, &Reveal::default(), &mut Folder);
         cells.rows.iter().map(|row| row.iter().map(|cell| reading(s.text(), &cell.runs)).collect()).collect()
     }
 
@@ -1943,7 +2057,7 @@ mod tests {
         }
         assert_eq!(s.block_lines(2), Some(0..4));
 
-        let cells = s.table_cells(0, &mut Folder);
+        let cells = s.table_cells(0, &Reveal::default(), &mut Folder);
         assert_eq!(cells.alignments, [LineAlign::Left, LineAlign::Center, LineAlign::Right]);
         // The markers in a cell are hidden, with no room left where code's were; a picture that is not shown is its name.
         assert_eq!(cell_readings(&mut s, 0), [vec!["a", "b", "c"], vec!["1", "2", "p"], vec!["", "q"]]);
@@ -2099,7 +2213,7 @@ mod tests {
             Some(MdBox { content: BoxContent::Table(table), .. }) => Some(*table),
             _ => None,
         });
-        let cells = table.map(|table| s.table_cells(table, &mut Folder)).unwrap_or_default();
+        let cells = table.map(|table| s.table_cells(table, &Reveal::default(), &mut Folder)).unwrap_or_default();
         let rows = cells.rows.into_iter().map(|row| row.into_iter().map(|cell| (moved(cell.runs, base), cell.picture)).collect()).collect();
         (styled, joins, rows, cells.alignments)
     }

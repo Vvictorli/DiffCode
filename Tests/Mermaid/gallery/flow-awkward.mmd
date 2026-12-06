@@ -1,0 +1,15 @@
+flowchart LR
+    %% comments are ignored
+    A["A very long label that goes on and on without a single break in the middle of it"] --> B
+    B --> B
+    B --> C
+    B --> C
+    C -->|"a long edge label, also long enough to need a second line"| D
+    D --- E & F & G
+    E --> A
+    subgraph S [ ]
+        F
+        G
+    end
+    H((Lonely))
+    I[" "] --> J[""]

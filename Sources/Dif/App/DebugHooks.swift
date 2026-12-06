@@ -576,6 +576,7 @@ enum DebugHooks {
                 store.commitSelectionChanged(project)
             }
         case "goto": store.present(.goToLine)
+        case "outline": store.present(.outline)
         case "key": postKey(argument, window: store.window)
         case "shift2":
             // Two quick taps of Shift, as the hardware would report them.

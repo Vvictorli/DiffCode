@@ -15,6 +15,14 @@ use crate::ui::{Id, Response, Ui};
 pub trait Clipboard {
     fn get(&mut self) -> Option<String>;
     fn set(&mut self, text: &str);
+    /// A picture on the clipboard (a screenshot), as PNG.
+    fn image(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+    /// Files on the clipboard (copied in the file manager).
+    fn files(&mut self) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
 }
 
 /// What a key press did to a field.

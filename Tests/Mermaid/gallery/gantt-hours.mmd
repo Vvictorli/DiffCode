@@ -1,0 +1,12 @@
+gantt
+    title A day of releases
+    dateFormat HH:mm
+    axisFormat %H:%M
+    displayMode compact
+    section Build
+    Compile      :b1, 08:00, 45m
+    Test         :b2, after b1, 1h
+    Package      :b3, 08:30, 30m
+    section Ship
+    Upload       :crit, s1, after b2, 20m
+    Announce     :milestone, after s1, 0m

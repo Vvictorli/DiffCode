@@ -174,4 +174,25 @@ final class MarkdownTests: XCTestCase {
         // 60,000 lines; a debug build takes a few hundred milliseconds.
         XCTAssertLessThan(seconds, 5)
     }
+
+    /// The same document as the Rust test `headings_read_as_text_and_take_github_anchors`.
+    func testHeadingsReadAsTextAndTakeGitHubAnchors() {
+        let source = """
+        # Hello **World**
+        ## Install `dif` [now](https://example.com)
+        ## Install `dif` [now](https://example.com)
+        ### 中文  标题！
+        # Hello\tWorld<a name="x"></a>[^1]
+        ## C++ & Rust: 2024_v1
+        ## Hello World 1
+
+        [^1]: A note.
+        """
+        let text = Array(source.utf16)
+        let doc = MarkdownDocument.parse(text)
+        XCTAssertEqual(doc.headings.map { doc.plainText($0.text, in: text) },
+                       ["Hello World", "Install dif now", "Install dif now", "中文 标题！", "Hello World", "C++ & Rust: 2024_v1", "Hello World 1"])
+        XCTAssertEqual(doc.headingAnchors(in: text),
+                       ["hello-world", "install-dif-now", "install-dif-now-1", "中文-标题", "hello-world-1", "c--rust-2024_v1", "hello-world-1-1"])
+    }
 }

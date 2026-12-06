@@ -1,0 +1,67 @@
+flowchart TD
+    n1[Load config] --> n2[Parse arguments]
+    n2 --> n3{Valid?}
+    n3 -->|no| n4[Print usage]
+    n3 -->|yes| n5[Open repository]
+    n5 --> n6[Read index]
+    n5 --> n7[Read HEAD]
+    n6 --> n8[Compare trees]
+    n7 --> n8
+    n8 --> n9[List changes]
+    n9 --> n10{Any?}
+    n10 -->|no| n11[Show clean state]
+    n10 -->|yes| n12[Group by folder]
+    n12 --> n13[Sort]
+    n13 --> n14[Render list]
+    n14 --> n15[Select first]
+    n15 --> n16[Load blobs]
+    n16 --> n17[Detect encoding]
+    n17 --> n18[Split lines]
+    n18 --> n19[Diff lines]
+    n19 --> n20[Refine words]
+    n20 --> n21[Highlight syntax]
+    n21 --> n22[Lay out]
+    n22 --> n23[Paint]
+    n16 --> n24{Binary?}
+    n24 -->|yes| n25[Show size]
+    n24 -->|no| n17
+    n19 --> n26[Fold unchanged]
+    n26 --> n22
+    n21 --> n27[Cache tokens]
+    n27 --> n21
+    n23 --> n28[Wait for input]
+    n28 --> n29{Key}
+    n29 -->|next| n15
+    n29 -->|stage| n30[Write index]
+    n29 -->|commit| n31[Open message]
+    n30 --> n9
+    n31 --> n32[Run hooks]
+    n32 --> n33{Passed?}
+    n33 -->|no| n34[Show output]
+    n33 -->|yes| n35[Write commit]
+    n35 --> n36[Update refs]
+    n36 --> n9
+    n34 --> n31
+    n29 -->|quit| n37[Save state]
+    n37 --> n38[Close]
+    n4 --> n38
+    n11 --> n28
+    n25 --> n28
+    n36 --> n39[Notify]
+    n39 --> n40[Refresh log]
+    n40 --> n41[Graph lanes]
+    n41 --> n42[Paint log]
+    n42 --> n28
+    n8 --> n43[Untracked files]
+    n43 --> n44[Ignore rules]
+    n44 --> n9
+    n9 --> n45[Watch files]
+    n45 --> n46{Changed?}
+    n46 -->|yes| n8
+    n46 -->|no| n45
+    n12 --> n47[Count]
+    n47 --> n48[Badge]
+    n48 --> n14
+    n31 --> n49[Generate message]
+    n49 --> n50[Fill editor]
+    n50 --> n32

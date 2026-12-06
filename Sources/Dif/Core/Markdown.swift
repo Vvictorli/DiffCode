@@ -151,6 +151,77 @@ struct MarkdownDocument {
     static func normalizedLabel(_ label: String) -> String {
         label.lowercased().split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).joined(separator: " ")
     }
+
+    /// The text of `range` as it reads: without the markers of the spans in it, without HTML tags and footnote
+    /// references, and with each run of white space made one space.
+    func plainText(_ range: Range<Int>, in text: [UInt16]) -> String {
+        var low = 0, high = spans.count
+        while low < high {
+            let mid = (low + high) / 2
+            if spans[mid].range.lowerBound < range.lowerBound { low = mid + 1 } else { high = mid }
+        }
+        var hidden: [Range<Int>] = []
+        while low < spans.count, spans[low].range.lowerBound < range.upperBound {
+            let span = spans[low]
+            low += 1
+            switch span.kind {
+            case .html, .footnote: hidden.append(span.range)
+            default: hidden.append(span.open); hidden.append(span.close)
+            }
+        }
+        hidden.sort { $0.lowerBound < $1.lowerBound }
+        var kept: [UInt16] = []
+        var i = range.lowerBound, next = 0
+        let end = min(range.upperBound, text.count)
+        while i < end {
+            while next < hidden.count, hidden[next].upperBound <= i { next += 1 }
+            if next < hidden.count, hidden[next].contains(i) {
+                i = hidden[next].upperBound
+                continue
+            }
+            let c = text[i]
+            if c == Ch.space || c == Ch.tab || c == Ch.newline || c == Ch.cr {
+                if let last = kept.last, last != Ch.space { kept.append(Ch.space) }
+            } else {
+                kept.append(c)
+            }
+            i += 1
+        }
+        if kept.last == Ch.space { kept.removeLast() }
+        return String(decoding: kept, as: UTF16.self)
+    }
+
+    /// The anchor each heading is linked to by, as GitHub names them: the text in lower case with only letters,
+    /// digits, `_`, `-` and spaces kept, spaces made dashes, and `-1`, `-2`… after a name already taken.
+    func headingAnchors(in text: [UInt16]) -> [String] {
+        var taken: [String: Int] = [:]
+        return headings.map { heading in
+            let base = Self.anchor(plainText(heading.text, in: text))
+            var name = base
+            if let count = taken[base] {
+                var n = count
+                repeat {
+                    n += 1
+                    name = "\(base)-\(n)"
+                } while taken[name] != nil
+                taken[base] = n
+            }
+            taken[name] = 0
+            return name
+        }
+    }
+
+    static func anchor(_ title: String) -> String {
+        var name = String.UnicodeScalarView()
+        for scalar in title.lowercased().unicodeScalars {
+            if scalar == " " {
+                name.append("-")
+            } else if scalar == "-" || scalar == "_" || scalar.properties.isAlphabetic || scalar.properties.numericType != nil {
+                name.append(scalar)
+            }
+        }
+        return String(name)
+    }
 }
 
 // MARK: - Characters

@@ -1,0 +1,19 @@
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Loading : open repository
+    state Loading {
+        [*] --> ReadIndex
+        ReadIndex --> ReadHead
+        ReadHead --> [*]
+    }
+    Loading --> Ready
+    Loading --> Failed : error
+    Failed --> Idle : retry
+    state Ready {
+        direction LR
+        [*] --> Clean
+        Clean --> Dirty : edit
+        Dirty --> Clean : commit
+    }
+    Ready --> [*]
+    note right of Failed : the reason is shown

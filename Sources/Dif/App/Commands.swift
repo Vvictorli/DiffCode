@@ -98,6 +98,14 @@ extension AppStore {
             // Edits are written on their own a moment after typing stops; this writes them now.
             AppCommand(id: "file.save", title: L("Save", "保存"), symbol: "square.and.arrow.down", group: .file,
                        key: "s", modifiers: .command) { viewer.saveNow() },
+            AppCommand(id: "file.exportHTML", title: L("Export as HTML…", "导出为 HTML…"), symbol: "safari", group: .file,
+                       separatorBefore: true, isEnabled: { viewer.markdownMode != nil }) { [weak self] in
+                self?.presentMarkdownExport(.html)
+            },
+            AppCommand(id: "file.exportPDF", title: L("Export as PDF…", "导出为 PDF…"), symbol: "doc.richtext", group: .file,
+                       isEnabled: { viewer.markdownMode != nil }) { [weak self] in
+                self?.presentMarkdownExport(.pdf)
+            },
             AppCommand(id: "file.reveal", title: L("Reveal in Finder", "在 Finder 中显示"), symbol: "folder", group: .file,
                        separatorBefore: true) { [weak self] in
                 self?.revealInFinder()
@@ -184,6 +192,11 @@ extension AppStore {
                        key: "l", modifiers: .command) { [weak self] in
                 guard let self, self.viewer.isTextDocument else { return }
                 self.present(.goToLine)
+            },
+            AppCommand(id: "nav.outline", title: L("Markdown Outline…", "Markdown 大纲…"), symbol: "list.bullet.indent", group: .navigate,
+                       key: KeyLabel.function(12), modifiers: .command, isEnabled: { viewer.markdownMode != nil }) { [weak self] in
+                guard let self, self.viewer.markdownMode != nil else { return }
+                self.present(.outline)
             },
             AppCommand(id: "nav.nextDiff", title: L("Next Difference", "下一处差异"), symbol: "arrow.down", group: .navigate,
                        key: KeyLabel.function(7), separatorBefore: true) { viewer.stepDifference(1) },

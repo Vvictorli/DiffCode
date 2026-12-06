@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import ImageIO
 
 extension NSAttributedString.Key {
@@ -30,21 +31,39 @@ final class MarkdownBox: NSObject {
         case badge(label: String, message: String, color: UInt32)
         /// An index into the document's tables.
         case table(Int)
+        /// A formula (#42): its TeX, `display` set on its own line, a `block` of its own as wide as the column.
+        case formula(String, display: Bool, block: Bool)
+        /// A Mermaid diagram (#42): its source.
+        case diagram(String)
     }
 
     let content: Content
     let size: NSSize
+    /// What a formula or a diagram draws, set.
+    let figure: MarkdownFigure?
 
-    init(_ content: Content, size: NSSize = .zero) {
+    init(_ content: Content, size: NSSize = .zero, figure: MarkdownFigure? = nil) {
         self.content = content
         self.size = size
+        self.figure = figure
     }
 
-    /// How far below the baseline it reaches: a small one sits in the line as a word does, a picture stands on it.
+    /// How far below the baseline it reaches: a small one sits in the line as a word does, a picture stands on it,
+    /// a formula in a line sits on the baseline as its text does.
     var descent: CGFloat {
         switch content {
         case .badge, .placeholder: return 5
+        case .formula, .diagram: return figure?.descent ?? 0
         case .anchor, .image, .table: return 0
+        }
+    }
+
+    /// A formula or a diagram drawn in place of a block of source.
+    var isBlockFigure: Bool {
+        switch content {
+        case .formula(_, _, let block): return block
+        case .diagram: return true
+        default: return false
         }
     }
 
@@ -94,13 +113,35 @@ struct MarkdownLineLook: Equatable {
     var rule = false
     /// The fragment's height is the font's own (a line of text whose markers hide something taller).
     var collapsed = false
+    /// What the block of source this line closes makes, drawn under it while it is typed in (#42): its formula or
+    /// its diagram. Its room is part of `spaceAfter`, outside the block's panel.
+    var preview: MarkdownBox?
+
+    /// The room above a preview and below it.
+    static let previewGap: CGFloat = 10
+
+    /// What a preview adds to the line's height.
+    var previewRoom: CGFloat { preview.map { $0.size.height + 2 * Self.previewGap } ?? 0 }
 }
 
 /// What of the source is shown as written: the things the selection lies inside.
 struct MarkdownReveal: Equatable {
+    /// The table cell being edited in the field over it (#42): its table, row and column, and the part of the source
+    /// the field holds. The table draws that cell from its source, markers and all, so that the field's text fits.
+    struct Cell: Equatable {
+        var table: Int
+        var row: Int
+        var column: Int
+        var text: Range<Int>
+    }
+
     var selection: Range<Int>?
+    /// Everything inside it shows as written: the text of the cell being edited.
+    var whole: Range<Int>?
+    var cell: Cell?
 
     func shows(_ range: Range<Int>) -> Bool {
+        if let whole, whole.lowerBound <= range.lowerBound, range.upperBound <= whole.upperBound { return true }
         guard let selection else { return false }
         return range.lowerBound <= selection.lowerBound && selection.upperBound <= range.upperBound
     }
@@ -112,6 +153,21 @@ final class MarkdownImages {
     /// The folder of the document, and of the repository (a path that starts with `/` counts from there).
     var base: URL?
     var root: URL?
+    /// Where pictures are read from when the document is a commit's version: the same commit, with git, in the
+    /// background (so a picture shows as it was then, and a repository on another computer has them too).
+    var revision: Revision?
+    /// Whether pictures on the web are fetched. A setting, off by default: fetching one tells its server that the
+    /// file was opened.
+    var fetchesWeb = false
+    /// A picture read in the background has arrived.
+    var onArrival: (() -> Void)?
+
+    struct Revision: Equatable {
+        var commit: String
+        /// The document's folder in the repository ("" at the top).
+        var folder: String
+        var repository: URL
+    }
 
     private struct Entry {
         var size: NSSize
@@ -120,14 +176,35 @@ final class MarkdownImages {
     }
 
     private static var entries: [String: Entry] = [:]
+    /// Pictures read in the background, by what they were read for, and those that could not be had.
+    private static var fetched: [String: URL] = [:]
+    private static var failed: Set<String> = []
+    private static var loading: [String: Task<URL?, Never>] = [:]
+    private var waiting: Set<String> = []
+    /// The most a picture read in the background may take.
+    static let maxBytes = 25 * 1024 * 1024
 
-    /// The file a reference names, if it is a file on this computer that exists.
+    /// The file a reference names, if it is a file on this computer that exists, or one read for it that has arrived.
     func resolve(_ reference: String) -> URL? {
         let trimmed = reference.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !Self.isRemote(trimmed) else { return nil }
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("data:") { return inlinePicture(trimmed) }
+        if Self.isRemote(trimmed) {
+            guard fetchesWeb, let url = URL(string: lower.hasPrefix("//") ? "https:" + trimmed : trimmed),
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+            return fetch("web \(url.absoluteString)", extension: url.pathExtension) { await Self.download(url) }
+        }
         var path = trimmed
         if let cut = path.firstIndex(where: { $0 == "#" || $0 == "?" }) { path = String(path[..<cut]) }
         path = path.removingPercentEncoding ?? path
+        if let revision, !lower.hasPrefix("file://") {
+            guard let inRepository = Self.repositoryPath(path, folder: revision.folder) else { return nil }
+            let object = "\(revision.commit):\(inRepository)", repository = revision.repository
+            return fetch("git \(repository.absoluteString) \(object)", extension: (inRepository as NSString).pathExtension) {
+                try? await Git.run(["cat-file", "blob", object], in: repository)
+            }
+        }
         let url: URL
         if path.hasPrefix("file://") {
             guard let parsed = URL(string: path) else { return nil }
@@ -148,6 +225,89 @@ final class MarkdownImages {
     static func isRemote(_ reference: String) -> Bool {
         let lower = reference.lowercased()
         return lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("//") || lower.hasPrefix("data:")
+    }
+
+    /// A reference's path from the top of the repository: from the document's folder, or from the top when it
+    /// starts with `/`. Nil when it would leave the repository.
+    static func repositoryPath(_ path: String, folder: String) -> String? {
+        let joined = path.hasPrefix("/") ? String(path.dropFirst()) : (folder.isEmpty ? path : folder + "/" + path)
+        var parts: [Substring] = []
+        for part in joined.split(separator: "/") where part != "." {
+            if part == ".." {
+                guard !parts.isEmpty else { return nil }
+                parts.removeLast()
+            } else {
+                parts.append(part)
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "/")
+    }
+
+    private static let folder: URL = {
+        let folder = DiffLoader.scratchDirectory.appendingPathComponent("pictures")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }()
+
+    /// Where a picture read for `key` is kept: named by a digest of the key, with the extension the picture had.
+    private static func file(for key: String, extension ext: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        let kept = ext.count <= 5 && ext.allSatisfy { $0.isLetter || $0.isNumber } ? ext.lowercased() : ""
+        return folder.appendingPathComponent(kept.isEmpty ? digest : digest + "." + kept)
+    }
+
+    /// A picture read in the background: its file once it has arrived, nil until then and when it cannot be had.
+    private func fetch(_ key: String, extension ext: String, _ load: @escaping @Sendable () async -> Data?) -> URL? {
+        if let url = Self.fetched[key] { return url }
+        if Self.failed.contains(key) || waiting.contains(key) { return nil }
+        waiting.insert(key)
+        let task: Task<URL?, Never>
+        if let running = Self.loading[key] {
+            task = running
+        } else {
+            let file = Self.file(for: key, extension: ext), limit = Self.maxBytes
+            task = Task.detached {
+                guard let data = await load(), !data.isEmpty, data.count <= limit, (try? data.write(to: file)) != nil else { return nil }
+                return file
+            }
+            Self.loading[key] = task
+        }
+        Task { [weak self] in
+            let url = await task.value
+            Self.loading[key] = nil
+            if let url { Self.fetched[key] = url } else { Self.failed.insert(key) }
+            self?.waiting.remove(key)
+            if url != nil { self?.onArrival?() }
+        }
+        return nil
+    }
+
+    /// A picture written into its reference (`data:image/png;base64,…`), put in a file of its own.
+    private func inlinePicture(_ reference: String) -> URL? {
+        guard let comma = reference.firstIndex(of: ",") else { return nil }
+        let header = reference[reference.index(reference.startIndex, offsetBy: 5)..<comma].lowercased()
+        let ext = ["svg", "png", "gif", "jpeg", "webp", "bmp"].first { header.contains($0) } ?? ""
+        let key = "data " + SHA256.hash(data: Data(reference.utf8)).map { String(format: "%02x", $0) }.joined()
+        if let url = Self.fetched[key] { return url }
+        guard !Self.failed.contains(key) else { return nil }
+        let payload = String(reference[reference.index(after: comma)...])
+        let data = header.hasSuffix(";base64") ? Data(base64Encoded: payload, options: .ignoreUnknownCharacters) : payload.removingPercentEncoding.map { Data($0.utf8) }
+        let file = Self.file(for: key, extension: ext)
+        guard let data, !data.isEmpty, data.count <= Self.maxBytes, (try? data.write(to: file)) != nil else {
+            Self.failed.insert(key)
+            return nil
+        }
+        Self.fetched[key] = file
+        return file
+    }
+
+    /// A picture from the web, without cookies, in 20 seconds at most.
+    private nonisolated static func download(_ url: URL) async -> Data? {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (data, response) = try? await session.data(for: URLRequest(url: url, timeoutInterval: 20)),
+              let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return nil }
+        return data
     }
 
     /// The picture's size in points, read from the start of the file.

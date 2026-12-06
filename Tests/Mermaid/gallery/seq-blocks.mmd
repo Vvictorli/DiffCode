@@ -1,0 +1,33 @@
+sequenceDiagram
+    title Checkout
+    participant C as Customer
+    participant S as Shop
+    participant P as Payments
+    C->>S: Place order
+    rect rgb(230, 240, 255)
+    critical Reserve stock
+        S->>S: Lock items
+    option Out of stock
+        S-->>C: Sorry
+    end
+    end
+    alt card
+        S->>+P: Charge card
+        P-->>-S: Approved
+    else invoice
+        S->>P: Create invoice
+    end
+    par Notify
+        S-)C: Email receipt
+    and Ship
+        S-)S: Queue shipment
+    end
+    opt Feedback
+        loop Every day
+            S->>C: Ask for a review
+        end
+    end
+    break Customer cancels
+        C->>S: Cancel
+    end
+    Note over C,P: Done

@@ -158,6 +158,8 @@ pub fn commands(app: &App) -> Vec<Command> {
             .also(F(5), NONE),
         // Edits are written on their own a moment after typing stops; this writes them now.
         Command::new("file.save", l("Save", "保存"), Icon::ArrowDownload, File, |a| a.viewer.save_now()).key(Char('s'), CTRL),
+        Command::new("file.exportHTML", l("Export as HTML…", "导出为 HTML…"), Icon::Globe, File, |a| a.present_markdown_export(false)).sep(),
+        Command::new("file.exportPDF", l("Export as PDF…", "导出为 PDF…"), Icon::DocumentText, File, |a| a.present_markdown_export(true)),
         Command::new("file.reveal", l("Reveal in Explorer", "在资源管理器中显示"), Icon::Folder, File, |a| a.reveal_in_explorer()).sep(),
         // A focused terminal keeps F4 for its program (see `terminal_keeps`).
         Command::new("file.openInEditor", l("Open in Editor", "在编辑器中打开"), Icon::Edit, File, |a| a.open_in_editor()).key(F(4), NONE),
@@ -223,6 +225,7 @@ pub fn commands(app: &App) -> Vec<Command> {
         Command::new("nav.recent", l("Recent Files", "最近的文件"), Icon::History, Navigate, |a| a.show_quick_open(QuickOpenMode::Recent))
             .key(Char('e'), CTRL),
         Command::new("nav.line", l("Go to Line…", "跳转到行…"), Icon::ArrowRight, Navigate, |a| a.show_go_to_line()).key(Char('g'), CTRL),
+        Command::new("nav.outline", l("Markdown Outline…", "Markdown 大纲…"), Icon::TextBulletListTree, Navigate, |a| a.show_outline()).key(F(12), CTRL),
         Command::new("nav.find", l("Find in File…", "在文件中查找…"), Icon::Search, Navigate, |a| a.show_find()).key(Char('f'), CTRL),
         Command::new("nav.findNext", l("Find Next", "查找下一个"), Icon::ArrowDown, Navigate, |a| a.step_find(1)).key(F(3), NONE),
         Command::new("nav.findPrevious", l("Find Previous", "查找上一个"), Icon::ArrowUp, Navigate, |a| a.step_find(-1)).key(F(3), SHIFT),
@@ -332,28 +335,42 @@ fn terminal_keeps(key: Key, mods: Modifiers) -> bool {
 /// How long the second Shift may follow the first.
 const DOUBLE_SHIFT: Duration = Duration::from_millis(400);
 
+/// Whether `event` makes a double Shift: Shift pressed a second time, soon, with nothing typed, pressed or clicked
+/// since the first. `last_shift` is when the first was. Text counts as typed: on Linux an input method takes the keys
+/// of what it commits, so the Shift of "+" and the Shift of "C" in "+ C" come with no key between them, only text.
+fn double_shift(last_shift: &mut Option<Instant>, event: &Event, now: Instant, asking: bool) -> bool {
+    match event {
+        Event::Key { key: Key::Shift, mods, repeat } => {
+            if *repeat || *mods != SHIFT || asking {
+                return false;
+            }
+            if last_shift.is_some_and(|t| now.duration_since(t) < DOUBLE_SHIFT) {
+                *last_shift = None;
+                return true;
+            }
+            *last_shift = Some(now);
+            false
+        }
+        Event::Key { .. } | Event::Text(_) | Event::Preedit { .. } | Event::MouseDown { .. } => {
+            *last_shift = None;
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Runs the command bound to this frame's key press, before any view sees it.
 pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
-    let Some(Event::Key { key, mods, repeat }) = ui.event.clone() else {
-        if matches!(ui.event, Some(Event::MouseDown { .. })) {
-            app.last_shift = None;
-        }
-        return;
-    };
-    if key == Key::Shift {
-        if !repeat && mods == SHIFT && app.popup != Some(Popup::Dialog) {
-            let now = Instant::now();
-            if app.last_shift.is_some_and(|t| now.duration_since(t) < DOUBLE_SHIFT) {
-                app.last_shift = None;
-                app.show_quick_open(QuickOpenMode::All);
-                ui.consume();
-            } else {
-                app.last_shift = Some(now);
-            }
-        }
+    let Some(event) = ui.event.clone() else { return };
+    if double_shift(&mut app.last_shift, &event, Instant::now(), app.popup == Some(Popup::Dialog)) {
+        app.show_quick_open(QuickOpenMode::All);
+        ui.consume();
         return;
     }
-    app.last_shift = None;
+    let Event::Key { key, mods, .. } = event else { return };
+    if key == Key::Shift {
+        return;
+    }
     // A question waits for its answer; an open menu takes the keys it knows.
     if app.popup == Some(Popup::Dialog) || app.menu.is_some() {
         return;
@@ -442,5 +459,43 @@ impl App {
         } else {
             self.show_find();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn double_shift_is_two_shifts_with_nothing_typed_between() {
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        let shift = Event::Key { key: Key::Shift, mods: SHIFT, repeat: false };
+        let mut last = None;
+        assert!(!double_shift(&mut last, &shift, at(0), false));
+        assert!(double_shift(&mut last, &shift, at(200), false));
+        assert!(!double_shift(&mut last, &shift, at(300), false), "a third starts again");
+        // Too slow.
+        let mut last = None;
+        assert!(!double_shift(&mut last, &shift, at(0), false));
+        assert!(!double_shift(&mut last, &shift, at(500), false));
+        // "+ C" typed on Linux: the Shift of "+", the text an input method commits, the Shift of "C".
+        let mut last = None;
+        assert!(!double_shift(&mut last, &shift, at(0), false));
+        assert!(!double_shift(&mut last, &Event::Text("+ ".into()), at(60), false));
+        assert!(!double_shift(&mut last, &shift, at(120), false));
+        // A key or a click between.
+        let mut last = None;
+        assert!(!double_shift(&mut last, &shift, at(0), false));
+        assert!(!double_shift(&mut last, &Event::Key { key: Key::Char('a'), mods: SHIFT, repeat: false }, at(50), false));
+        assert!(!double_shift(&mut last, &shift, at(100), false));
+        // Held down, or with Ctrl, or while a question waits for its answer: none counts.
+        let mut last = None;
+        assert!(!double_shift(&mut last, &shift, at(0), false));
+        assert!(!double_shift(&mut last, &Event::Key { key: Key::Shift, mods: SHIFT, repeat: true }, at(100), false));
+        assert!(double_shift(&mut last, &shift, at(200), false));
+        let mut last = None;
+        assert!(!double_shift(&mut last, &shift, at(0), true));
+        assert!(!double_shift(&mut last, &shift, at(100), true));
     }
 }

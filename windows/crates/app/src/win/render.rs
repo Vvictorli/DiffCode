@@ -135,6 +135,11 @@ pub struct DxBackend {
 }
 
 impl DxBackend {
+    /// The picture decoder, which printing needs too.
+    pub fn wic(&self) -> Option<IWICImagingFactory> {
+        self.wic.clone()
+    }
+
     pub fn new() -> windows::core::Result<Self> {
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -195,6 +200,7 @@ impl DxBackend {
             FontKind::Ui => self.ui_family.clone(),
             FontKind::Mono => self.code_family.borrow().clone(),
             FontKind::Terminal => self.terminal_family.borrow().clone(),
+            FontKind::Math => HSTRING::from("Cambria Math"),
         }
     }
 
@@ -654,10 +660,19 @@ impl Backend for DxBackend {
 // MARK: - Painting
 
 /// Draws on a window through a Direct2D render target, made (again) as needed.
+/// A number no painter has had: a text layout keeps the brushes of the painter that drew it last, and another
+/// painter (the window's after a printout's) puts its own back.
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct DxPainter {
     backend: Rc<DxBackend>,
     hwnd: HWND,
     target: Option<ID2D1HwndRenderTarget>,
+    /// Printing: what a sheet is drawn into, in place of the window.
+    print: Option<ID2D1RenderTarget>,
     generation: u64,
     brushes: HashMap<u32, ID2D1SolidColorBrush>,
     bitmaps: HashMap<u64, ID2D1Bitmap>,
@@ -685,7 +700,8 @@ impl DxPainter {
             backend,
             hwnd,
             target: None,
-            generation: 0,
+            print: None,
+            generation: next_generation(),
             brushes: HashMap::new(),
             bitmaps: HashMap::new(),
             round,
@@ -693,6 +709,15 @@ impl DxPainter {
             scale: 1.0,
             drawing: false,
         }
+    }
+
+    /// A painter for a printed sheet (#42), drawing into `target` (a device context drawing into a command list) in
+    /// DIPs. It is drawing from the start: the caller begins and ends the drawing.
+    pub fn for_print(backend: Rc<DxBackend>, target: ID2D1RenderTarget) -> Self {
+        let mut painter = DxPainter::new(backend, HWND::default());
+        painter.print = Some(target);
+        painter.drawing = true;
+        painter
     }
 
     /// Starts a frame of `pixels` at `dpi`. False when there is nothing to draw on.
@@ -742,7 +767,7 @@ impl DxPainter {
             if let Err(e) = r {
                 if e.code() == D2DERR_RECREATE_TARGET {
                     self.target = None;
-                    self.generation += 1;
+                    self.generation = next_generation();
                     self.brushes.clear();
                     self.bitmaps.clear();
                 }
@@ -755,7 +780,15 @@ impl DxPainter {
         self.target = None;
         self.brushes.clear();
         self.bitmaps.clear();
-        self.generation += 1;
+        self.generation = next_generation();
+    }
+
+    /// What it draws on: a printed sheet, or the window.
+    fn target(&self) -> Option<&ID2D1RenderTarget> {
+        match &self.print {
+            Some(sheet) => Some(sheet),
+            None => self.target.as_deref(),
+        }
     }
 
     fn brush(&mut self, c: Color) -> Option<ID2D1SolidColorBrush> {
@@ -764,7 +797,7 @@ impl DxPainter {
         if let Some(b) = self.brushes.get(&key) {
             return Some(b.clone());
         }
-        let t = self.target.as_ref()?;
+        let t = self.target()?;
         let b = unsafe { t.CreateSolidColorBrush(&D2D1_COLOR_F { r: c.r, g: c.g, b: c.b, a: c.a }, None).ok()? };
         if self.brushes.len() > 512 {
             self.brushes.clear();
@@ -773,9 +806,9 @@ impl DxPainter {
         Some(b)
     }
 
-    fn rt(&self) -> Option<&ID2D1HwndRenderTarget> {
+    fn rt(&self) -> Option<&ID2D1RenderTarget> {
         if self.drawing {
-            self.target.as_ref()
+            self.target()
         } else {
             None
         }
@@ -808,7 +841,7 @@ impl DxPainter {
         D2D1_ROUNDED_RECT { rect: rf(r), radiusX: radius, radiusY: radius }
     }
 
-    fn with_transform(&self, at: Placement, f: impl FnOnce(&ID2D1HwndRenderTarget)) {
+    fn with_transform(&self, at: Placement, f: impl FnOnce(&ID2D1RenderTarget)) {
         let Some(t) = self.rt() else { return };
         unsafe {
             t.SetTransform(&Matrix3x2 { M11: at.scale, M12: 0.0, M21: 0.0, M22: at.scale, M31: at.offset.x, M32: at.offset.y });
@@ -917,7 +950,7 @@ impl Painter for DxPainter {
             Some(b) => b.clone(),
             None => {
                 let Some(c) = self.backend.decoded(image) else { return };
-                let Some(t) = self.target.as_ref() else { return };
+                let Some(t) = self.target() else { return };
                 let Ok(b) = (unsafe { t.CreateBitmapFromWicBitmap(&c, None) }) else { return };
                 if self.bitmaps.len() > 16 {
                     self.bitmaps.clear();

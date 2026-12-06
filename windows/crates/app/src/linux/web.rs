@@ -26,8 +26,18 @@ impl WebTool {
 
     /// The body of `url`, which must answer 200 with text.
     pub fn get(&self, url: &str) -> Result<String, String> {
+        let body = self.fetch(url, "Accept: application/vnd.github+json", 4 << 20)?;
+        String::from_utf8(body).map_err(|_| "reply is not text".into())
+    }
+
+    /// A picture of a Markdown page.
+    pub fn picture(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.fetch(url, "Accept: image/*", 25 << 20)
+    }
+
+    fn fetch(&self, url: &str, accept: &str, limit: usize) -> Result<Vec<u8>, String> {
         let output = Command::new(&self.program)
-            .args(self.arguments(url))
+            .args(self.arguments(url, accept, limit))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -36,15 +46,14 @@ impl WebTool {
         if !output.status.success() {
             return Err(self.failure(output.status.code(), &String::from_utf8_lossy(&output.stderr)));
         }
-        if output.stdout.len() > 4 << 20 {
+        if output.stdout.len() > limit {
             return Err("reply too large".into());
         }
-        String::from_utf8(output.stdout).map_err(|_| "reply is not text".into())
+        Ok(output.stdout)
     }
 
-    fn arguments(&self, url: &str) -> Vec<String> {
+    fn arguments(&self, url: &str, accept: &str, limit: usize) -> Vec<String> {
         let agent = format!("DiffCode/{}", env!("CARGO_PKG_VERSION"));
-        let accept = "Accept: application/vnd.github+json";
         if self.wget {
             ["--quiet", "--tries=1", "--timeout=20", "--max-redirect=5"]
                 .map(String::from)
@@ -52,10 +61,10 @@ impl WebTool {
                 .chain([format!("--header={accept}"), format!("--user-agent={agent}"), "--output-document=-".into(), url.into()])
                 .collect()
         } else {
-            ["--silent", "--show-error", "--fail", "--location", "--max-time", "20", "--max-filesize", "4194304", "--header", accept, "--user-agent"]
+            ["--silent", "--show-error", "--fail", "--location", "--max-time", "20", "--max-filesize"]
                 .map(String::from)
                 .into_iter()
-                .chain([agent, url.into()])
+                .chain([limit.to_string(), "--header".into(), accept.into(), "--user-agent".into(), agent, url.into()])
                 .collect()
         }
     }
@@ -93,12 +102,13 @@ mod tests {
     #[test]
     fn asks_each_tool_for_the_page_alone() {
         let curl = WebTool { program: "/usr/bin/curl".into(), wget: false };
-        let args = curl.arguments("https://api.github.com/x");
+        let args = curl.arguments("https://api.github.com/x", "Accept: image/*", 1000);
         assert!(args.contains(&"--fail".to_string()) && args.contains(&"--location".to_string()));
+        assert!(args.windows(2).any(|pair| pair == ["--max-filesize", "1000"]) && args.contains(&"Accept: image/*".to_string()));
         assert_eq!(args.last().map(String::as_str), Some("https://api.github.com/x"));
         let wget = WebTool { program: "/usr/bin/wget".into(), wget: true };
-        let args = wget.arguments("https://api.github.com/x");
-        assert!(args.contains(&"--output-document=-".to_string()));
+        let args = wget.arguments("https://api.github.com/x", "Accept: image/*", 1000);
+        assert!(args.contains(&"--output-document=-".to_string()) && args.contains(&"--header=Accept: image/*".to_string()));
         assert_eq!(args.last().map(String::as_str), Some("https://api.github.com/x"));
     }
 

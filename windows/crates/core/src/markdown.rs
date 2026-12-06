@@ -261,6 +261,89 @@ impl MarkdownDocument {
         }
         out
     }
+
+    /// The text of `range` as it reads: without the markers of the spans in it, without HTML tags and footnote
+    /// references, and with each run of white space made one space.
+    pub fn plain_text(&self, range: Range<usize>, text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut index = self.spans.partition_point(|span| span.range.start < range.start);
+        let mut hidden: Vec<Range<usize>> = Vec::new();
+        while index < self.spans.len() && self.spans[index].range.start < range.end {
+            let span = &self.spans[index];
+            index += 1;
+            match span.kind {
+                SpanKind::Html | SpanKind::Footnote => hidden.push(span.range.clone()),
+                _ => {
+                    hidden.push(span.open.clone());
+                    hidden.push(span.close.clone());
+                }
+            }
+        }
+        hidden.sort_by_key(|r| r.start);
+        let mut kept: Vec<u8> = Vec::with_capacity(range.len());
+        let (mut i, mut next) = (range.start, 0);
+        let end = range.end.min(bytes.len());
+        while i < end {
+            while next < hidden.len() && hidden[next].end <= i {
+                next += 1;
+            }
+            if next < hidden.len() && hidden[next].contains(&i) {
+                i = hidden[next].end;
+                continue;
+            }
+            let c = bytes[i];
+            if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+                if kept.last().is_some_and(|&last| last != b' ') {
+                    kept.push(b' ');
+                }
+            } else {
+                kept.push(c);
+            }
+            i += 1;
+        }
+        if kept.last() == Some(&b' ') {
+            kept.pop();
+        }
+        text_of(&kept)
+    }
+
+    /// The anchor each heading is linked to by, as GitHub names them: the text in lower case with only letters,
+    /// digits, `_`, `-` and spaces kept, spaces made dashes, and `-1`, `-2`… after a name already taken.
+    pub fn heading_anchors(&self, text: &str) -> Vec<String> {
+        let mut taken: HashMap<String, usize> = HashMap::new();
+        self.headings
+            .iter()
+            .map(|heading| {
+                let base = Self::anchor(&self.plain_text(heading.text.clone(), text));
+                let mut name = base.clone();
+                if let Some(&count) = taken.get(&base) {
+                    let mut n = count;
+                    loop {
+                        n += 1;
+                        name = format!("{base}-{n}");
+                        if !taken.contains_key(&name) {
+                            break;
+                        }
+                    }
+                    taken.insert(base, n);
+                }
+                taken.insert(name.clone(), 0);
+                name
+            })
+            .collect()
+    }
+
+    pub fn anchor(title: &str) -> String {
+        lowercased(title)
+            .chars()
+            .filter_map(|c| match c {
+                ' ' => Some('-'),
+                '-' | '_' => Some(c),
+                c if c.is_alphabetic() || c.is_numeric() => Some(c),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 // MARK: - Characters
@@ -2463,5 +2546,19 @@ mod tests {
         let footnote = &MarkdownDocument::parse("[^1]: note").lines[0];
         assert_eq!(footnote.kind, LineKind::Footnote { marker: 0..6 });
         assert_eq!((footnote.content_start, footnote.text_start()), (6, 0));
+    }
+
+    /// The same document as the Mac test `testHeadingsReadAsTextAndTakeGitHubAnchors`.
+    #[test]
+    fn headings_read_as_text_and_take_github_anchors() {
+        let text = "# Hello **World**\n## Install `dif` [now](https://example.com)\n## Install `dif` [now](https://example.com)\n\
+                    ### 中文  标题！\n# Hello\tWorld<a name=\"x\"></a>[^1]\n## C++ & Rust: 2024_v1\n## Hello World 1\n\n[^1]: A note.";
+        let doc = MarkdownDocument::parse(text);
+        let titles: Vec<String> = doc.headings.iter().map(|heading| doc.plain_text(heading.text.clone(), text)).collect();
+        assert_eq!(titles, ["Hello World", "Install dif now", "Install dif now", "中文 标题！", "Hello World", "C++ & Rust: 2024_v1", "Hello World 1"]);
+        assert_eq!(
+            doc.heading_anchors(text),
+            ["hello-world", "install-dif-now", "install-dif-now-1", "中文-标题", "hello-world-1", "c--rust-2024_v1", "hello-world-1-1"]
+        );
     }
 }

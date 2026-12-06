@@ -245,6 +245,7 @@ private struct ViewerHeader: View {
                                isActive: mode == .split, size: 12.5) { viewer.setMarkdownMode(.split) }
                     IconButton(symbol: "doc.richtext", help: L("Rendered · edit as it reads (⇧⌘M switches)", "渲染视图 · 所见即所得地编辑（⇧⌘M 切换）"),
                                isActive: mode == .rendered, size: 12.5) { viewer.setMarkdownMode(.rendered) }
+                    IconButton(symbol: "list.bullet.indent", help: L("Outline (⌘F12)", "大纲 (⌘F12)"), size: 12.5) { store.present(.outline) }
                     Divider().frame(height: 14)
                 }
                 let showsCode = viewer.markdownMode != .rendered

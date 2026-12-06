@@ -41,7 +41,7 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var pendingLine: Int?
     @ObservationIgnored private var landOnLastHunk = false
-    @ObservationIgnored private var detachedFromFocus = false
+    @ObservationIgnored var detachedFromFocus = false
     @ObservationIgnored private var armed: (delta: Int, at: Date)?
     @ObservationIgnored var signature: String?
     @ObservationIgnored private var magnification: CGFloat = 0
@@ -100,6 +100,10 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored var isSyncingMarkdown = false
     /// A link of the rendered view leads to a file of the repository (its path from the root).
     @ObservationIgnored var onOpenRepositoryFile: ((String) -> Void)?
+    /// The rendered view's context menu asked for the outline.
+    @ObservationIgnored var onShowOutline: (() -> Void)?
+    /// Export as HTML or PDF was picked on the Markdown page (#42).
+    @ObservationIgnored var onExportMarkdown: ((MarkdownExportFormat) -> Void)?
 
     var canvasMode: CodeCanvasView.Mode { settings.unified ? .unified : .sideBySide }
 

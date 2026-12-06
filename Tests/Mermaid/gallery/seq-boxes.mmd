@@ -1,0 +1,19 @@
+sequenceDiagram
+    box rgb(230, 245, 230) Front
+    actor A as Alice
+    participant W as Web
+    end
+    box Back end
+    participant API
+    participant DB as Database
+    end
+    A->>W: Click
+    W->>API: Request
+    API->>DB: Query
+    activate DB
+    DB-->>API: Rows
+    deactivate DB
+    API-->>W: Response
+    Note left of A: A note on the left
+    Note right of DB: And one<br>on the right
+    W-->>A: Page

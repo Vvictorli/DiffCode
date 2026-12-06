@@ -18,6 +18,14 @@ final class MarkdownTableLayout {
         var picture: Picture?
     }
 
+    struct CellIndex: Equatable {
+        var row: Int
+        var column: Int
+    }
+
+    /// The cell being edited in the field over it (#42): its text is the field's to draw, and a ring goes round it.
+    let open: CellIndex?
+
     /// The header first. Every row has as many cells as the header.
     let cells: [[Cell]]
     private(set) var columns: [CGFloat] = []
@@ -27,13 +35,16 @@ final class MarkdownTableLayout {
     private let images: MarkdownImages
     /// A header of empty cells takes no room: the table is one of pictures or of plain rows.
     private let emptyHeader: Bool
+    private let alignments: [MarkdownDocument.Alignment]
     /// The widest a picture is asked to be before the table is fitted into the page.
     private static let pictureWidth: CGFloat = 420
 
     /// `cells`: the rows as the source has them, the header first; a row with fewer cells than the header gets
     /// empty ones, and cells past the header's are not shown, as on GitHub.
-    init(cells source: [[Cell]], alignments: [MarkdownDocument.Alignment], images: MarkdownImages) {
+    init(cells source: [[Cell]], alignments: [MarkdownDocument.Alignment], images: MarkdownImages, open: CellIndex? = nil) {
         self.images = images
+        self.open = open
+        self.alignments = alignments
         let count = max(1, alignments.count)
         var cells: [[Cell]] = []
         for row in source {
@@ -41,14 +52,8 @@ final class MarkdownTableLayout {
             for column in 0..<count {
                 let given = column < row.count ? row[column] : Cell(text: NSAttributedString(), picture: nil)
                 let text = NSMutableAttributedString(attributedString: given.text)
-                let style = NSMutableParagraphStyle()
-                style.lineBreakMode = .byWordWrapping
-                switch column < alignments.count ? alignments[column] : .none {
-                case .center: style.alignment = .center
-                case .right: style.alignment = .right
-                case .left, .none: style.alignment = .left
-                }
-                text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+                text.addAttribute(.paragraphStyle, value: Self.paragraphStyle(column < alignments.count ? alignments[column] : .none),
+                                  range: NSRange(location: 0, length: text.length))
                 line.append(Cell(text: text, picture: given.picture))
             }
             cells.append(line)
@@ -161,13 +166,68 @@ final class MarkdownTableLayout {
                                    hints: [.interpolation: NSImageInterpolation.high.rawValue])
                         NSGraphicsContext.restoreGraphicsState()
                     }
-                } else if cell.text.length > 0 {
+                } else if cell.text.length > 0, open != CellIndex(row: index, column: column) {
                     cell.text.draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading])
                 }
                 x += columns[column]
             }
             y += rows[index]
         }
+        // The cell being edited.
+        if let open, rows.indices.contains(open.row), rows[open.row] > 0 {
+            let ring = NSBezierPath(roundedRect: cellRect(open).offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: 1, dy: 1), xRadius: 3, yRadius: 3)
+            ring.lineWidth = 2
+            theme.accent.setStroke()
+            ring.stroke()
+        }
+    }
+
+    /// How the text of a column is set: wrapped at words, aligned as its delimiter cell says.
+    static func paragraphStyle(_ alignment: MarkdownDocument.Alignment) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byWordWrapping
+        switch alignment {
+        case .center: style.alignment = .center
+        case .right: style.alignment = .right
+        case .left, .none: style.alignment = .left
+        }
+        return style
+    }
+
+    func paragraphStyle(column: Int) -> NSParagraphStyle {
+        Self.paragraphStyle(column < alignments.count ? alignments[column] : .none)
+    }
+
+    /// The rectangle of a cell, counted from the table's top left corner.
+    func cellRect(_ cell: CellIndex) -> NSRect {
+        guard rows.indices.contains(cell.row), columns.indices.contains(cell.column) else { return .zero }
+        let x = columns.prefix(cell.column).reduce(0, +), y = rows.prefix(cell.row).reduce(0, +)
+        return NSRect(x: x, y: y, width: columns[cell.column], height: rows[cell.row])
+    }
+
+    /// Where a cell's text is drawn, counted from the table's top left corner.
+    func textRect(_ cell: CellIndex) -> NSRect {
+        let rect = cellRect(cell)
+        return NSRect(x: rect.minX + Self.paddingX, y: rect.minY + Self.paddingY, width: max(1, rect.width - Self.paddingX * 2),
+                      height: max(1, rect.height - Self.paddingY * 2))
+    }
+
+    /// The place in a cell's text, as it is drawn, nearest to a point counted from the table's top left corner.
+    func characterIndex(_ cell: CellIndex, at point: NSPoint) -> Int {
+        guard cells.indices.contains(cell.row), cells[cell.row].indices.contains(cell.column) else { return 0 }
+        let text = cells[cell.row][cell.column].text
+        guard text.length > 0 else { return 0 }
+        let rect = textRect(cell)
+        let storage = NSTextStorage(attributedString: text)
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: rect.width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        var fraction: CGFloat = 0
+        let index = manager.characterIndex(for: NSPoint(x: point.x - rect.minX, y: point.y - rect.minY), in: container,
+                                           fractionOfDistanceBetweenInsertionPoints: &fraction)
+        return min(text.length, fraction > 0.5 ? index + 1 : index)
     }
 
     /// The cell at a point counted from the table's top left corner.
