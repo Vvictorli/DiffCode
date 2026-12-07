@@ -67,8 +67,11 @@ final class AppStore {
     var popup: Popup? {
         didSet { viewer.container?.canvas.isCovered = popup != nil }
     }
-    var sidebarVisible = true
-    var listVisible = true
+    /// What this window shows (#43), kept for the next window and the next launch.
+    var sidebarVisible = Settings.shared.sidebarVisible { didSet { rememberParts() } }
+    var listVisible = Settings.shared.listVisible { didSet { rememberParts() } }
+    /// The viewer may be hidden too, leaving its room to the others.
+    var viewerVisible = Settings.shared.viewerVisible { didSet { rememberParts() } }
     var toast: String?
     /// A button shown with the toast ("Undo"); the toast stays up longer while it has one.
     var toastAction: ToastAction?
@@ -101,7 +104,8 @@ final class AppStore {
     @ObservationIgnored private var toastWork: DispatchWorkItem?
     @ObservationIgnored private var memoryTimer: Timer?
     @ObservationIgnored private weak var responderBeforePopup: NSResponder?
-    @ObservationIgnored private var panelsBeforeMaximize: (sidebar: Bool, list: Bool)?
+    /// What showed before one part was shown alone (⇧⌘F12, ⌥-click on a switch), to put back.
+    @ObservationIgnored var panelsBeforeMaximize: Set<WindowLayout.Region>?
 
     init(single: SingleRepository? = nil) {
         self.single = single
@@ -118,6 +122,7 @@ final class AppStore {
             }
         }
         viewer.onStepFile = { [weak self] delta in self?.stepFile(delta) ?? false }
+        viewer.onWantsKeyboard = { [weak self] in self?.revealViewer() }
         viewer.onToast = { [weak self] text in self?.showToast(text) }
         viewer.contextMenuProvider = { [weak self] in self?.viewerContextMenu() }
         viewer.onRevertHunk = { [weak self] index in self?.rollbackHunk(index) }
@@ -964,16 +969,6 @@ final class AppStore {
         browse(String(id.dropFirst(2)), in: project, line: nil)
     }
 
-    /// Puts the terminals under the diff only, the sidebar and the Changes list running to the bottom (#38), or back
-    /// under the whole window.
-    func setTerminalUnderDiff(_ on: Bool) {
-        guard settings.terminalUnderDiff != on else { return }
-        settings.terminalUnderDiff = on
-        settings.save()
-        showToast(on ? L("The terminal sits under the diff; the lists run to the bottom", "终端只在 diff 下方，左边的列表延伸到底")
-                     : L("The terminal runs the full width of the window", "终端占满整个窗口宽度"))
-    }
-
     /// Turns the staging-area mode on or off (#35): every list reads its changes again, split or not.
     func setStagingArea(_ on: Bool) {
         guard settings.useStagingArea != on else { return }
@@ -1143,19 +1138,32 @@ final class AppStore {
         terminals.applyFont(size: settings.terminalFontSize, family: family)
     }
 
-    func toggleSidebar() {
-        // Hidden with the keyboard in its file tree, the sidebar hands it to the diff.
-        let treeFocused = sidebarVisible && focusedListName == KeyboardListName.tree
-        withAnimation(.snappy(duration: 0.2)) { sidebarVisible.toggle() }
-        if treeFocused { viewer.focusCanvas() }
+    private func rememberParts() {
+        guard settings.sidebarVisible != sidebarVisible || settings.listVisible != listVisible
+            || settings.viewerVisible != viewerVisible else { return }
+        settings.sidebarVisible = sidebarVisible
+        settings.listVisible = listVisible
+        settings.viewerVisible = viewerVisible
+        settings.save()
     }
 
-    /// The diff header's list button: shows or hides the middle column, on whichever tab it is.
+    func toggleSidebar() {
+        if sidebarVisible, !canHide(.sidebar) { return NSSound.beep() }
+        // Hidden with the keyboard in its file tree, the sidebar hands it on.
+        let treeFocused = sidebarVisible && focusedListName == KeyboardListName.tree
+        panelsBeforeMaximize = nil
+        withAnimation(.snappy(duration: 0.2)) { sidebarVisible.toggle() }
+        if treeFocused { focusAfterHiding() }
+    }
+
+    /// The list's switch: shows or hides the list, on whichever tab it is.
     func toggleList() {
         guard currentProject != nil else { return }
+        if listVisible, !canHide(.list) { return NSSound.beep() }
         let listFocused = listVisible && focusedListName.map { $0 != KeyboardListName.tree } == true
+        panelsBeforeMaximize = nil
         withAnimation(.snappy(duration: 0.2)) { listVisible.toggle() }
-        if listFocused { viewer.focusCanvas() }
+        if listFocused { focusAfterHiding() }
     }
 
     /// The custom list that has the keyboard, by the name it was given ("tree", "list", …).
@@ -1168,9 +1176,9 @@ final class AppStore {
         guard let project = currentProject else { return }
         if listVisible, project.tab == tab {
             // As in the IDE: the first press brings the keyboard to the tool window, the next one hides it.
-            if let name = focusedListName, name != KeyboardListName.tree {
+            if let name = focusedListName, name != KeyboardListName.tree, canHide(.list) {
                 withAnimation(.snappy(duration: 0.2)) { listVisible = false }
-                viewer.focusCanvas()
+                focusAfterHiding()
             } else {
                 focusList()
             }
@@ -1186,9 +1194,9 @@ final class AppStore {
             toggleSidebar()
             return
         }
-        if sidebarVisible, focusedListName == KeyboardListName.tree {
+        if sidebarVisible, focusedListName == KeyboardListName.tree, canHide(.sidebar) {
             withAnimation(.snappy(duration: 0.2)) { sidebarVisible = false }
-            viewer.focusCanvas()
+            focusAfterHiding()
         } else {
             focusTree()
         }
@@ -1201,27 +1209,15 @@ final class AppStore {
         KeyCatcher.pending = (treeFocusToken, CACurrentMediaTime())
     }
 
-    func toggleMaximizeViewer() {
-        withAnimation(.snappy(duration: 0.2)) {
-            if let saved = panelsBeforeMaximize, !sidebarVisible, !listVisible {
-                sidebarVisible = saved.sidebar
-                listVisible = saved.list
-                panelsBeforeMaximize = nil
-            } else {
-                panelsBeforeMaximize = (sidebarVisible, listVisible)
-                sidebarVisible = false
-                listVisible = false
-            }
-        }
-    }
-
     func focusList() {
         if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
         listFocusToken += 1
         KeyCatcher.pending = (listFocusToken, CACurrentMediaTime())
     }
 
+    /// Puts the keyboard in the viewer, showing it first if it was hidden (#43).
     func focusViewer() {
+        revealViewer()
         viewer.focusCanvas()
     }
 
@@ -1248,7 +1244,7 @@ final class AppStore {
             if let responder = responderBeforePopup as? NSView, responder.window != nil {
                 window?.makeFirstResponder(responder)
             } else {
-                viewer.focusCanvas()
+                focusAfterHiding()
             }
         }
         unanswered?.onCancel()

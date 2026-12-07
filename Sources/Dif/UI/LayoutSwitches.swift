@@ -1,0 +1,333 @@
+import SwiftUI
+
+/// The layout button, and behind it the switches that show and hide the parts of the window and the floor plans to lay
+/// it out by (#43). It sits at the right end of the viewer's header, or with the viewer hidden, of the header in the
+/// window's top right corner, so it can always be clicked.
+///
+/// The button draws the floor plan in use with the parts that show solid. Laying out the window is rare, so the header
+/// keeps only this one button (the user's ruling): a click opens the switches and the plans.
+struct LayoutSwitches: View {
+    @Environment(AppStore.self) private var store
+    @State private var choosing = false
+
+    var body: some View {
+        PlanButton(preset: store.settings.layout, solid: store.shownRegions,
+                   help: L("Layout and the parts shown…", "布局与显示的区域…"), isActive: choosing) { choosing = true }
+            .overlay(alignment: .topTrailing) {
+                if !store.isOn(.terminal), let project = store.currentProject, store.terminals.needsAttention(project) {
+                    // A terminal rang while hidden.
+                    Circle().fill(Color.orange).frame(width: 6, height: 6).offset(x: -2, y: 2).allowsHitTesting(false)
+                }
+            }
+            .popover(isPresented: $choosing, arrowEdge: .bottom) {
+                LayoutPicker { choosing = false }
+                    .onDisappear { [weak store] in Self.giveKeyboardBack(to: store?.window) }
+            }
+            .fixedSize()
+    }
+
+    /// The popover had the keyboard once clicked, and closing it leaves no window with it: the next click in the
+    /// window would only make it key again, and typing would go nowhere. Give it back, unless another window took it.
+    /// (The window is read while the view is still there: the header may have been rebuilt by then.)
+    private static func giveKeyboardBack(to window: NSWindow?) {
+        DispatchQueue.main.async { [weak window] in
+            guard NSApp.isActive, let window, NSApp.keyWindow == nil || NSApp.keyWindow?.isVisible == false else { return }
+            window.makeKey()
+        }
+    }
+}
+
+/// One part's switch in the popover, its floor plan and its name: lit while the part shows. ⌥-click shows that part
+/// alone.
+private struct RegionSwitch: View {
+    let region: WindowLayout.Region
+    let preset: WindowLayout.Preset
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let on = store.isOn(region)
+        SwitchChip(preset: preset, solid: on ? [region] : [], focus: region, title: title, help: help(on), isOn: on) {
+            store.clickSwitch(region)
+        }
+        .overlay(alignment: .topTrailing) {
+            if region == .terminal, !on, let project = store.currentProject, store.terminals.needsAttention(project) {
+                Circle().fill(Color.orange).frame(width: 6, height: 6).offset(x: -3, y: 3).allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var title: String {
+        switch region {
+        case .sidebar: L("Sidebar", "侧边栏")
+        case .list: store.currentProject?.tab == .log ? L("Log", "提交历史") : L("Changes", "变更")
+        case .viewer: L("Diff", "diff")
+        case .terminal: L("Terminal", "终端")
+        }
+    }
+
+    private func help(_ on: Bool) -> String {
+        let alone = L(" · ⌥-click: this alone", " · ⌥ 单击：只显示这一块")
+        let tab = store.currentProject?.tab ?? .changes
+        let what = switch (region, on) {
+        case (.sidebar, true): L("Hide Sidebar (⌃⌘S)", "隐藏侧边栏 (⌃⌘S)")
+        case (.sidebar, false): L("Show Sidebar (⌃⌘S)", "显示侧边栏 (⌃⌘S)")
+        case (.list, true): tab == .log ? L("Hide Log", "隐藏提交历史") : L("Hide Changes", "隐藏变更列表")
+        case (.list, false): tab == .log ? L("Show Log", "显示提交历史") : L("Show Changes", "显示变更列表")
+        case (.viewer, true): L("Hide Diff", "隐藏 diff")
+        case (.viewer, false): L("Show Diff", "显示 diff")
+        case (.terminal, true): L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)")
+        case (.terminal, false): L("Show Terminal (⌥F12)", "显示终端 (⌥F12)")
+        }
+        return what + alone
+    }
+}
+
+/// A switch with a little floor plan and a name.
+private struct SwitchChip: View {
+    var preset: WindowLayout.Preset
+    var solid: Set<WindowLayout.Region>
+    var drawn: Set<WindowLayout.Region> = Set(WindowLayout.Region.allCases)
+    var focus: WindowLayout.Region? = nil
+    var title: String
+    var help: String
+    var isOn: Bool
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                FloorPlanIcon(preset: preset, solid: solid, drawn: drawn, focus: focus)
+                    .frame(width: UI.s(18), height: UI.s(13))
+                    .foregroundStyle(isOn ? Color.difAccent : Color.difText2)
+                Text(title)
+                    .font(.ui(size: 12, weight: isOn ? .semibold : .medium))
+                    .foregroundStyle(isOn ? Color.difText : Color.difText2)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 8)
+            .frame(height: UI.s(26))
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isOn ? Color.difSelection : (hovering ? Color.difHover : Color.clear))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+    }
+}
+
+/// A header button whose icon is a little floor plan.
+private struct PlanButton: View {
+    var preset: WindowLayout.Preset
+    var solid: Set<WindowLayout.Region>
+    var help: String
+    var isActive: Bool
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            FloorPlanIcon(preset: preset, solid: solid)
+                .frame(width: UI.s(18), height: UI.s(13))
+                .foregroundStyle(isActive ? Color.difAccent : Color.difText2)
+                .frame(width: UI.s(26), height: UI.s(24))
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isActive ? Color.difSelection : (hovering ? Color.difHover : Color.clear))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+    }
+}
+
+/// A floor plan drawn small in the foreground colour: the parts in `drawn` as outlines, those in `solid` filled. With a
+/// `focus`, the other parts are drawn faint, so the plan says which part the button is about.
+struct FloorPlanIcon: View {
+    var preset: WindowLayout.Preset
+    var solid: Set<WindowLayout.Region> = []
+    var drawn: Set<WindowLayout.Region> = Set(WindowLayout.Region.allCases)
+    var focus: WindowLayout.Region? = nil
+
+    var body: some View {
+        Canvas { context, size in
+            for (region, rect) in FloorPlan.rects(preset, drawn: drawn, in: size, gap: 1.5) {
+                let path = Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 1.2)
+                var layer = context
+                if let focus, focus != region { layer.opacity = 0.4 }
+                if solid.contains(region) {
+                    layer.fill(path, with: .foreground)
+                } else {
+                    layer.stroke(path, with: .foreground, lineWidth: 1)
+                }
+            }
+        }
+    }
+}
+
+/// Where the parts of a plan lie when it is drawn `size` big: laid out at a size where everything fits, then scaled
+/// down, so the drawing has the plan's proportions rather than the parts' least sizes.
+enum FloorPlan {
+    static func rects(_ preset: WindowLayout.Preset, drawn: Set<WindowLayout.Region>, in size: CGSize, gap: CGFloat)
+        -> [(WindowLayout.Region, CGRect)] {
+        let big = CGRect(x: 0, y: 0, width: 1500, height: 940)
+        let solution = WindowLayout.solve(preset, shown: drawn, in: big, sizes: .init())
+        let sx = size.width / big.width, sy = size.height / big.height
+        return solution.rects.map { region, r in
+            // Each part keeps clear of the next by `gap`, and the outer ones meet the drawing's edge.
+            let x0 = r.minX * sx, y0 = r.minY * sy, x1 = r.maxX * sx, y1 = r.maxY * sy
+            let left = r.minX > 0.5 ? x0 + gap / 2 : x0
+            let top = r.minY > 0.5 ? y0 + gap / 2 : y0
+            let right = r.maxX < big.width - 0.5 ? x1 - gap / 2 : x1
+            let bottom = r.maxY < big.height - 0.5 ? y1 - gap / 2 : y1
+            return (region, CGRect(x: left, y: top, width: max(0, right - left), height: max(0, bottom - top)))
+        }
+    }
+}
+
+/// Behind the layout button: a switch for each part there is, "the diff alone", and the six floor plans, to pick one by
+/// clicking it.
+struct LayoutPicker: View {
+    var done: () -> Void
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let preset = store.settings.layout
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(L("Layout", "布局"))
+                    .font(.ui(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.difText)
+                Spacer(minLength: 8)
+                SwitchChip(preset: preset, solid: [.viewer], drawn: [.viewer], title: L("Diff Only", "只看 diff"),
+                           help: L("Diff Only (⇧⌘F12) · again to put the rest back", "只看 diff (⇧⌘F12) · 再按一次恢复"),
+                           isOn: store.shownRegions == [.viewer]) {
+                    store.toggleMaximizeViewer()
+                }
+            }
+            HStack(spacing: 4) {
+                let available = store.availableRegions
+                ForEach(WindowLayout.Region.allCases.filter(available.contains), id: \.self) { region in
+                    RegionSwitch(region: region, preset: preset)
+                }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(UI.s(132)), spacing: 10), count: 3), spacing: 10) {
+                ForEach(WindowLayout.Preset.allCases, id: \.self) { plan in
+                    PlanCard(preset: plan, isSelected: preset == plan) {
+                        store.setLayout(plan)
+                        done()
+                    }
+                }
+            }
+            Text(L("⌥-click a part to show it alone; ⌥-click it again to put the rest back.",
+                   "⌥ 单击一块区域，只显示那一块；再 ⌥ 单击，其余的回来。"))
+                .font(.ui(size: 11.5))
+                .foregroundStyle(Color.difText3)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(width: UI.s(132) * 3 + 20 + 28)
+    }
+}
+
+/// A floor plan drawn as a picture of the window, with its name under it.
+struct PlanCard: View {
+    let preset: WindowLayout.Preset
+    var isSelected: Bool
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6) {
+                FloorPlanPicture(preset: preset)
+                    .frame(height: UI.s(76))
+                Text(preset.title)
+                    .font(.ui(size: 12, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? Color.difText : Color.difText2)
+                    .lineLimit(1)
+            }
+            .padding(7)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(isSelected ? Color.difSelection : (hovering ? Color.difHover : Color.clear))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(isSelected ? Color.difAccent : Color.clear, lineWidth: 1.5)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(preset.title)
+    }
+}
+
+/// A floor plan in the window's colours: the sidebar and the list as panels, the viewer as the editor, the terminals
+/// darker, with the window's lines between them.
+struct FloorPlanPicture: View {
+    let preset: WindowLayout.Preset
+
+    var body: some View {
+        Canvas { context, size in
+            context.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 5), with: .color(.difBorder))
+            for (region, rect) in FloorPlan.rects(preset, drawn: Set(WindowLayout.Region.allCases), in: size, gap: 2) {
+                let fill: Color = switch region {
+                case .sidebar: .difPanel
+                case .list: .difChip
+                case .viewer: .difWindow
+                case .terminal: .difText2.opacity(0.55)
+                }
+                context.fill(Path(roundedRect: rect.insetBy(dx: 1, dy: 1), cornerRadius: 2.5), with: .color(fill))
+            }
+        }
+    }
+}
+
+extension WindowLayout.Preset {
+    /// Its name where it is picked.
+    var title: String {
+        switch self {
+        case .standard: L("Standard", "标准")
+        case .terminalBottom: L("Full-Width Terminal", "终端通栏")
+        case .terminalRight: L("Terminal Right", "终端在右")
+        case .listRight: L("Changes Right", "变更在右")
+        case .listTop: L("Changes on Top", "变更在上")
+        case .compact: L("Compact", "紧凑")
+        }
+    }
+}
+
+/// The six floor plans in a row, small, for Settings: the one in use outlined.
+struct LayoutChoices: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(WindowLayout.Preset.allCases, id: \.self) { preset in
+                let selected = store.settings.layout == preset
+                Button {
+                    store.setLayout(preset)
+                } label: {
+                    FloorPlanPicture(preset: preset)
+                        .frame(width: UI.s(30), height: UI.s(20))
+                        .padding(3)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(selected ? Color.difAccent : Color.clear, lineWidth: 1.5)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(preset.title)
+            }
+        }
+    }
+}

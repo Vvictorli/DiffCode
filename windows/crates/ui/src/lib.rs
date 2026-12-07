@@ -10,6 +10,7 @@ pub mod canvas;
 pub mod geom;
 pub mod icons;
 pub mod input;
+pub mod layout;
 pub mod markdown;
 pub mod paint;
 pub mod platform;

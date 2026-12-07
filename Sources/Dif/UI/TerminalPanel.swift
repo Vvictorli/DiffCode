@@ -1,46 +1,104 @@
 import SwiftUI
 
-/// Bottom panel: the current project's terminals, side by side.
+/// The current project's terminals: side by side under the viewer, or one above another in a column (#43).
 struct TerminalPanel: View {
     let project: Project
+    /// The terminals stand in a tall, narrow column: they stack rather than sit side by side.
+    var column = false
+    /// The panel's top edge is the window's: it has a header in the title bar's row, as the other parts do.
+    var atTop = false
     @Environment(AppStore.self) private var store
 
     static let minimumPaneWidth: CGFloat = 180
+    static let minimumPaneHeight: CGFloat = 120
 
     var body: some View {
         let manager = store.terminals
         let sessions = manager.sessions(for: project)
-        Group {
-            if sessions.isEmpty {
-                empty
-            } else {
-                GeometryReader { proxy in
-                    let dividers = CGFloat(sessions.count - 1)
-                    let available = max(0, proxy.size.width - dividers)
-                    let total = sessions.reduce(0) { $0 + $1.weight }
-                    HStack(spacing: 0) {
-                        ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
-                            TerminalPane(session: session, isFocused: manager.focusedID == session.id,
-                                         isLast: index == sessions.count - 1)
-                                .frame(width: (available * session.weight / total).rounded(.down))
-                            if index < sessions.count - 1 {
-                                PaneDivider(left: session, right: sessions[index + 1], pointsPerWeight: available / total)
+        VStack(spacing: 0) {
+            if atTop {
+                header
+                Rectangle().fill(Color.difHairline).frame(height: 1)
+            }
+            Group {
+                if sessions.isEmpty {
+                    empty
+                } else {
+                    GeometryReader { proxy in
+                        let dividers = CGFloat(sessions.count - 1)
+                        let length = column ? proxy.size.height : proxy.size.width
+                        let available = max(0, length - dividers)
+                        let total = sessions.reduce(0) { $0 + $1.weight }
+                        let stack = column ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+                        stack {
+                            ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
+                                let share = (available * session.weight / total).rounded(.down)
+                                // Without a header of its own, the panel's buttons sit in the first pane's header
+                                // when the panes stack, and in the last one's when they stand side by side.
+                                TerminalPane(session: session, isFocused: manager.focusedID == session.id,
+                                             holdsButtons: !atTop && index == (column ? 0 : sessions.count - 1))
+                                    .frame(width: column ? nil : share, height: column ? share : nil)
+                                if index < sessions.count - 1 {
+                                    PaneDivider(first: session, second: sessions[index + 1], pointsPerWeight: available / total,
+                                                column: column)
+                                }
                             }
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.difWindow)
         .overlay(alignment: .topTrailing) {
-            HStack(spacing: 2) {
-                IconButton(symbol: "plus", help: L("New Terminal (⌘T)", "新建终端 (⌘T)"), size: 11.5) { manager.open(in: project) }
-                IconButton(symbol: "chevron.down", help: L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)"), size: 11) { manager.hide() }
+            if !atTop {
+                buttons
+                    .padding(.trailing, 6)
+                    .frame(height: TerminalPane.headerHeight)
             }
-            .padding(.trailing, 6)
-            .frame(height: TerminalPane.headerHeight)
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 2) {
+            IconButton(symbol: "plus", help: L("New Terminal (⌘T)", "新建终端 (⌘T)"), size: 11.5) { store.terminals.open(in: project) }
+            IconButton(symbol: column ? "chevron.right" : "chevron.down", help: L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)"), size: 11) {
+                store.hideTerminals()
+            }
+        }
+    }
+
+    /// In the title bar's row: the panel's name and buttons, and the layout button when this is the top right part.
+    private var header: some View {
+        // A narrow column drops the name.
+        ViewThatFits(in: .horizontal) {
+            headerRow(title: true)
+            headerRow(title: false)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, store.isUnderTrafficLights(.terminal) ? 84 : 14)
+        .padding(.trailing, 10)
+        .frame(height: store.titlebarHeight)
+        .clipped()
+        .background(WindowDragArea())
+    }
+
+    private func headerRow(title: Bool) -> some View {
+        HStack(spacing: 6) {
+            if title {
+                Text(L("Terminal", "终端"))
+                    .font(.ui(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.difText2)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            Spacer(minLength: 0)
+            buttons
+            if store.hostsSwitches(.terminal) {
+                Divider().frame(height: UI.s(14))
+                LayoutSwitches()
+            }
         }
     }
 
@@ -72,7 +130,8 @@ struct TerminalPanel: View {
 private struct TerminalPane: View {
     let session: TerminalSession
     var isFocused: Bool
-    var isLast: Bool
+    /// The panel's own buttons sit at this pane header's right end.
+    var holdsButtons: Bool
     @Environment(AppStore.self) private var store
     @State private var hovering = false
 
@@ -121,8 +180,8 @@ private struct TerminalPane: View {
                 .help(L("Close Terminal (⌘W)", "关闭终端 (⌘W)"))
             }
             .padding(.leading, 12)
-            // The last pane's header shares its right end with the panel's own buttons.
-            .padding(.trailing, isLast ? UI.s(26) * 2 + 12 : 6)
+            // A pane's header may share its right end with the panel's own buttons.
+            .padding(.trailing, holdsButtons ? UI.s(26) * 2 + 12 : 6)
             .frame(height: Self.headerHeight)
             .background(Color.difPanel)
             .overlay(alignment: .top) {
@@ -154,29 +213,31 @@ private struct TerminalPane: View {
     }
 }
 
-/// Dragging the line between two terminals moves width from one to the other.
+/// Dragging the line between two terminals moves room from one to the other: width side by side, height stacked.
 private struct PaneDivider: View {
-    let left: TerminalSession
-    let right: TerminalSession
+    let first: TerminalSession
+    let second: TerminalSession
     var pointsPerWeight: CGFloat
-    @State private var start: (left: Double, right: Double)?
+    var column = false
+    @State private var start: (first: Double, second: Double)?
 
     var body: some View {
-        DividerGrip(axis: .columns) { translation in
+        DividerGrip(axis: column ? .rows : .columns, color: column ? .difHairline : .difBorder) { translation in
             guard let translation else {
                 start = nil
                 return
             }
-            let base = start ?? (left.weight, right.weight)
+            let base = start ?? (first.weight, second.weight)
             if start == nil { start = base }
             guard pointsPerWeight > 0 else { return }
-            let sum = base.left + base.right
-            let floor = Double(TerminalPanel.minimumPaneWidth / pointsPerWeight)
+            let sum = base.first + base.second
+            let least = column ? TerminalPanel.minimumPaneHeight : TerminalPanel.minimumPaneWidth
+            let floor = Double(least / pointsPerWeight)
             guard sum > floor * 2 else { return }
-            let moved = base.left + Double(translation / pointsPerWeight)
+            let moved = base.first + Double(translation / pointsPerWeight)
             let clamped = min(sum - floor, max(floor, moved))
-            left.weight = clamped
-            right.weight = sum - clamped
+            first.weight = clamped
+            second.weight = sum - clamped
         }
     }
 }

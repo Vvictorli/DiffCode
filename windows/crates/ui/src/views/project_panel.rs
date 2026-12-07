@@ -24,7 +24,8 @@ use crate::paint::{Overflow, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
 use crate::ui::{Align, Id, Ui};
-use crate::widgets::{icon_button, scroll_area, splitter_clicks, Check};
+use crate::layout::Region;
+use crate::widgets::{icon_button, scroll_area, splitter, splitter_clicks, Check};
 
 pub fn project_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
     let Some(id) = app.selected else { return };
@@ -56,19 +57,30 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let refreshing = p.is_refreshing;
     let mut x = rect.x + t.s(8.0);
     let cy = rect.center().y;
-    if tab_button(ui, &mut x, cy, &l("Changes", "变更"), Some(count), "Alt+0", tab == ProjectTab::Changes) {
+    let (changes, log) = (l("Changes", "变更"), l("Log", "历史"));
+    // The window's caption buttons, when this header reaches its top right corner; and the layout button when it is
+    // here (#43). The tabs stop short of them, and the list's own buttons get what is left.
+    let caption = if app.is_top_right(Region::List) { app.caption_width } else { 0.0 };
+    let mut right = rect.right() - t.s(8.0) - caption;
+    let hosts = app.hosts_switches(Region::List);
+    let tabs_stop = if hosts { right - super::layout_switches::width(ui) - t.s(4.0) } else { rect.right() };
+    ui.push_clip(Rect::new(rect.x, rect.y, (tabs_stop - rect.x).max(0.0), rect.h));
+    if tab_button(ui, &mut x, cy, &changes, Some(count), "Alt+0", tab == ProjectTab::Changes) {
         app.set_tab(ProjectTab::Changes);
     }
     x += t.s(4.0);
-    if tab_button(ui, &mut x, cy, &l("Log", "历史"), None, "Alt+9", tab == ProjectTab::Log) {
+    if tab_button(ui, &mut x, cy, &log, None, "Alt+9", tab == ProjectTab::Log) {
         app.set_tab(ProjectTab::Log);
     }
+    ui.pop_clip();
 
     let size = Size::new(t.s(26.0), t.s(24.0));
-    let room = rect.right() - t.s(8.0) - x;
+    if hosts {
+        right = super::layout_switches::button(app, ui, right, cy) - t.s(8.0);
+    }
+    let room = right - x;
     let all = room >= size.w * 4.0 + t.s(16.0);
     let some = room >= size.w + t.s(8.0);
-    let mut right = rect.right() - t.s(8.0);
     let next = |right: &mut f32| {
         *right -= size.w;
         let r = Rect::new(*right, cy - size.h / 2.0, size.w, size.h);
@@ -108,6 +120,16 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     }
 }
 
+/// How wide `tab_button` draws a tab.
+pub(super) fn tab_width(ui: &mut Ui, title: &str, count: Option<usize>, selected: bool) -> f32 {
+    let t = ui.theme;
+    let font = t.font_w(12.0, if selected { Weight::Semibold } else { Weight::Medium });
+    let count_font = t.font_w(10.5, Weight::Semibold);
+    let title_w = ui.text_width(title, font).ceil();
+    let count_w = count.filter(|c| *c > 0).map(|c| ui.text_width(&c.to_string(), count_font).ceil() + t.s(5.0)).unwrap_or(0.0);
+    t.s(9.0) * 2.0 + title_w + count_w
+}
+
 pub(super) fn tab_button(ui: &mut Ui, x: &mut f32, cy: f32, title: &str, count: Option<usize>, shortcut: &str, selected: bool) -> bool {
     let t = ui.theme;
     let font = t.font_w(12.0, if selected { Weight::Semibold } else { Weight::Medium });
@@ -115,7 +137,7 @@ pub(super) fn tab_button(ui: &mut Ui, x: &mut f32, cy: f32, title: &str, count: 
     let title_w = ui.text_width(title, font).ceil();
     let count_text = count.filter(|c| *c > 0).map(|c| c.to_string());
     let count_w = count_text.as_ref().map(|c| ui.text_width(c, count_font).ceil() + t.s(5.0)).unwrap_or(0.0);
-    let w = t.s(9.0) * 2.0 + title_w + count_w;
+    let w = tab_width(ui, title, count, selected);
     let h = t.s(24.0);
     let rect = Rect::new(*x, cy - h / 2.0, w, h);
     let r = ui.interact(Id::new("tab").with(title), rect);
@@ -339,11 +361,17 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     let show_commit = has_changes || p.amend;
     let column_h = rect.h;
 
-    // The commit box goes at the bottom; the list takes what is left.
-    if show_commit {
+    // The commit box goes at the bottom, or with the list across the window at its right (#43); the list takes what is
+    // left.
+    if show_commit && app.settings.layout.list_across() {
+        let most = (rect.w - 300.0).max(commit_panel::LEAST_WIDTH);
+        let w = app.settings.commit_box_width.clamp(commit_panel::LEAST_WIDTH, most).min(area.w);
+        let side = area.take_right(w);
+        commit_panel::commit_panel(app, vs, ui, platform, id, side, column_h, Some(rect.w));
+    } else if show_commit {
         let h = commit_panel::height(app, ui, id, column_h);
         let bottom = area.take_bottom(h.min(area.h));
-        commit_panel::commit_panel(app, vs, ui, platform, id, bottom, column_h);
+        commit_panel::commit_panel(app, vs, ui, platform, id, bottom, column_h, None);
     }
     let Some(p) = app.project(id) else { return };
     if let Some(operation) = p.status.operation {
@@ -1256,9 +1284,17 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
     // The commit list over the selected commit's details. Dragged up, the details take all but two and a half
     // commits, and show that many more of the commit's files. The height is kept; a double-click puts back the
     // usual one. (Heights here are unscaled.)
+    // Across the window (#43), the details stand beside the commits, as tall as they are.
+    let across = app.settings.layout.list_across();
     let room = area.h / t.scale.max(0.5);
     let files_h = details_height(app.settings.log_details_height, room);
-    let detail = area.take_bottom(t.s(files_h).min(area.h).max(0.0));
+    let row_w = area.w;
+    let most_w = (row_w - 320.0).max(LEAST_DETAILS_W);
+    let detail = if across {
+        area.take_right(app.settings.log_details_width.clamp(LEAST_DETAILS_W, most_w).min(area.w))
+    } else {
+        area.take_bottom(t.s(files_h).min(area.h).max(0.0))
+    };
     let line_y = detail.y;
     let commits = p.commits.clone();
     let row_ids: Vec<String> = commits.iter().map(|c| c.hash.clone()).collect();
@@ -1306,6 +1342,19 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
         }
     }
 
+    if across {
+        ui.vline(detail.x, detail.y, detail.h, t.hairline);
+        commit_detail(app, vs, ui, id, detail.inset_by(1.0, 0.0, 0.0, 0.0));
+        let mut w = detail.w;
+        let grip = Rect::new(detail.x - 3.0, detail.y, 7.0, detail.h);
+        if splitter(ui, Id::new("split-log-details-width"), grip, true, &mut w, LEAST_DETAILS_W, most_w, -1.0) {
+            app.settings.save();
+        }
+        if (w - detail.w).abs() >= 0.5 {
+            app.settings.log_details_width = w;
+        }
+        return;
+    }
     ui.hline(detail.x, line_y, detail.w, t.hairline);
     commit_detail(app, vs, ui, id, detail.inset_by(0.0, 1.0, 0.0, 0.0));
     let mut h = files_h;
@@ -1325,6 +1374,8 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
 }
 
 const LEAST_DETAILS: f32 = 120.0;
+/// The narrowest the details get beside the commits (#43).
+const LEAST_DETAILS_W: f32 = 300.0;
 const USUAL_DETAILS: f32 = 260.0;
 /// A commit's row in the Log (unscaled).
 const COMMIT_ROW: f32 = 44.0;

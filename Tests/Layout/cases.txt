@@ -1,0 +1,265 @@
+=== standard, everything shown
+standard 1300x860 sidebar list viewer terminal
+--->
+sidebar 0,0 240x860
+list 241,0 300x860
+viewer 542,0 758x579
+terminal 542,580 758x280
+| sidebarWidth 240,0 1x860 + 240 200...480
+| listWidth 541,0 1x860 + 300 236...620
+| terminalHeight 542,579 758x1 - 280 120...659
+host viewer
+
+=== standard, the terminals hidden: the viewer runs to the bottom
+standard 1300x860 sidebar list viewer
+--->
+sidebar 0,0 240x860
+list 241,0 300x860
+viewer 542,0 758x860
+| sidebarWidth 240,0 1x860 + 240 200...480
+| listWidth 541,0 1x860 + 300 236...620
+host viewer
+
+=== standard, the viewer hidden: the terminals take its column
+standard 1300x860 sidebar list terminal
+--->
+sidebar 0,0 240x860
+list 241,0 300x860
+terminal 542,0 758x860
+| sidebarWidth 240,0 1x860 + 240 200...480
+| listWidth 541,0 1x860 + 300 236...620
+host terminal
+
+=== standard, the sidebar and the list hidden
+standard 1300x860 viewer terminal
+--->
+viewer 0,0 1300x579
+terminal 0,580 1300x280
+| terminalHeight 0,579 1300x1 - 280 120...659
+host viewer
+
+=== standard, the list alone fills the window
+standard 1300x860 list
+--->
+list 0,0 1300x860
+host list
+
+=== standard, the sidebar and the list alone: the list takes the rest
+standard 1300x860 sidebar list
+--->
+sidebar 0,0 240x860
+list 241,0 1059x860
+| sidebarWidth 240,0 1x860 + 240 200...480
+host list
+
+=== standard, lengths set beyond what fits are kept to it
+standard 1300x860 sidebar list viewer terminal sidebarWidth=900 listWidth=50 terminalHeight=2000
+--->
+sidebar 0,0 480x860
+list 481,0 236x860
+viewer 718,0 582x200
+terminal 718,201 582x659
+| sidebarWidth 480,0 1x860 + 480 200...480
+| listWidth 717,0 1x860 + 236 236...538
+| terminalHeight 718,200 582x1 - 659 120...659
+host viewer
+
+=== standard, a window too small for everything
+standard 600x400 sidebar list viewer terminal
+--->
+sidebar 0,0 200x400
+list 201,0 236x400
+viewer 438,0 162x200
+terminal 438,201 162x199
+| sidebarWidth 200,0 1x400 + 200 200...200
+| listWidth 437,0 1x400 + 236 236...236
+| terminalHeight 438,200 162x1 - 199 120...199
+host viewer
+
+=== terminalBottom, everything shown
+terminalBottom 1300x860 sidebar list viewer terminal
+--->
+sidebar 0,0 240x579
+list 241,0 300x579
+viewer 542,0 758x579
+terminal 0,580 1300x280
+| sidebarWidth 240,0 1x579 + 240 200...480
+| listWidth 541,0 1x579 + 300 236...620
+| terminalHeight 0,579 1300x1 - 280 120...659
+host viewer
+
+=== terminalBottom, the viewer hidden: the list takes its place
+terminalBottom 1300x860 sidebar list terminal
+--->
+sidebar 0,0 240x579
+list 241,0 1059x579
+terminal 0,580 1300x280
+| sidebarWidth 240,0 1x579 + 240 200...480
+| terminalHeight 0,579 1300x1 - 280 120...719
+host list
+
+=== terminalBottom, the terminals alone
+terminalBottom 1300x860 terminal
+--->
+terminal 0,0 1300x860
+host terminal
+
+=== terminalRight, everything shown
+terminalRight 1300x860 sidebar list viewer terminal
+--->
+sidebar 0,0 240x860
+list 241,0 300x860
+viewer 542,0 297x860
+terminal 840,0 460x860
+| sidebarWidth 240,0 1x860 + 240 200...257
+| listWidth 541,0 1x860 + 300 236...317
+| terminalWidth 839,0 1x860 - 460 200...477
+host viewer
+
+=== terminalRight, the viewer hidden: the terminals take its place
+terminalRight 1300x860 sidebar list terminal
+--->
+sidebar 0,0 240x860
+list 241,0 300x860
+terminal 542,0 758x860
+| sidebarWidth 240,0 1x860 + 240 200...480
+| listWidth 541,0 1x860 + 300 236...620
+host terminal
+
+=== terminalRight, the list hidden
+terminalRight 1300x860 sidebar viewer terminal
+--->
+sidebar 0,0 240x860
+viewer 241,0 598x860
+terminal 840,0 460x860
+| sidebarWidth 240,0 1x860 + 240 200...480
+| terminalWidth 839,0 1x860 - 460 200...778
+host viewer
+
+=== terminalRight, a narrow window
+terminalRight 1100x700 sidebar list viewer terminal terminalWidth=700
+--->
+sidebar 0,0 211x700
+list 212,0 255x700
+viewer 468,0 282x700
+terminal 751,0 349x700
+| sidebarWidth 211,0 1x700 + 211 200...213
+| listWidth 467,0 1x700 + 255 236...257
+| terminalWidth 750,0 1x700 - 349 200...351
+host viewer
+
+=== terminalRight, the terminals as wide as they may be
+terminalRight 1600x900 sidebar list viewer terminal terminalWidth=5000
+--->
+sidebar 0,0 205x900
+list 206,0 244x900
+viewer 451,0 282x900
+terminal 734,0 866x900
+| sidebarWidth 205,0 1x900 + 205 200...207
+| listWidth 450,0 1x900 + 244 236...246
+| terminalWidth 733,0 1x900 - 866 200...868
+host viewer
+
+=== listRight, everything shown
+listRight 1300x860 sidebar list viewer terminal
+--->
+sidebar 0,0 240x860
+viewer 241,0 758x579
+terminal 241,580 758x280
+list 1000,0 300x860
+| sidebarWidth 240,0 1x860 + 240 200...480
+| terminalHeight 241,579 758x1 - 280 120...659
+| listWidth 999,0 1x860 - 300 236...620
+host viewer
+
+=== listRight, the viewer and the terminals hidden
+listRight 1300x860 sidebar list
+--->
+sidebar 0,0 240x860
+list 241,0 1059x860
+| sidebarWidth 240,0 1x860 + 240 200...480
+host list
+
+=== listRight, the sidebar hidden
+listRight 1300x860 list viewer terminal
+--->
+viewer 0,0 999x579
+terminal 0,580 999x280
+list 1000,0 300x860
+| terminalHeight 0,579 999x1 - 280 120...659
+| listWidth 999,0 1x860 - 300 236...620
+host viewer
+
+=== listTop, everything shown
+listTop 1300x860 sidebar list viewer terminal
+--->
+sidebar 0,0 240x860
+list 241,0 1059x260
+viewer 241,261 1059x318
+terminal 241,580 1059x280
+| sidebarWidth 240,0 1x860 + 240 200...480
+| listHeight 241,260 1059x1 + 260 120...378
+| terminalHeight 241,579 1059x1 - 280 120...398
+host viewer
+
+=== listTop, the viewer hidden: the terminals take its place
+listTop 1300x860 sidebar list terminal
+--->
+sidebar 0,0 240x860
+list 241,0 1059x260
+terminal 241,261 1059x599
+| sidebarWidth 240,0 1x860 + 240 200...480
+| listHeight 241,260 1059x1 + 260 120...739
+host list
+
+=== listTop, the terminals hidden
+listTop 1300x860 sidebar list viewer listHeight=300
+--->
+sidebar 0,0 240x860
+list 241,0 1059x300
+viewer 241,301 1059x559
+| sidebarWidth 240,0 1x860 + 240 200...480
+| listHeight 241,300 1059x1 + 300 120...659
+host viewer
+
+=== compact, everything shown
+compact 1300x860 sidebar list viewer terminal
+--->
+sidebar 0,0 300x320
+list 0,321 300x539
+viewer 301,0 999x579
+terminal 301,580 999x280
+| sidebarHeight 0,320 300x1 + 320 140...739
+| columnWidth 300,0 1x860 + 300 236...620
+| terminalHeight 301,579 999x1 - 280 120...659
+host viewer
+
+=== compact, the sidebar hidden: the list takes the column
+compact 1300x860 list viewer terminal
+--->
+list 0,0 300x860
+viewer 301,0 999x579
+terminal 301,580 999x280
+| columnWidth 300,0 1x860 + 300 236...620
+| terminalHeight 301,579 999x1 - 280 120...659
+host viewer
+
+=== compact, the list hidden: the sidebar takes the column
+compact 1300x860 sidebar viewer terminal
+--->
+sidebar 0,0 300x860
+viewer 301,0 999x579
+terminal 301,580 999x280
+| columnWidth 300,0 1x860 + 300 236...620
+| terminalHeight 301,579 999x1 - 280 120...659
+host viewer
+
+=== compact, the viewer hidden
+compact 1300x860 sidebar list terminal
+--->
+sidebar 0,0 300x320
+list 0,321 300x539
+terminal 301,0 999x860
+| sidebarHeight 0,320 300x1 + 320 140...739
+| columnWidth 300,0 1x860 + 300 236...620
+host terminal

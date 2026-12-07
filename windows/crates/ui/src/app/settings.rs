@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::external_editor::{self, ExternalEditor};
 use crate::core::lang::l;
+use crate::layout::{Preset, SizeKey, Sizes};
 use crate::markdown::MarkdownMode;
 
 pub const UI_FONT_RANGE: (f32, f32) = (11.0, 17.0);
@@ -111,10 +112,18 @@ pub struct Settings {
     pub fold_context: usize,
     pub ignore_whitespace: bool,
     pub flat_list: bool,
-    pub sidebar_width: f32,
-    pub list_width: f32,
-    pub terminal_height: f32,
+    /// The floor plan the window is laid out by (#43), and the lengths of its parts as dragged (unscaled).
+    pub layout: Preset,
+    pub sizes: Sizes,
+    /// Which parts show: the sidebar, the list, the viewer. The terminals' switch is `terminal_visible`.
+    pub sidebar_visible: bool,
+    pub list_visible: bool,
+    pub viewer_visible: bool,
     pub commit_box_height: f32,
+    /// With the list across the top of the viewer (#43), the commit box stands at its right, this wide; and so do the
+    /// selected commit's details in the Log (unscaled).
+    pub commit_box_width: f32,
+    pub log_details_width: f32,
     /// How tall the projects may grow above the file tree, as the user dragged it (unscaled); None is automatic.
     pub projects_height: Option<f32>,
     /// How tall the selected commit's details are under the Log's commits, as the user dragged them (unscaled); None
@@ -136,10 +145,6 @@ pub struct Settings {
     /// The Changes list is git's index, staged and unstaged, and Commit commits what is staged (#35); off, ticks pick
     /// what to commit and the index is left alone.
     pub use_staging_area: bool,
-    /// The terminals sit under the diff only, so the sidebar and the Changes list run to the bottom of the window
-    /// (#38); off, they run the full width of the window. On unless full width was picked: the file holds the key
-    /// only once a placement was picked.
-    pub terminal_under_diff: bool,
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     pub terminal_visible: bool,
     /// Projects in the sidebar, in order, and the one selected.
@@ -227,10 +232,14 @@ impl Default for Settings {
             fold_context: 3,
             ignore_whitespace: false,
             flat_list: false,
-            sidebar_width: 240.0,
-            list_width: 300.0,
-            terminal_height: 280.0,
+            layout: Preset::Standard,
+            sizes: Sizes::default(),
+            sidebar_visible: true,
+            list_visible: true,
+            viewer_visible: true,
             commit_box_height: 140.0,
+            commit_box_width: 380.0,
+            log_details_width: 460.0,
             projects_height: None,
             log_details_height: None,
             log_message_height: None,
@@ -240,7 +249,6 @@ impl Default for Settings {
             follow_file: false,
             show_ignored_files: false,
             use_staging_area: false,
-            terminal_under_diff: true,
             terminal_visible: false,
             projects: Vec::new(),
             selected_project: None,
@@ -316,17 +324,28 @@ impl Settings {
         }
         s.ignore_whitespace = b("ignoreWhitespace").unwrap_or(false);
         s.flat_list = b("flatList").unwrap_or(false);
-        if let Some(v) = f("sidebarWidth") {
-            s.sidebar_width = clamp(v, SIDEBAR_RANGE);
+        for key in SizeKey::ALL {
+            if let Some(v) = f(key.name()) {
+                let (lo, hi) = key.range();
+                *s.sizes.get_mut(key) = v.clamp(lo, hi);
+            }
         }
-        if let Some(v) = f("listWidth") {
-            s.list_width = v.max(160.0);
-        }
-        if let Some(v) = f("terminalHeight") {
-            s.terminal_height = v.max(80.0);
-        }
+        // The terminals' placement before the floor plans (#38) picks the plan: under the diff is the standard one.
+        s.layout = map.get("layout").and_then(|v| Preset::from_key(v)).unwrap_or(match b("terminalUnderDiff") {
+            Some(false) => Preset::TerminalBottom,
+            _ => Preset::Standard,
+        });
+        s.sidebar_visible = b("sidebarVisible").unwrap_or(true);
+        s.list_visible = b("listVisible").unwrap_or(true);
+        s.viewer_visible = b("viewerVisible").unwrap_or(true);
         if let Some(v) = f("commitBoxHeight") {
             s.commit_box_height = clamp(v, COMMIT_BOX_RANGE);
+        }
+        if let Some(v) = f("commitBoxWidth") {
+            s.commit_box_width = v.max(0.0);
+        }
+        if let Some(v) = f("logDetailsWidth") {
+            s.log_details_width = v.max(0.0);
         }
         s.projects_height = f("projectsHeight").map(|v| v.max(0.0));
         s.log_details_height = f("logDetailsHeight").map(|v| v.max(0.0));
@@ -337,7 +356,6 @@ impl Settings {
         s.follow_file = b("followFile").unwrap_or(false);
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
-        s.terminal_under_diff = b("terminalUnderDiff").unwrap_or(true);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
@@ -391,10 +409,16 @@ impl Settings {
         put("foldContext", self.fold_context.to_string());
         put("ignoreWhitespace", self.ignore_whitespace.to_string());
         put("flatList", self.flat_list.to_string());
-        put("sidebarWidth", self.sidebar_width.to_string());
-        put("listWidth", self.list_width.to_string());
-        put("terminalHeight", self.terminal_height.to_string());
+        put("layout", self.layout.key().to_string());
+        for key in SizeKey::ALL {
+            put(key.name(), self.sizes.get(key).to_string());
+        }
+        put("sidebarVisible", self.sidebar_visible.to_string());
+        put("listVisible", self.list_visible.to_string());
+        put("viewerVisible", self.viewer_visible.to_string());
         put("commitBoxHeight", self.commit_box_height.to_string());
+        put("commitBoxWidth", self.commit_box_width.to_string());
+        put("logDetailsWidth", self.log_details_width.to_string());
         if let Some(v) = self.projects_height {
             put("projectsHeight", v.to_string());
         }
@@ -414,7 +438,6 @@ impl Settings {
         put("followFile", self.follow_file.to_string());
         put("showIgnoredFiles", self.show_ignored_files.to_string());
         put("useStagingArea", self.use_staging_area.to_string());
-        put("terminalUnderDiff", self.terminal_under_diff.to_string());
         put("terminalVisible", self.terminal_visible.to_string());
         put("checkUpdates", self.check_updates.to_string());
         if let Some(v) = &self.skipped_update {
@@ -600,23 +623,42 @@ mod tests {
         assert_eq!(t.scheme, "dracula");
     }
 
-    /// The terminals sit under the diff unless full width was picked (#38). That reaches whoever updates because a save
-    /// writes only what changed: an earlier version wrote the key only once a placement was picked.
+    /// The floor plan starts where the terminals were (#43): under the diff is the standard plan, full width the one
+    /// with the terminals across the bottom. The old key stays for an older version to read.
     #[test]
-    fn the_terminals_sit_under_the_diff_unless_full_width_was_picked() {
+    fn the_layout_starts_where_the_terminals_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        assert_eq!(Settings::load(&file).layout, Preset::Standard);
+        std::fs::write(&file, "terminalUnderDiff=false\n").unwrap();
+        let mut s = Settings::load(&file);
+        assert_eq!(s.layout, Preset::TerminalBottom);
+        std::fs::write(&file, "terminalUnderDiff=true\n").unwrap();
+        assert_eq!(Settings::load(&file).layout, Preset::Standard);
+        std::fs::write(&file, "terminalUnderDiff=false\n").unwrap();
+        s.layout = Preset::TerminalRight;
+        s.save();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("terminalUnderDiff=false"), "{text}");
+        assert_eq!(Settings::load(&file).layout, Preset::TerminalRight);
+    }
+
+    /// What shows and how long each part is come back, each length within its range.
+    #[test]
+    fn what_shows_and_the_lengths_are_kept() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.ini");
         let mut s = Settings::load(&file);
-        assert!(s.terminal_under_diff);
-        s.font_size = 14.0;
+        assert!(s.sidebar_visible && s.list_visible && s.viewer_visible);
+        s.viewer_visible = false;
+        s.sizes.terminal_width = 520.0;
+        s.sizes.sidebar_width = 9000.0;
         s.save();
-        let text = std::fs::read_to_string(&file).unwrap();
-        assert!(!text.contains("terminalUnderDiff"), "{text}");
-        s.terminal_under_diff = false;
-        s.save();
-        assert!(!Settings::load(&file).terminal_under_diff);
-        std::fs::write(&file, "terminalUnderDiff=true\n").unwrap();
-        assert!(Settings::load(&file).terminal_under_diff);
+        let back = Settings::load(&file);
+        assert!(!back.viewer_visible);
+        assert_eq!(back.sizes.terminal_width, 520.0);
+        assert_eq!(back.sizes.sidebar_width, SizeKey::SidebarWidth.range().1);
+        assert_eq!(back.sizes.list_width, SizeKey::ListWidth.default_value());
     }
 
     /// Edited by hand and saved by Notepad as UTF-8 with a byte order mark.

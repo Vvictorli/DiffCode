@@ -1024,13 +1024,9 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
             if let Some(d) = stepper(ui, Id::new("set-terminal"), r, &points(app.settings.terminal_font_size), &l("Smaller", "减小"), &l("Larger", "增大")) {
                 app.change_terminal_font_size(d);
             }
-            let r = row(ui, &mut y, &l("Terminal spans", "终端位置"));
-            let titles = vec![l("Full width", "整个窗口宽"), l("Under the diff", "只在 diff 下方")];
-            let current = usize::from(app.settings.terminal_under_diff);
-            if let Some(i) = segmented(ui, Id::new("set-terminal-place"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
-                app.set_terminal_under_diff(i == 1);
-            }
         }
+        let r = row(ui, &mut y, &l("Layout", "布局"));
+        super::layout_switches::settings_choices(app, ui, r.right(), r.center().y);
         // The title is longer than most: it takes the room the stepper leaves.
         let r = row(ui, &mut y, "");
         ui.label(Rect::new(r.x, r.y, r.w - t.s(124.0), r.h), &l("Lines kept around changes when collapsed", "折叠时变更前后保留的行数"), t.font(13.0), t.text2);

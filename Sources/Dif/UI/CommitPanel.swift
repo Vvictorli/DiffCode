@@ -41,8 +41,13 @@ struct CommitPanel: View {
     @Bindable var project: Project
     /// The height of the whole Changes column, so the box never squeezes the list out.
     var columnHeight: CGFloat
+    /// The list lies across the window (#43): the box stands at its right, as tall as the list, `rowWidth` being the
+    /// list's whole width.
+    var across = false
+    var rowWidth: CGFloat = 0
     @Environment(AppStore.self) private var store
     @State private var editing = false
+    @State private var widthStart: Double?
 
     var body: some View {
         @Bindable var settings = store.settings
@@ -61,9 +66,7 @@ struct CommitPanel: View {
             && !project.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // The list keeps at least a few rows.
         let ceiling = max(Settings.commitBoxRange.lowerBound, min(Settings.commitBoxRange.upperBound, Double(columnHeight) - 220))
-        VStack(alignment: .leading, spacing: 0) {
-            HorizontalResizeHandle(height: $settings.commitBoxHeight, range: Settings.commitBoxRange.lowerBound...ceiling, onEnd: { settings.save() })
-            VStack(alignment: .leading, spacing: 7) {
+        let inner = VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
                     Text(merging ? (staging ? L("Finishing the merge: what is staged", "完成合并：提交暂存区里的内容")
                                             : L("Finishing the merge: what it brought, plus the ticked files", "完成合并：合并带来的改动，加上勾选的文件"))
@@ -101,7 +104,8 @@ struct CommitPanel: View {
                         .padding(.top, 4)
                         .padding(.bottom, 6)
                 }
-                .frame(height: min(settings.commitBoxHeight, ceiling))
+                .frame(height: across ? nil : min(settings.commitBoxHeight, ceiling))
+                .frame(maxHeight: across ? .infinity : nil)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.difChip))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -114,8 +118,31 @@ struct CommitPanel: View {
             .padding(.horizontal, 10)
             .padding(.top, 7)
             .padding(.bottom, 10)
+        if across {
+            // Beside the list: the line at its left sets its width, and it keeps the list a few hundred points.
+            let most = max(CommitPanel.leastWidth, Double(rowWidth) - 300)
+            HStack(spacing: 0) {
+                DividerGrip(axis: .columns) { translation in
+                    guard let translation else {
+                        if widthStart != nil { settings.save() }
+                        widthStart = nil
+                        return
+                    }
+                    let base = widthStart ?? min(most, max(CommitPanel.leastWidth, settings.commitBoxWidth))
+                    if widthStart == nil { widthStart = base }
+                    settings.commitBoxWidth = min(most, max(CommitPanel.leastWidth, base - Double(translation))).rounded()
+                }
+                inner.frame(width: min(most, max(CommitPanel.leastWidth, settings.commitBoxWidth)))
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                HorizontalResizeHandle(height: $settings.commitBoxHeight, range: Settings.commitBoxRange.lowerBound...ceiling, onEnd: { settings.save() })
+                inner
+            }
         }
     }
+
+    static let leastWidth: Double = 260
 
     /// "3 files staged": what Commit takes in the staging-area mode (#35).
     private func stagedSummary(_ count: Int) -> String {

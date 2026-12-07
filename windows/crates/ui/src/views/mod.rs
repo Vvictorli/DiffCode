@@ -1,7 +1,7 @@
 //! Every view, as functions that draw the app state and change it directly.
 //!
-//! The window: the sidebar (projects over the file tree), the project panel (Changes or Log), and the viewer. Over
-//! them, in layers: popups, menus, the toast.
+//! The window: the sidebar (projects over the file tree), the project panel (Changes or Log), the viewer and the
+//! terminals, placed by the floor plan picked (#43). Over them, in layers: popups, menus, the toast.
 
 mod caption;
 pub mod components;
@@ -11,6 +11,7 @@ mod git_graph;
 mod menu;
 mod popups;
 mod group_panel;
+mod layout_switches;
 mod project_panel;
 mod commit_panel;
 mod sidebar;
@@ -19,10 +20,9 @@ mod viewer_panel;
 
 pub use components::ViewState;
 
-use crate::app::project::ProjectId;
-use crate::app::settings::{self, Settings};
 use crate::app::App;
 use crate::geom::{Color, Rect, Size};
+use crate::layout::{self, Axis, Region};
 use crate::paint::{Overflow, Weight};
 use crate::platform::Platform;
 use crate::ui::{layer, Align, Id, Ui};
@@ -33,6 +33,7 @@ pub const LIST_RANGE: (f32, f32) = (236.0, 620.0);
 
 pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     let mut vs = std::mem::take(&mut app.views);
+    layout_switches::picker_keys(app, ui);
     menu::menu_keys(app, ui);
     let t = ui.theme;
     let bounds = ui.bounds();
@@ -44,66 +45,51 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
         ui.window_drag_area(Rect::new(0.0, 0.0, bounds.w, caption::bar_height(ui)));
     }
 
-    let mut area = bounds;
-    let mut splitters: Vec<(Id, Rect, Which)> = Vec::new();
-    // The terminals run the full width of the window, under the sidebar too; or under the diff only (#38), so the
-    // sidebar and the list run to the bottom of the window.
-    let terminal = app.current_project().map(|p| p.id).filter(|_| app.terminals.visible && !app.git_missing);
-    let under_diff = app.settings.terminal_under_diff;
-    match terminal {
-        Some(project) if !under_diff => terminal_area(app, ui, platform, &mut area, project, &mut splitters),
-        Some(_) => {}
-        None => app.terminals.pane_rects.clear(),
+    // The parts that show, where the floor plan puts them (#43).
+    let preset = app.settings.layout;
+    let layout = layout::solve(preset, &app.shown_regions(), bounds, &app.settings.sizes);
+    let project = app.current_project().map(|p| p.id);
+    if layout.rect(Region::Terminal).is_none() {
+        app.terminals.pane_rects.clear();
     }
-    if app.sidebar_visible {
-        let max = (area.w - 360.0).max(settings::SIDEBAR_RANGE.0);
-        let w = app.settings.sidebar_width.clamp(settings::SIDEBAR_RANGE.0, settings::SIDEBAR_RANGE.1.min(max));
-        let side = area.take_left(w);
-        sidebar::sidebar(app, &mut vs, ui, platform, side);
-        ui.vline(area.x, area.y, area.h, t.border);
-        area.take_left(1.0);
-        splitters.push((Id::new("split-sidebar"), Rect::new(area.x - 4.0, area.y, 7.0, area.h), Which::Sidebar));
-    }
-    if app.git_missing {
-        sidebar::git_missing(app, ui, area);
-    } else if app.current_project().is_some() {
-        if app.list_visible {
-            let max = (area.w - 280.0).max(LIST_RANGE.0);
-            let w = app.settings.list_width.clamp(LIST_RANGE.0, LIST_RANGE.1.min(max));
-            let list = area.take_left(w);
-            match app.group_in_view() {
-                Some(folder) => group_panel::group_panel(app, &mut vs, ui, platform, folder, list),
-                None => project_panel::project_panel(app, &mut vs, ui, platform, list),
+    for (region, rect) in layout.rects.clone() {
+        match region {
+            Region::Sidebar => sidebar::sidebar(app, &mut vs, ui, platform, rect),
+            Region::List => match app.group_in_view() {
+                Some(folder) => group_panel::group_panel(app, &mut vs, ui, platform, folder, rect),
+                None => project_panel::project_panel(app, &mut vs, ui, platform, rect),
+            },
+            Region::Viewer if app.git_missing => sidebar::git_missing(app, ui, rect),
+            Region::Viewer if project.is_some() => viewer_panel::viewer_panel(app, &mut vs, ui, platform, rect),
+            Region::Viewer => sidebar::welcome(app, ui, platform, rect),
+            Region::Terminal => {
+                if let Some(project) = project {
+                    terminal_panel::terminal_panel(app, ui, platform, rect, project, preset.terminal_column(), layout.at_top(Region::Terminal));
+                }
             }
-            ui.vline(area.x, area.y, area.h, t.border);
-            area.take_left(1.0);
-            splitters.push((Id::new("split-list"), Rect::new(area.x - 4.0, area.y, 7.0, area.h), Which::List));
         }
-        if let Some(project) = terminal.filter(|_| under_diff) {
-            terminal_area(app, ui, platform, &mut area, project, &mut splitters);
-        }
-        viewer_panel::viewer_panel(app, &mut vs, ui, platform, area);
-    } else {
-        sidebar::welcome(app, ui, platform, area);
+    }
+    for d in &layout.dividers {
+        ui.fill(d.line, t.border);
     }
 
-    // Over the panels' edges, so a drag there resizes rather than selects.
-    for (id, rect, which) in splitters {
-        let s: &mut Settings = &mut app.settings;
-        let (value, lo, hi, vertical, sign) = match which {
-            Which::Sidebar => (&mut s.sidebar_width, settings::SIDEBAR_RANGE.0, settings::SIDEBAR_RANGE.1, true, 1.0),
-            Which::List => (&mut s.list_width, LIST_RANGE.0, LIST_RANGE.1, true, 1.0),
-            Which::Terminal(ceiling) => {
-                s.terminal_height = s.terminal_height.clamp(TERMINAL_MIN, ceiling);
-                (&mut s.terminal_height, TERMINAL_MIN, ceiling, false, -1.0)
-            }
-        };
-        if splitter(ui, id, rect, vertical, value, lo, hi, sign) {
+    // Over the panels' edges, so a drag there resizes rather than selects. The drag starts from the length on screen,
+    // which a small window may have made shorter than the one kept.
+    for d in layout.dividers.clone() {
+        let vertical = d.axis == Axis::Row;
+        let rect = if vertical { Rect::new(d.line.x - 3.0, d.line.y, 7.0, d.line.h) } else { Rect::new(d.line.x, d.line.y - 3.0, d.line.w, 7.0) };
+        let mut value = d.length;
+        let done = splitter(ui, Id::new("split").with(d.key.name()), rect, vertical, &mut value, d.least, d.most, d.sign);
+        if (value - d.length).abs() >= 0.5 {
+            *app.settings.sizes.get_mut(d.key) = value;
+        }
+        if done {
             app.settings.save();
         }
     }
 
     popups::popups(app, &mut vs, ui, platform);
+    layout_switches::picker(app, ui);
     menu::menu(app, ui);
     if caption {
         caption::caption_buttons(app, ui, platform);
@@ -127,30 +113,6 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     vs.end_frame();
     app.views = vs;
 }
-
-/// Takes the terminals' panel off the bottom of `area`, the whole window or the diff's column, with the line over it
-/// and the splitter that resizes it.
-fn terminal_area(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: &mut Rect, project: ProjectId, splitters: &mut Vec<(Id, Rect, Which)>) {
-    // They may take most of the height, but always leave the diff a strip to live in.
-    let ceiling = (area.h - 200.0).max(TERMINAL_MIN);
-    let h = app.settings.terminal_height.clamp(TERMINAL_MIN, ceiling);
-    let panel = area.take_bottom(h);
-    let border = ui.theme.border;
-    ui.hline(area.x, panel.y - 1.0, area.w, border);
-    area.h -= 1.0;
-    terminal_panel::terminal_panel(app, ui, platform, panel, project);
-    splitters.push((Id::new("split-terminal"), Rect::new(area.x, panel.y - 4.0, area.w, 7.0), Which::Terminal(ceiling)));
-}
-
-enum Which {
-    Sidebar,
-    List,
-    /// The terminals' top edge, with the most height they may take.
-    Terminal(f32),
-}
-
-/// Least height of the terminal panel.
-const TERMINAL_MIN: f32 = 120.0;
 
 /// The capsule at the bottom. Only a toast with a button takes clicks; a plain one never gets in the way.
 fn toast(app: &mut App, ui: &mut Ui) {

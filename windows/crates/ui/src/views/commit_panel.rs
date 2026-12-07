@@ -60,6 +60,9 @@ fn summary(app: &App, id: ProjectId) -> Option<Summary> {
     Some(Summary { included, staging, partial, added, deleted, operation, amend, can_commit, warning })
 }
 
+/// The narrowest the commit box gets beside the list (#43).
+pub const LEAST_WIDTH: f32 = 260.0;
+
 fn ceiling(column_h: f32) -> f32 {
     COMMIT_BOX_RANGE.0.max(COMMIT_BOX_RANGE.1.min(column_h - 220.0))
 }
@@ -72,7 +75,10 @@ pub fn height(app: &App, ui: &mut Ui, id: ProjectId, column_h: f32) -> f32 {
     t.s(7.0) + t.s(16.0) + if warning { t.s(7.0) + t.s(30.0) } else { 0.0 } + t.s(7.0) + box_h + t.s(10.0)
 }
 
-pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, id: ProjectId, rect: Rect, column_h: f32) {
+/// The commit box in `rect`, under the list (`column_h` being the list's whole height); or with `across` the list's whole
+/// width, at its right, as tall as it (#43).
+#[allow(clippy::too_many_arguments)]
+pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, id: ProjectId, rect: Rect, column_h: f32, across: Option<f32>) {
     let t = ui.theme;
     let Some(s) = summary(app, id) else { return };
     let Some(p) = app.project(id) else { return };
@@ -85,7 +91,11 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     let has_message = !p.commit_message.text.trim().is_empty();
     let last = p.last_commit.as_ref().map(|c| (c.hash.chars().take(7).collect::<String>(), c.amended.is_some()));
 
-    ui.hline(rect.x, rect.y, rect.w, t.hairline);
+    if across.is_some() {
+        ui.vline(rect.x, rect.y, rect.h, t.hairline);
+    } else {
+        ui.hline(rect.x, rect.y, rect.w, t.hairline);
+    }
     let inner = rect.inset_by(t.s(10.0), t.s(7.0), t.s(10.0), t.s(10.0));
     let mut y = inner.y;
 
@@ -140,7 +150,7 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     }
 
     // The message box, with the buttons inside it under the text.
-    let box_h = app.settings.commit_box_height.min(ceiling(column_h));
+    let box_h = if across.is_some() { inner.bottom() - y } else { app.settings.commit_box_height.min(ceiling(column_h)) };
     let b = Rect::new(inner.x, y, inner.w, box_h.min(inner.bottom() - y).max(t.s(40.0)));
     let editing = ui.has_focus(ids::commit_message());
     let back = ui.interact(Id::new("commit-box"), b);
@@ -289,6 +299,19 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
         app.commit_current(false);
     }
 
+    // Beside the list, the line at its left sets its width, and it keeps the list a few hundred points.
+    if let Some(row_w) = across {
+        let most = (row_w - 300.0).max(LEAST_WIDTH);
+        let mut w = rect.w;
+        let grip = Rect::new(rect.x - 3.0, rect.y, 7.0, rect.h);
+        if splitter(ui, Id::new("split-commit-width"), grip, true, &mut w, LEAST_WIDTH, most, -1.0) {
+            app.settings.save();
+        }
+        if (w - rect.w).abs() >= 0.5 {
+            app.settings.commit_box_width = w;
+        }
+        return;
+    }
     // The line above the panel is the divider: dragging it up gives the message more room.
     let mut h = app.settings.commit_box_height;
     let grip = Rect::new(rect.x, rect.y - 3.0, rect.w, 7.0);

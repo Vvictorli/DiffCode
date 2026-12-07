@@ -15,6 +15,7 @@ use crate::core::util::{date_time_text, relative_text};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
 use crate::input::{Event, Key};
+use crate::layout::Region;
 use crate::markdown::view::MdAction;
 use crate::markdown::MarkdownMode;
 use crate::paint::{ImageSource, Overflow, TextStyle, Weight};
@@ -221,8 +222,10 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let t = ui.theme;
     let cy = rect.center().y;
     let size = Size::new(t.s(26.0), t.s(24.0));
-    // The window's caption buttons take the right end of the bar when there is no system title bar.
-    let mut right = rect.right() - if app.caption_width > 0.0 { app.caption_width + t.s(6.0) } else { t.s(10.0) };
+    // The window's caption buttons take the right end of the bar when there is no system title bar, if this header
+    // reaches the window's top right corner (#43).
+    let caption = if app.is_top_right(Region::Viewer) { app.caption_width } else { 0.0 };
+    let mut right = rect.right() - if caption > 0.0 { caption + t.s(6.0) } else { t.s(10.0) };
     let has_request = app.viewer.request.is_some();
     let is_text = app.viewer.is_text_document();
     let is_diff = is_text && app.viewer.document().is_some_and(|d| !d.is_plain_file);
@@ -244,41 +247,10 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     // The switches for the terminal and for find keep a short name beside them, and go after that (their
     // shortcuts and the sidebar's terminal button stay).
     let essential = |right: f32, count: f32| right - count * (size.w + t.s(2.0)) - t.s(11.0) >= rect.x + t.s(100.0);
-    // The switches for what the window shows besides the diff, in the order it lies (from the right: the terminals,
-    // the list, the sidebar). Each lights up while its part shows.
-    // The terminals' switch: lit while they show, with a dot when one rang while they were hidden.
-    if app.has_terminal() && essential(right, 1.0) {
-        let visible = app.terminals.visible;
-        let tip = if visible { l("Hide Terminal (Alt+F12)", "隐藏终端 (Alt+F12)") } else { l("Show Terminal (Alt+F12)", "显示终端 (Alt+F12)") };
-        let r = next(&mut right);
-        if icon_button(ui, Id::new("viewer-terminal"), r, Icon::WindowConsole, &tip, true, visible).clicked {
-            app.toggle_terminal();
-        }
-        if !visible && app.terminals.needs_attention(id) {
-            let d = 6.0;
-            let color = Color::hex(if t.dark { 0xFF9F0A } else { 0xFF9500 });
-            ui.painter.fill_ellipse(Point::new(r.right() - 3.0 - d / 2.0, r.y + 3.0 + d / 2.0), d / 2.0, d / 2.0, color);
-        }
-    }
-    if essential(right, 1.0) {
-        let visible = app.list_visible;
-        let log = app.project(id).is_some_and(|p| p.tab == ProjectTab::Log);
-        let tip = match (visible, log) {
-            (true, false) => l("Hide Changes", "隐藏变更列表"),
-            (true, true) => l("Hide Log", "隐藏提交历史"),
-            (false, false) => l("Show Changes", "显示变更列表"),
-            (false, true) => l("Show Log", "显示提交历史"),
-        };
-        if icon_button(ui, Id::new("viewer-list"), next(&mut right), Icon::TextBulletListSquare, &tip, true, visible).clicked {
-            app.toggle_list();
-        }
-    }
-    if essential(right, 1.0) {
-        let visible = app.sidebar_visible;
-        let tip = if visible { l("Hide Sidebar", "隐藏侧边栏") } else { l("Show Sidebar", "显示侧边栏") };
-        if icon_button(ui, Id::new("viewer-sidebar"), next(&mut right), Icon::PanelLeft, &tip, true, visible).clicked {
-            app.toggle_sidebar();
-        }
+    // What the window shows, and the floor plan it lies by (#43): here while the viewer shows. It stays, since it is
+    // what makes room.
+    if app.hosts_switches(Region::Viewer) {
+        right = super::layout_switches::button(app, ui, right, cy);
         if has_request && essential(right, 1.0) {
             divider(ui, &mut right);
         }

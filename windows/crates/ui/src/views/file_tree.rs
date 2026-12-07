@@ -107,7 +107,7 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
 
     let Some(p) = app.project(id) else { return };
     let deepest = rows.iter().map(|r| r.depth).max().unwrap_or(0).max(1) as f32;
-    let indent = t.s(12.0).min((app.settings.sidebar_width * 0.3 / deepest).floor().max(5.0));
+    let indent = t.s(12.0).min((app.settings.sizes.sidebar_width * 0.3 / deepest).floor().max(5.0));
     let selected = p.tree_selected_id.clone();
     let guide = if filtering { None } else { active_guide(&rows, selected.as_deref()) };
     let on_screen = app.viewer.request.as_ref().filter(|r| r.root == p.url).map(|r| TreeRow::file_id(&r.path));

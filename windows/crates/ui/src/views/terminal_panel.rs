@@ -1,4 +1,4 @@
-//! The terminals along the bottom of the window: the current project's shells side by side, each under a header.
+//! The terminals: the current project's shells side by side (or stacked, in a column), each under a header.
 //!
 //! The screen is drawn cell by cell from alacritty_terminal's grid: plain ASCII in runs, anything wider or from
 //! another face one character at a time at its own column, so the columns stay true whatever the font falls back to.
@@ -24,6 +24,8 @@ use crate::widgets::icon_button;
 
 /// Narrowest a terminal gets when the one beside it is widened.
 pub const MIN_PANE_W: f32 = 180.0;
+/// Shortest a terminal gets when the one above or under it is made taller.
+pub const MIN_PANE_H: f32 = 120.0;
 
 const MOUSE_MODES: TermMode = TermMode::MOUSE_REPORT_CLICK.union(TermMode::MOUSE_DRAG).union(TermMode::MOUSE_MOTION);
 
@@ -35,49 +37,106 @@ fn orange(ui: &Ui) -> Color {
     Color::hex(if ui.theme.dark { 0xFF9F0A } else { 0xFF9500 })
 }
 
-pub fn terminal_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, project: ProjectId) {
+/// The current project's terminals in `rect`: side by side, or one above another when they stand in a tall, narrow
+/// column (`column`, #43). With `at_top` the panel's top edge is the window's: it has a header in the top bar's row,
+/// as the other parts do, holding its buttons (and the switches when it is the top right part).
+#[allow(clippy::too_many_arguments)]
+pub fn terminal_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, project: ProjectId, column: bool, at_top: bool) {
     let t = ui.theme;
     ui.fill(rect, t.window);
     ui.block(Id::new("terminal-panel"), rect);
     app.terminals.pane_rects.clear();
+    let mut body = rect;
+    if at_top {
+        let h = super::caption::bar_height(ui);
+        let header = Rect::new(rect.x, rect.y, rect.w, h);
+        ui.fill(header, t.panel);
+        ui.hline(rect.x, header.bottom(), rect.w, t.hairline);
+        body = Rect::new(rect.x, header.bottom() + 1.0, rect.w, (rect.h - h - 1.0).max(0.0));
+        panel_header(app, ui, header, project, column);
+    }
     let panes: Vec<(SessionId, f32)> = app.terminals.for_project(project).map(|s| (s.id, s.weight)).collect();
     if panes.is_empty() {
-        empty(app, ui, rect, project);
+        empty(app, ui, body, project);
     } else {
         let n = panes.len();
-        let available = (rect.w - (n - 1) as f32).max(0.0);
+        let length = if column { body.h } else { body.w };
+        let available = (length - (n - 1) as f32).max(0.0);
         let total: f32 = panes.iter().map(|p| p.1).sum::<f32>().max(0.001);
         let per_weight = available / total;
-        let mut x = rect.x;
+        let mut at = if column { body.y } else { body.x };
+        let end = if column { body.bottom() } else { body.right() };
         let mut dividers = Vec::new();
         for (i, (id, weight)) in panes.iter().enumerate() {
             let last = i == n - 1;
-            let w = if last { rect.right() - x } else { (weight * per_weight).floor() };
-            pane(app, ui, platform, Rect::new(x, rect.y, w.max(0.0), rect.h), *id, project, last);
-            x += w;
+            let len = if last { end - at } else { (weight * per_weight).floor() };
+            let pane_rect = if column { Rect::new(body.x, at, body.w, len.max(0.0)) } else { Rect::new(at, body.y, len.max(0.0), body.h) };
+            // Without a header of its own, the panel's buttons sit in the first pane's header when the panes stack, and
+            // in the last one's when they stand side by side.
+            let holds_buttons = !at_top && if column { i == 0 } else { last };
+            pane(app, ui, platform, pane_rect, *id, project, holds_buttons);
+            at += len;
             if !last {
-                ui.vline(x, rect.y, rect.h, t.border);
-                dividers.push((x, *id, panes[i + 1].0));
-                x += 1.0;
+                if column {
+                    ui.hline(body.x, at, body.w, t.border);
+                } else {
+                    ui.vline(at, body.y, body.h, t.border);
+                }
+                dividers.push((at, *id, panes[i + 1].0));
+                at += 1.0;
             }
         }
         // After the panes, so the strip either side of a line drags rather than selects.
-        for (x, left, right) in dividers {
-            divider(app, ui, Rect::new(x - 3.0, rect.y, 7.0, rect.h), left, right, per_weight);
+        for (at, first, second) in dividers {
+            let strip = if column { Rect::new(body.x, at - 3.0, body.w, 7.0) } else { Rect::new(at - 3.0, body.y, 7.0, body.h) };
+            divider(app, ui, strip, first, second, per_weight, column);
         }
     }
 
+    if !at_top {
+        let b = t.s(22.0);
+        let y = rect.y + ((header_h(ui) - b) / 2.0).round();
+        buttons(app, ui, rect.right() - t.s(6.0), y, project, column);
+    }
+}
+
+/// New Terminal and Hide, ending at `right`; returns where they begin.
+fn buttons(app: &mut App, ui: &mut Ui, right: f32, y: f32, project: ProjectId, column: bool) -> f32 {
+    let t = ui.theme;
     let b = t.s(22.0);
-    let y = rect.y + ((header_h(ui) - b) / 2.0).round();
-    let hide = Rect::new(rect.right() - t.s(6.0) - b, y, b, b);
+    let hide = Rect::new(right - b, y, b, b);
     let add = hide.offset(-(b + t.s(2.0)), 0.0);
     if icon_button(ui, Id::new("terminal-new"), add, Icon::Add, &l("New Terminal (Ctrl+Shift+T)", "新建终端 (Ctrl+Shift+T)"), true, false).clicked {
         app.open_terminal(project, None);
     }
-    if icon_button(ui, Id::new("terminal-hide"), hide, Icon::ChevronDown, &l("Hide Terminal (Alt+F12)", "隐藏终端 (Alt+F12)"), true, false)
-        .clicked
-    {
-        app.hide_terminal();
+    let icon = if column { Icon::ChevronRight } else { Icon::ChevronDown };
+    if icon_button(ui, Id::new("terminal-hide"), hide, icon, &l("Hide Terminal (Alt+F12)", "隐藏终端 (Alt+F12)"), true, false).clicked {
+        app.hide_terminals();
+    }
+    add.x
+}
+
+/// In the top bar's row: the panel's name and buttons, and the layout button when this is the top right part; a narrow
+/// column drops the name.
+fn panel_header(app: &mut App, ui: &mut Ui, header: Rect, project: ProjectId, column: bool) {
+    use crate::layout::Region;
+    let t = ui.theme;
+    let cy = header.center().y;
+    let caption = if app.is_top_right(Region::Terminal) { app.caption_width } else { 0.0 };
+    let mut right = header.right() - if caption > 0.0 { caption + t.s(6.0) } else { t.s(10.0) };
+    let title = l("Terminal", "终端");
+    let font = t.font_w(12.0, Weight::Semibold);
+    let title_w = ui.text_width(&title, font).ceil();
+    let left = header.x + t.s(14.0);
+    if app.hosts_switches(Region::Terminal) {
+        right = super::layout_switches::button(app, ui, right, cy);
+        right -= t.s(5.0);
+        ui.vline(right, cy - t.s(7.0), t.s(14.0), t.hairline);
+        right -= t.s(6.0);
+    }
+    let start = buttons(app, ui, right, cy - t.s(11.0), project, column);
+    if start - left >= title_w + t.s(8.0) {
+        ui.label_with(Rect::new(left, header.y, title_w + 1.0, header.h), &title, font, t.text2, Align::Left, Overflow::Clip);
     }
 }
 
@@ -119,12 +178,12 @@ fn empty(app: &mut App, ui: &mut Ui, rect: Rect, project: ProjectId) {
     }
 }
 
-/// The line between two terminals: dragging it moves width from one to the other.
-fn divider(app: &mut App, ui: &mut Ui, rect: Rect, left: SessionId, right: SessionId, per_weight: f32) {
+/// The line between two terminals: dragging it moves room from one to the other, width side by side, height stacked.
+fn divider(app: &mut App, ui: &mut Ui, rect: Rect, left: SessionId, right: SessionId, per_weight: f32, column: bool) {
     let id = Id::new("terminal-divider").with(left);
     let r = ui.interact(id, rect);
     if r.hovered || r.dragging {
-        ui.set_cursor(CursorIcon::ResizeHorizontal);
+        ui.set_cursor(if column { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal });
     }
     let (Some(lw), Some(rw)) = (app.terminals.session(left).map(|s| s.weight), app.terminals.session(right).map(|s| s.weight)) else {
         return;
@@ -140,11 +199,12 @@ fn divider(app: &mut App, ui: &mut Ui, rect: Rect, left: SessionId, right: Sessi
         _ => lw,
     };
     let sum = lw + rw;
-    let floor = MIN_PANE_W / per_weight;
+    let floor = if column { MIN_PANE_H } else { MIN_PANE_W } / per_weight;
     if sum <= floor * 2.0 {
         return;
     }
-    let moved = start + (ui.mouse().x - ui.press_pos().x) / per_weight;
+    let moved_by = if column { ui.mouse().y - ui.press_pos().y } else { ui.mouse().x - ui.press_pos().x };
+    let moved = start + moved_by / per_weight;
     let clamped = moved.clamp(floor, sum - floor);
     if let Some(s) = app.terminals.session_mut(left) {
         s.weight = clamped;
@@ -163,17 +223,17 @@ fn cell_size(ui: &Ui, font: Font) -> Size {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pane(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, id: SessionId, project: ProjectId, last: bool) {
+fn pane(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, id: SessionId, project: ProjectId, holds_buttons: bool) {
     let tid = ids::terminal(id);
     let focused = ui.has_focus(tid) || app.focus == Some(tid);
     let header = Rect::new(rect.x, rect.y, rect.w, header_h(ui));
     let body = Rect::new(rect.x, header.bottom(), rect.w, (rect.h - header.h).max(0.0));
-    pane_header(app, ui, platform, header, id, project, focused, last);
+    pane_header(app, ui, platform, header, id, project, focused, holds_buttons);
     pane_body(app, ui, platform, body, id, project, focused);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: Rect, id: SessionId, project: ProjectId, focused: bool, last: bool) {
+fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: Rect, id: SessionId, project: ProjectId, focused: bool, holds_buttons: bool) {
     let t = ui.theme;
     let hid = Id::new("terminal-header").with(id);
     let close_id = Id::new("terminal-close").with(id);
@@ -200,8 +260,8 @@ fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: 
     };
 
     let cy = header.center().y;
-    // The last header shares its right end with the panel's own buttons.
-    let trailing = if last { t.s(26.0) * 2.0 + t.s(12.0) } else { t.s(6.0) };
+    // A pane's header may share its right end with the panel's own buttons.
+    let trailing = if holds_buttons { t.s(26.0) * 2.0 + t.s(12.0) } else { t.s(6.0) };
     let close_w = t.s(18.0);
     let close = Rect::new(header.right() - trailing - close_w, cy - close_w / 2.0, close_w, close_w);
     let limit = close.x - t.s(4.0);

@@ -13,8 +13,17 @@ struct SidebarView: View {
     var body: some View {
         GeometryReader { proxy in
             VStack(spacing: 0) {
-                // Clear space for the traffic lights; still draggable.
-                WindowDragArea().frame(height: store.titlebarHeight)
+                // Clear space for the traffic lights; still draggable. The layout button comes here when the sidebar is
+                // the top right part (#43).
+                WindowDragArea()
+                    .frame(height: store.titlebarHeight)
+                    .overlay(alignment: .trailing) {
+                        if store.hostsSwitches(.sidebar) {
+                            LayoutSwitches()
+                                .padding(.leading, store.isFullScreen ? 8 : 78)
+                                .padding(.trailing, 8)
+                        }
+                    }
 
                 HStack {
                     SectionLabel(text: L("Projects", "项目"))

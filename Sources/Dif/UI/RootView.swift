@@ -5,57 +5,20 @@ struct RootView: View {
     @Environment(AppStore.self) private var store
     @State private var dropTargeted = false
 
+    /// Where the viewer was when it last showed. Hidden (#43), it stays that big out of sight, so its canvas keeps its
+    /// lines laid out and its place in the file, and comes back as it went.
+    @State private var viewerFrame = CGRect(x: 0, y: 0, width: 800, height: 600)
+
     var body: some View {
-        @Bindable var settings = store.settings
         ZStack(alignment: .top) {
             GeometryReader { proxy in
-                VStack(spacing: 0) {
-                    HStack(alignment: .top, spacing: 0) {
-                        if store.sidebarVisible {
-                            SidebarView()
-                                .frame(width: settings.sidebarWidth)
-                                .transition(.move(edge: .leading))
-                            ResizeHandle(width: $settings.sidebarWidth, range: Settings.sidebarRange, onEnd: { settings.save() })
-                        }
-                        if store.gitMissing {
-                            GitMissingView()
-                        } else if let project = store.currentProject {
-                            if project.needsAccess {
-                                mainColumn(height: proxy.size.height) { AccessNeededView(project: project) }
-                            } else {
-                                if store.listVisible {
-                                    Group {
-                                        if let folder = store.groupInView {
-                                            GroupPanel(folder: folder)
-                                        } else {
-                                            ProjectPanel(project: project)
-                                        }
-                                    }
-                                    .frame(width: settings.listWidth)
-                                    ResizeHandle(width: $settings.listWidth, range: 236...620, onEnd: { settings.save() })
-                                }
-                                mainColumn(height: proxy.size.height) { ViewerPanel(project: project) }
-                            }
-                        } else {
-                            WelcomeView()
-                        }
+                let bounds = CGRect(origin: .zero, size: proxy.size)
+                let layout = WindowLayout.solve(store.settings.layout, shown: store.shownRegions, in: bounds,
+                                                sizes: store.settings.layoutSizes)
+                parts(layout, bounds: bounds)
+                    .onChange(of: layout.rect(.viewer)) { _, rect in
+                        if let rect { viewerFrame = rect }
                     }
-                    // Never taller than the terminals leave room for, nor wider than the window. Whatever cannot
-                    // shrink that far is cut at the bottom or the right, rather than pushing the terminals off the
-                    // window or sideways, and the other columns down from the top.
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
-                    .clipped()
-                    // The terminals run the full width of the window, under the sidebar too, unless they sit under
-                    // the diff only (see mainColumn).
-                    if !settings.terminalUnderDiff, let project = store.currentProject, store.terminals.isVisible {
-                        // They may take most of the window, but always leave the columns above what they cannot do
-                        // without: the sidebar's least is the most of them, and the diff gets a strip as wide.
-                        let ceiling = max(120, Double(proxy.size.height - SidebarView.minimumHeight(titlebar: store.titlebarHeight)) - 1)
-                        HorizontalResizeHandle(height: $settings.terminalHeight, range: 120...ceiling, onEnd: { settings.save() })
-                        TerminalPanel(project: project)
-                            .frame(height: min(settings.terminalHeight, ceiling))
-                    }
-                }
             }
 
             if let popup = store.popup {
@@ -119,22 +82,82 @@ struct RootView: View {
         }
     }
 
-    /// The diff's column. With the terminals under the diff only (#38) they sit at its foot, so the sidebar and the
-    /// list beside it run to the bottom of the window. The column is the same view either way, so showing or hiding
-    /// the terminals never builds the diff again.
-    private func mainColumn<Content: View>(height: CGFloat, @ViewBuilder content: () -> Content) -> some View {
-        @Bindable var settings = store.settings
-        return VStack(spacing: 0) {
-            content()
-                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-            if settings.terminalUnderDiff, let project = store.currentProject, store.terminals.isVisible {
-                // They may take most of the column, but always leave the diff a strip under its header.
-                let ceiling = max(120, Double(height - store.titlebarHeight - UI.s(160)) - 1)
-                HorizontalResizeHandle(height: $settings.terminalHeight, range: 120...ceiling, onEnd: { settings.save() })
-                TerminalPanel(project: project)
-                    .frame(height: min(settings.terminalHeight, ceiling))
+    /// Every part where the floor plan puts it (#43), all in one layer: a part that moves or comes and goes changes
+    /// its frame and nothing else, so the viewer's canvas and the terminals are never built again for it.
+    private func parts(_ layout: WindowLayout.Solution, bounds: CGRect) -> some View {
+        ZStack(alignment: .topLeading) {
+            if let rect = layout.rect(.sidebar) {
+                SidebarView().placed(in: rect)
+            }
+            let viewerRect = layout.rect(.viewer) ?? bounds
+            if store.gitMissing {
+                GitMissingView().placed(in: viewerRect)
+            } else if let project = store.currentProject {
+                if project.needsAccess {
+                    AccessNeededView(project: project).placed(in: viewerRect)
+                } else {
+                    if let rect = layout.rect(.list) {
+                        Group {
+                            if let folder = store.groupInView {
+                                GroupPanel(folder: folder)
+                            } else {
+                                ProjectPanel(project: project)
+                            }
+                        }
+                        .placed(in: rect)
+                    }
+                    // Hidden, out of sight to the right of the window, the size it was.
+                    let shown = layout.rect(.viewer) != nil
+                    ViewerPanel(project: project)
+                        .placed(in: shown ? viewerRect : viewerFrame.offsetBy(dx: bounds.width - viewerFrame.minX + 100, dy: 0))
+                        .allowsHitTesting(shown)
+                        .accessibilityHidden(!shown)
+                    if let rect = layout.rect(.terminal) {
+                        TerminalPanel(project: project, column: store.settings.layout.terminalColumn,
+                                      atTop: layout.atTop(.terminal))
+                            .placed(in: rect)
+                    }
+                }
+            } else {
+                WelcomeView().placed(in: viewerRect)
+            }
+            ForEach(layout.dividers, id: \.key) { divider in
+                LayoutDivider(divider: divider)
             }
         }
+        .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
+        .clipped()
+    }
+}
+
+/// The line between two parts of the window, which resizes the part on its far side from the viewer (#43).
+private struct LayoutDivider: View {
+    let divider: WindowLayout.Divider
+    @Environment(AppStore.self) private var store
+    @State private var start: Double?
+
+    var body: some View {
+        let settings = store.settings
+        let upright = divider.axis == .row
+        DividerGrip(axis: upright ? .columns : .rows, color: upright ? .difBorder : .difHairline) { translation in
+            guard let translation else {
+                if start != nil { settings.save() }
+                start = nil
+                return
+            }
+            let base = start ?? divider.length
+            if start == nil { start = base }
+            settings[size: divider.key] = divider.dragged(from: base, by: Double(translation)).rounded()
+        }
+        .frame(width: upright ? 1 : divider.line.width, height: upright ? divider.line.height : 1)
+        .offset(x: divider.line.minX, y: divider.line.minY)
+    }
+}
+
+extension View {
+    /// Sized and placed at `rect`, in a top-left aligned stack.
+    fileprivate func placed(in rect: CGRect) -> some View {
+        frame(width: max(0, rect.width), height: max(0, rect.height)).offset(x: rect.minX, y: rect.minY)
     }
 }
 

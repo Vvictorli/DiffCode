@@ -1,0 +1,328 @@
+//! The layout button, and behind it the switches that show and hide the parts of the window and the floor plans to lay
+//! it out by (#43). It sits at the right end of the viewer's header, or with the viewer hidden, of the header in the
+//! window's top right corner, so it can always be clicked.
+//!
+//! The button draws the floor plan in use with the parts that show solid. Laying out the window is rare, so the header
+//! keeps only this one button (the user's ruling): a click opens the switches and the plans.
+
+use crate::app::App;
+use crate::core::lang::l;
+use crate::geom::{Color, Point, Rect, Size};
+use crate::input::{Event, Key};
+use crate::layout::{self, Preset, Region};
+use crate::paint::Overflow;
+use crate::ui::{layer, Align, Id, Ui};
+
+/// The key held while clicking a switch to show that part alone: Alt, except on Linux, where many window managers
+/// (Xfce, MATE, Plasma 5) take Alt+click to move the window and the click never arrives. Either key works anywhere.
+fn alone_key() -> &'static str {
+    if cfg!(target_os = "linux") { "Ctrl" } else { "Alt" }
+}
+
+fn wants_alone(mods: crate::input::Modifiers) -> bool {
+    mods.alt || mods.ctrl
+}
+
+fn button_size(ui: &Ui) -> Size {
+    Size::new(ui.theme.s(26.0), ui.theme.s(24.0))
+}
+
+/// How wide the layout button is.
+pub fn width(ui: &Ui) -> f32 {
+    button_size(ui).w
+}
+
+/// Draws the layout button ending at `right`, centred on `cy`. Returns where it begins.
+pub fn button(app: &mut App, ui: &mut Ui, right: f32, cy: f32) -> f32 {
+    let size = button_size(ui);
+    let rect = Rect::new(right - size.w, cy - size.h / 2.0, size.w, size.h);
+    let open = app.layout_picker.is_some();
+    let shown = app.shown_regions();
+    let tip = l("Layout and the parts shown…", "布局与显示的区域…");
+    if plan_button(ui, Id::new("layout-plans"), rect, app.settings.layout, &shown, &Region::ALL, None, &tip, open).clicked {
+        app.layout_picker = if open { None } else { Some(rect) };
+    }
+    if !app.is_on(Region::Terminal) && app.selected.is_some_and(|p| app.terminals.needs_attention(p)) {
+        attention_dot(ui, rect);
+    }
+    rect.x
+}
+
+/// The orange dot of a terminal that rang while hidden.
+fn attention_dot(ui: &mut Ui, rect: Rect) {
+    let t = ui.theme;
+    let d = 6.0;
+    let color = Color::hex(if t.dark { 0xFF9F0A } else { 0xFF9500 });
+    ui.painter.fill_ellipse(Point::new(rect.right() - 3.0 - d / 2.0, rect.y + 3.0 + d / 2.0), d / 2.0, d / 2.0, color);
+}
+
+/// What a part's switch is called in the picker.
+fn region_title(app: &App, region: Region) -> String {
+    let log = app.current_project().is_some_and(|p| p.tab == crate::app::project::ProjectTab::Log);
+    match region {
+        Region::Sidebar => l("Sidebar", "侧边栏"),
+        Region::List if log => l("Log", "提交历史"),
+        Region::List => l("Changes", "变更"),
+        Region::Viewer => l("Diff", "diff"),
+        Region::Terminal => l("Terminal", "终端"),
+    }
+}
+
+fn region_tip(app: &App, region: Region, on: bool) -> String {
+    let log = app.current_project().is_some_and(|p| p.tab == crate::app::project::ProjectTab::Log);
+    let what = match (region, on) {
+        (Region::Sidebar, true) => l("Hide Sidebar", "隐藏侧边栏"),
+        (Region::Sidebar, false) => l("Show Sidebar", "显示侧边栏"),
+        (Region::List, true) if log => l("Hide Log", "隐藏提交历史"),
+        (Region::List, true) => l("Hide Changes", "隐藏变更列表"),
+        (Region::List, false) if log => l("Show Log", "显示提交历史"),
+        (Region::List, false) => l("Show Changes", "显示变更列表"),
+        (Region::Viewer, true) => l("Hide Diff", "隐藏 diff"),
+        (Region::Viewer, false) => l("Show Diff", "显示 diff"),
+        (Region::Terminal, true) => l("Hide Terminal (Alt+F12)", "隐藏终端 (Alt+F12)"),
+        (Region::Terminal, false) => l("Show Terminal (Alt+F12)", "显示终端 (Alt+F12)"),
+    };
+    let key = alone_key();
+    what + &l(&format!(" · {key}-click: this alone"), &format!(" · {key}+单击：只显示这一块"))
+}
+
+/// A button whose icon is a little floor plan.
+#[allow(clippy::too_many_arguments)]
+fn plan_button(ui: &mut Ui, id: Id, rect: Rect, preset: Preset, solid: &[Region], drawn: &[Region], focus: Option<Region>, tip: &str, on: bool) -> crate::ui::Response {
+    let r = ui.interact(id, rect);
+    let t = ui.theme;
+    let radius = t.s(5.0);
+    if on {
+        ui.round(rect, radius, t.accent.alpha(if t.dark { 0.28 } else { 0.16 }));
+    } else if r.dragging || r.hovered {
+        ui.round(rect, radius, if r.dragging { t.pressed } else { t.hover });
+    }
+    let color = if on { t.accent } else { t.text2 };
+    let area = rect.centered(Size::new(t.s(18.0), t.s(13.0))).snapped(ui.painter.scale());
+    draw_icon(ui, preset, solid, drawn, focus, area, color);
+    ui.tooltip(&r, tip);
+    r
+}
+
+/// How wide `chip` draws a switch with this title.
+fn chip_width(ui: &mut Ui, title: &str, on: bool) -> f32 {
+    let t = ui.theme;
+    let font = t.font_w(12.0, if on { crate::paint::Weight::Semibold } else { crate::paint::Weight::Medium });
+    t.s(8.0) + t.s(18.0) + t.s(5.0) + ui.text_width(title, font).ceil() + t.s(8.0)
+}
+
+/// A switch in the picker: a little floor plan and a name, lit while on.
+#[allow(clippy::too_many_arguments)]
+fn chip(ui: &mut Ui, id: Id, rect: Rect, preset: Preset, solid: &[Region], drawn: &[Region], focus: Option<Region>, title: &str, tip: &str, on: bool) -> crate::ui::Response {
+    let r = ui.interact(id, rect);
+    let t = ui.theme;
+    let radius = t.s(7.0);
+    if on {
+        ui.round(rect, radius, t.accent.alpha(if t.dark { 0.28 } else { 0.16 }));
+    } else if r.dragging || r.hovered {
+        ui.round(rect, radius, if r.dragging { t.pressed } else { t.hover });
+    }
+    let icon = Rect::new(rect.x + t.s(8.0), rect.center().y - t.s(6.5), t.s(18.0), t.s(13.0)).snapped(ui.painter.scale());
+    draw_icon(ui, preset, solid, drawn, focus, icon, if on { t.accent } else { t.text2 });
+    let font = t.font_w(12.0, if on { crate::paint::Weight::Semibold } else { crate::paint::Weight::Medium });
+    let text = Rect::new(icon.right() + t.s(5.0), rect.y, rect.right() - icon.right() - t.s(5.0), rect.h);
+    ui.label_with(text, title, font, if on { t.text } else { t.text2 }, Align::Left, Overflow::Clip);
+    ui.tooltip(&r, tip);
+    r
+}
+
+/// A floor plan drawn small in one colour: the parts in `drawn` as outlines, those in `solid` filled. With a `focus`,
+/// the other parts are drawn faint, so the plan says which part the button is about.
+fn draw_icon(ui: &mut Ui, preset: Preset, solid: &[Region], drawn: &[Region], focus: Option<Region>, area: Rect, color: Color) {
+    for (region, rect) in plan_rects(preset, drawn, area, 1.5) {
+        let c = if focus.is_some_and(|f| f != region) { color.alpha(0.4) } else { color };
+        if solid.contains(&region) {
+            ui.painter.fill_round_rect(rect, 1.2, c);
+        } else {
+            ui.painter.stroke_round_rect(rect.inset(0.5), 1.2, 1.0, c);
+        }
+    }
+}
+
+/// Where the parts of a plan lie when it is drawn in `area`: laid out at a size where everything fits, then scaled down,
+/// so the drawing has the plan's proportions rather than the parts' least sizes.
+pub fn plan_rects(preset: Preset, drawn: &[Region], area: Rect, gap: f32) -> Vec<(Region, Rect)> {
+    let big = Rect::new(0.0, 0.0, 1500.0, 940.0);
+    let solution = layout::solve(preset, drawn, big, &layout::Sizes::default());
+    let (sx, sy) = (area.w / big.w, area.h / big.h);
+    solution
+        .rects
+        .iter()
+        .map(|(region, r)| {
+            // Each part keeps clear of the next by `gap`, and the outer ones meet the drawing's edge.
+            let (x0, y0, x1, y1) = (area.x + r.x * sx, area.y + r.y * sy, area.x + r.right() * sx, area.y + r.bottom() * sy);
+            let left = if r.x > 0.5 { x0 + gap / 2.0 } else { x0 };
+            let top = if r.y > 0.5 { y0 + gap / 2.0 } else { y0 };
+            let right = if r.right() < big.w - 0.5 { x1 - gap / 2.0 } else { x1 };
+            let bottom = if r.bottom() < big.h - 0.5 { y1 - gap / 2.0 } else { y1 };
+            (*region, Rect::new(left, top, (right - left).max(0.0), (bottom - top).max(0.0)))
+        })
+        .collect()
+}
+
+/// A floor plan in the window's colours: the sidebar and the list as panels, the viewer as the editor, the terminals
+/// darker, with the window's lines between them.
+pub fn draw_picture(ui: &mut Ui, preset: Preset, area: Rect) {
+    let t = ui.theme;
+    ui.round(area, t.s(4.0), t.border);
+    for (region, rect) in plan_rects(preset, &Region::ALL, area, 2.0) {
+        let fill = match region {
+            Region::Sidebar => t.sidebar,
+            Region::List => t.panel,
+            Region::Viewer => t.window,
+            Region::Terminal => t.text2.alpha(0.55),
+        };
+        ui.round(rect.inset(1.0), t.s(2.0), fill);
+    }
+}
+
+/// The six floor plans in a row, small, for Settings: the one in use outlined.
+pub fn settings_choices(app: &mut App, ui: &mut Ui, right: f32, cy: f32) {
+    let t = ui.theme;
+    let size = Size::new(t.s(36.0), t.s(26.0));
+    let gap = t.s(4.0);
+    let mut x = right - (size.w + gap) * Preset::ALL.len() as f32 + gap;
+    for preset in Preset::ALL {
+        let rect = Rect::new(x, cy - size.h / 2.0, size.w, size.h);
+        let r = ui.interact(Id::new("set-layout").with(preset.key()), rect);
+        let selected = app.settings.layout == preset;
+        if r.hovered && !selected {
+            ui.round(rect, t.s(6.0), t.hover);
+        }
+        draw_picture(ui, preset, rect.inset(t.s(3.0)));
+        if selected {
+            ui.painter.stroke_round_rect(rect.inset(0.75), t.s(6.0), 1.5, t.accent);
+        }
+        ui.tooltip(&r, &preset.title());
+        if r.clicked {
+            app.set_layout(preset);
+        }
+        x += size.w + gap;
+    }
+}
+
+/// Dropped from the layout button: a switch for each part there is, "the diff alone", and the six floor plans, to pick
+/// one by clicking it.
+pub fn picker(app: &mut App, ui: &mut Ui) {
+    let Some(anchor) = app.layout_picker else { return };
+    let t = ui.theme;
+    let card = Size::new(t.s(132.0), t.s(76.0));
+    let gap = t.s(10.0);
+    let pad = t.s(14.0);
+    let title_h = t.s(26.0);
+    let chip_h = t.s(26.0);
+    let name_h = t.s(22.0);
+    let w = card.w * 3.0 + gap * 2.0 + pad * 2.0;
+    let h = pad + title_h + gap + chip_h + gap + (card.h + name_h + t.s(14.0)) * 2.0 + gap + t.s(32.0) + pad;
+    let bounds = ui.bounds().inset(6.0);
+    let rect = Rect::new(anchor.right() - w, anchor.bottom() + t.s(6.0), w, h).clamped_into(&bounds).snapped(ui.painter.scale());
+    let mut close = false;
+    let mut picked: Option<Preset> = None;
+    let mut switch: Option<(Region, bool)> = None;
+    let mut alone = false;
+    ui.with_layer(layer::MENU, |ui| {
+        // A press anywhere outside closes it, and goes no further, except on the button that opened it, which closes it
+        // as well.
+        let back = ui.block(Id::new("layout-picker-back"), ui.bounds());
+        if back.pressed || back.secondary || back.middle {
+            close = true;
+        }
+        ui.painter.shadow(rect, t.s(10.0), t.s(16.0), t.shadow);
+        ui.round(rect, t.s(10.0), t.elevated);
+        ui.painter.stroke_round_rect(rect.inset(0.5), t.s(10.0), 1.0, t.hairline);
+        ui.block(Id::new("layout-picker-panel"), rect);
+        let title = Rect::new(rect.x + pad, rect.y + pad, rect.w - pad * 2.0, title_h);
+        ui.label(title, &l("Layout", "布局"), t.font_w(13.0, crate::paint::Weight::Semibold), t.text);
+        let preset = app.settings.layout;
+        let shown = app.shown_regions();
+        // "The diff alone", at the title's right.
+        let only = l("Diff Only", "只看 diff");
+        let on = shown == [Region::Viewer];
+        let cw = chip_width(ui, &only, on);
+        let r = Rect::new(title.right() - cw, title.center().y - chip_h / 2.0, cw, chip_h);
+        let tip = l("Diff Only (Ctrl+Shift+F12) · again to put the rest back", "只看 diff (Ctrl+Shift+F12) · 再按一次恢复");
+        if chip(ui, Id::new("picker-diff-only"), r, preset, &[Region::Viewer], &[Region::Viewer], None, &only, &tip, on).clicked {
+            alone = true;
+        }
+        // A switch for each part, under the title.
+        let mut x = title.x;
+        let cy = title.bottom() + gap + chip_h / 2.0;
+        let all = Region::ALL.to_vec();
+        for region in app.available_regions() {
+            let on = app.is_on(region);
+            let name = region_title(app, region);
+            let cw = chip_width(ui, &name, on);
+            let r = Rect::new(x, cy - chip_h / 2.0, cw, chip_h);
+            let solid: &[Region] = if on { std::slice::from_ref(&region) } else { &[] };
+            let tip = region_tip(app, region, on);
+            let response = chip(ui, Id::new("picker-switch").with(region.key()), r, preset, solid, &all, Some(region), &name, &tip, on);
+            if region == Region::Terminal && !on && app.selected.is_some_and(|p| app.terminals.needs_attention(p)) {
+                attention_dot(ui, r);
+            }
+            if response.clicked {
+                switch = Some((region, wants_alone(response.mods)));
+            }
+            x += cw + t.s(4.0);
+        }
+        // The plans, three to a row.
+        let top = cy + chip_h / 2.0 + gap;
+        for (i, p) in Preset::ALL.into_iter().enumerate() {
+            let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+            let cell = Rect::new(rect.x + pad + col * (card.w + gap), top + row * (card.h + name_h + t.s(14.0)), card.w, card.h + name_h + t.s(8.0));
+            let r = ui.interact(Id::new("picker-plan").with(p.key()), cell);
+            let selected = p == preset;
+            if selected {
+                ui.round(cell, t.s(9.0), t.selection);
+                ui.painter.stroke_round_rect(cell.inset(0.75), t.s(9.0), 1.5, t.accent);
+            } else if r.hovered {
+                ui.round(cell, t.s(9.0), t.hover);
+            }
+            draw_picture(ui, p, Rect::new(cell.x + t.s(7.0), cell.y + t.s(7.0), cell.w - t.s(14.0), card.h - t.s(7.0)));
+            let weight = if selected { crate::paint::Weight::Semibold } else { crate::paint::Weight::Medium };
+            let name = Rect::new(cell.x + t.s(7.0), cell.y + card.h + t.s(2.0), cell.w - t.s(14.0), name_h);
+            ui.label_with(name, &p.title(), t.font_w(12.0, weight), if selected { t.text } else { t.text2 }, Align::Left, Overflow::Ellipsis);
+            if r.clicked {
+                picked = Some(p);
+            }
+        }
+        let note_y = top + (card.h + name_h + t.s(14.0)) * 2.0 + t.s(2.0);
+        let key = alone_key();
+        let note = l(
+            &format!("{key}-click a part to show it alone; {key}-click it again to put the rest back."),
+            &format!("{key}+单击一块区域，只显示那一块；再 {key}+单击，其余的回来。"),
+        );
+        ui.label_with(Rect::new(rect.x + pad, note_y, rect.w - pad * 2.0, t.s(32.0)), &note, t.font(11.5), t.text3, Align::Left, Overflow::Wrap);
+    });
+    if let Some(p) = picked {
+        app.set_layout(p);
+        close = true;
+    }
+    if let Some((region, solo)) = switch {
+        app.click_switch(region, solo);
+    }
+    if alone {
+        app.toggle_maximize_viewer();
+    }
+    if close {
+        app.layout_picker = None;
+    }
+}
+
+/// Escape closes the floor plans, before anything under them sees it.
+pub fn picker_keys(app: &mut App, ui: &mut Ui) {
+    if app.layout_picker.is_none() {
+        return;
+    }
+    if let Some((Key::Escape, _)) = ui.key() {
+        ui.consume();
+        app.layout_picker = None;
+    } else if matches!(ui.event, Some(Event::Key { .. })) {
+        // Any other key closes them too and goes on to whatever it is for.
+        app.layout_picker = None;
+    }
+}

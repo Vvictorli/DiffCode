@@ -30,6 +30,13 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     ui.fill(rect, t.sidebar);
     let mut area = rect;
 
+    // All that shows (#43): a top bar of its own holds the layout button, clear of the caption buttons.
+    if app.hosts_switches(crate::layout::Region::Sidebar) {
+        let bar = area.take_top(super::caption::bar_height(ui));
+        let right = bar.right() - t.s(8.0) - app.caption_width;
+        super::layout_switches::button(app, ui, right, bar.center().y);
+    }
+
     // The header: a caption, the search button and the add button.
     let header = area.take_top(t.s(34.0));
     components::section_label(ui, header.x + t.s(16.0), header.center().y + t.s(1.0), header.w - t.s(88.0), &l("Projects", "项目"));

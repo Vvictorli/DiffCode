@@ -119,27 +119,13 @@ impl App {
         self.terminals.for_project(project).last().map(|s| s.id)
     }
 
-    /// Puts the terminals under the diff only, the sidebar and the Changes list running to the bottom (#38), or back
-    /// under the whole window.
-    pub fn set_terminal_under_diff(&mut self, on: bool) {
-        if self.settings.terminal_under_diff == on {
-            return;
-        }
-        self.settings.terminal_under_diff = on;
-        self.settings.save();
-        self.show_toast(if on {
-            l("The terminal sits under the diff; the lists run to the bottom", "终端只在 diff 下方，左边的列表延伸到底")
-        } else {
-            l("The terminal runs the full width of the window", "终端占满整个窗口宽度")
-        });
-    }
-
     /// Alt+F12, as in the IDE: shows and focuses the terminal, or hides it when it already has the keyboard.
     pub fn toggle_terminal(&mut self) {
         let Some(project) = self.selected else { return };
         let focused_here = self.focused_terminal().and_then(|id| self.terminals.session(id)).is_some_and(|s| s.project == project);
         if self.terminals.visible && focused_here {
-            self.hide_terminal();
+            // The last part on screen stays (#43).
+            self.hide_terminals();
             return;
         }
         self.terminals.visible = true;
@@ -158,7 +144,7 @@ impl App {
         let had_focus = self.terminal_has_focus();
         self.terminals.visible = false;
         if had_focus {
-            self.focus_viewer();
+            self.focus_after_hiding();
         }
     }
 
@@ -331,8 +317,10 @@ impl App {
             }
         } else if self.selected == Some(project) {
             self.terminals.visible = false;
+            // The terminals may have been all that showed (#43): then the viewer comes back.
+            self.ensure_something_shows();
             if was_focused {
-                self.focus_viewer();
+                self.focus_after_hiding();
             }
         }
     }

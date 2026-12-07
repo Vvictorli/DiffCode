@@ -164,10 +164,11 @@ private struct ViewerHeader: View {
     @Environment(AppStore.self) private var store
 
     /// How much a narrow column leaves out, least needed first: the counts, then the view toggles (they have
-    /// shortcuts and menu items), then the rest of the diff's buttons. Finding and the switches for the sidebar,
-    /// the list and the terminal stay: they are what makes room.
+    /// shortcuts and menu items), then the rest of the diff's buttons, then the file's name and finding. The switches
+    /// for the parts of the window stay as long as they can, since they are what makes room; at the last they fold
+    /// into one button.
     private enum Shed: Int, Comparable {
-        case nothing, counts, toggles, buttons
+        case nothing, counts, toggles, buttons, name
         static func < (a: Shed, b: Shed) -> Bool { a.rawValue < b.rawValue }
     }
 
@@ -178,12 +179,18 @@ private struct ViewerHeader: View {
             row(shedding: .counts)
             row(shedding: .toggles)
             row(shedding: .buttons)
+            if store.hostsSwitches(.viewer) {
+                // The last resort: whatever does not fit is cut off at the left, so the layout button stays.
+                row(shedding: .name)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+                    .clipped()
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, leadingInset)
         .padding(.trailing, 10)
         .frame(height: store.titlebarHeight)
-        .background(WindowDragArea())
+        .background { if store.isAtTop(.viewer) { WindowDragArea() } }
     }
 
     private func row(shedding shed: Shed) -> some View {
@@ -191,7 +198,9 @@ private struct ViewerHeader: View {
         return HStack(spacing: 8) {
             if let request = viewer.request {
                 FileIcon(path: request.path, size: 13)
-                PathLabel(request: request)
+                if shed != .name {
+                    PathLabel(request: request)
+                }
                 if viewer.isDirty {
                     // Typed and not yet written; it goes to the file a moment after typing stops.
                     Circle()
@@ -199,7 +208,7 @@ private struct ViewerHeader: View {
                         .frame(width: UI.s(7), height: UI.s(7))
                         .help(L("Not saved yet · saved when you pause, or with ⌘S", "尚未写入 · 停止输入片刻后自动保存，或按 ⌘S"))
                 }
-                if let reason = viewer.readOnlyReason {
+                if let reason = viewer.readOnlyReason, shed != .name {
                     HStack(spacing: 3) {
                         Image(systemName: "lock.fill").font(.ui(size: 9))
                         Text(reason).font(.ui(size: 10.5))
@@ -211,7 +220,7 @@ private struct ViewerHeader: View {
                     .lineLimit(1)
                     .fixedSize()
                 }
-                if let doc = viewer.document, case .text = doc.content, !doc.isPlainFile {
+                if let doc = viewer.document, case .text = doc.content, !doc.isPlainFile, shed != .name {
                     // The diff of text being edited changes in place; this follows it.
                     let _ = viewer.diffRevision
                     StatBadge(additions: doc.additions, deletions: doc.deletions)
@@ -291,38 +300,23 @@ private struct ViewerHeader: View {
                         }
                     }
                 }
-                IconButton(symbol: "magnifyingglass", help: L("Find in File (⌘F)", "在文件中查找 (⌘F)"), isActive: viewer.findVisible) {
-                    if viewer.findVisible { viewer.hideFind() } else { viewer.showFind() }
+                if shed != .name {
+                    IconButton(symbol: "magnifyingglass", help: L("Find in File (⌘F)", "在文件中查找 (⌘F)"), isActive: viewer.findVisible) {
+                        if viewer.findVisible { viewer.hideFind() } else { viewer.showFind() }
+                    }
+                    Divider().frame(height: 14)
                 }
-                Divider().frame(height: 14)
             }
-            // What the window shows besides the diff, in the order it lies: each switch lights up while its part shows.
-            IconButton(symbol: "sidebar.left",
-                       help: store.sidebarVisible ? L("Hide Sidebar (⌃⌘S)", "隐藏侧边栏 (⌃⌘S)") : L("Show Sidebar (⌃⌘S)", "显示侧边栏 (⌃⌘S)"),
-                       isActive: store.sidebarVisible, size: 12.5) {
-                store.toggleSidebar()
+            // What the window shows, and the floor plan it lies by (#43): here while the viewer shows.
+            if store.hostsSwitches(.viewer) {
+                LayoutSwitches()
             }
-            IconButton(symbol: "list.bullet.rectangle", help: listHelp, isActive: store.listVisible, size: 12.5) {
-                store.toggleList()
-            }
-            if AppEnvironment.hasTerminal {
-                TerminalToggle(project: project)
-            }
-        }
-    }
-
-    private var listHelp: String {
-        switch (store.listVisible, project.tab) {
-        case (true, .changes): L("Hide Changes", "隐藏变更列表")
-        case (true, .log): L("Hide Log", "隐藏提交历史")
-        case (false, .changes): L("Show Changes", "显示变更列表")
-        case (false, .log): L("Show Log", "显示提交历史")
         }
     }
 
     /// Leave room for the traffic lights when this header is the leftmost thing in the window.
     private var leadingInset: CGFloat {
-        (!store.sidebarVisible && !store.listVisible && !store.isFullScreen) ? 84 : 14
+        store.isUnderTrafficLights(.viewer) ? 84 : 14
     }
 
     private func differenceLabel(_ viewer: ViewerModel) -> String {
@@ -331,25 +325,6 @@ private struct ViewerHeader: View {
             return L("\(focused + 1) of \(total) differences", "第 \(focused + 1) / \(total) 处差异")
         }
         return total == 1 ? L("1 difference", "1 处差异") : L("\(total) differences", "\(total) 处差异")
-    }
-}
-
-/// Shows and hides the terminals. Lights up while they are shown, and carries a dot when one rings while they are hidden.
-private struct TerminalToggle: View {
-    let project: Project
-    @Environment(AppStore.self) private var store
-
-    var body: some View {
-        let terminals = store.terminals
-        IconButton(symbol: "terminal", help: terminals.isVisible ? L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)") : L("Show Terminal (⌥F12)", "显示终端 (⌥F12)"),
-                   isActive: terminals.isVisible, size: 12.5) {
-            terminals.toggle()
-        }
-        .overlay(alignment: .topTrailing) {
-            if !terminals.isVisible, terminals.needsAttention(project) {
-                Circle().fill(Color.orange).frame(width: 6, height: 6).offset(x: -3, y: 3).allowsHitTesting(false)
-            }
-        }
     }
 }
 

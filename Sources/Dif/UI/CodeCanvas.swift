@@ -3256,6 +3256,8 @@ private final class ForwardingDocumentView: NSView {
         // Stops short of the edges: the dividers around the viewer reach a few points over it,
         // and there the resize pointer has to win over the I-beam.
         let text = visibleRect.insetBy(dx: DividerGrip.grabWidth / 2 + 1, dy: DividerGrip.grabWidth / 2 + 1)
+        // Out of sight (the viewer hidden, #43) or too small, nothing of it can be pointed at.
+        guard !text.isNull, !text.isEmpty else { return }
         guard let strip = canvas?.dividerRect?.offsetBy(dx: visibleRect.minX, dy: visibleRect.minY) else {
             addCursorRect(text, cursor: .iBeam)
             return

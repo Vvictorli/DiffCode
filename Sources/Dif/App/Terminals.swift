@@ -601,7 +601,8 @@ final class TerminalManager {
     func toggle() {
         guard AppEnvironment.hasTerminal, let store, let project = store.currentProject else { return }
         if isVisible, focused?.projectID == project.id {
-            hide()
+            // The last part on screen stays (#43).
+            store.hideTerminals()
         } else {
             isVisible = true
             if let session = active(for: project) { focus(session) } else { open(in: project) }
@@ -612,7 +613,7 @@ final class TerminalManager {
         guard isVisible else { return }
         let hadFocus = focusedID != nil
         isVisible = false
-        if hadFocus { store?.viewer.focusCanvas() }
+        if hadFocus { store?.focusAfterHiding() }
     }
 
     /// The terminals were on screen when DiffCode quit (#40): they come back, with a shell in the current project, as
@@ -727,7 +728,9 @@ final class TerminalManager {
             if wasFocused { focus(next) }
         } else if store.currentProject?.id == session.projectID {
             isVisible = false
-            if wasFocused { store.viewer.focusCanvas() }
+            // The terminals may have been all that showed (#43): then the viewer comes back.
+            store.ensureSomethingShows()
+            if wasFocused { store.focusAfterHiding() }
         }
     }
 

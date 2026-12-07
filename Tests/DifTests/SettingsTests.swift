@@ -18,23 +18,39 @@ final class SettingsTests: XCTestCase {
         super.tearDown()
     }
 
-    /// The terminals sit under the diff unless full width was picked (#38), also for whoever quit an earlier version:
-    /// it wrote its full-width default at every quit.
+    /// The floor plan (#43) starts as the terminals were placed before there were plans (#38): full width is a plan
+    /// of its own, and anything else, a first launch included, the standard one.
     @MainActor
-    func testTheTerminalsSitUnderTheDiffUnlessFullWidthWasPicked() {
-        XCTAssertTrue(Settings(defaults: defaults).terminalUnderDiff, "a first launch")
+    func testTheLayoutStartsWhereTheTerminalsWere() {
+        XCTAssertEqual(Settings(defaults: defaults).layout, .standard, "a first launch")
 
-        defaults.set(false, forKey: "terminalUnderDiff")
+        defaults.set("underDiff", forKey: "terminalPlacement")
+        XCTAssertEqual(Settings(defaults: defaults).layout, .standard)
+
+        defaults.set("fullWidth", forKey: "terminalPlacement")
         let settings = Settings(defaults: defaults)
-        XCTAssertTrue(settings.terminalUnderDiff, "what an earlier version wrote")
+        XCTAssertEqual(settings.layout, .terminalBottom)
 
-        settings.terminalUnderDiff = false
+        settings.layout = .terminalRight
         settings.save()
-        XCTAssertNil(defaults.object(forKey: "terminalUnderDiff"))
-        XCTAssertFalse(Settings(defaults: defaults).terminalUnderDiff, "full width, as picked")
+        XCTAssertNil(defaults.object(forKey: "terminalPlacement"), "the old key gives way to the plan")
+        XCTAssertEqual(Settings(defaults: defaults).layout, .terminalRight)
+    }
 
-        settings.terminalUnderDiff = true
+    /// What shows and how long each part is come back as they were left.
+    @MainActor
+    func testWhatShowsAndTheLengthsAreKept() {
+        let settings = Settings(defaults: defaults)
+        XCTAssertTrue(settings.sidebarVisible && settings.listVisible && settings.viewerVisible)
+        XCTAssertEqual(settings.layoutSizes, WindowLayout.Sizes(), "every length starts at its default")
+
+        settings.viewerVisible = false
+        settings[size: .terminalWidth] = 640
         settings.save()
-        XCTAssertTrue(Settings(defaults: defaults).terminalUnderDiff)
+        let again = Settings(defaults: defaults)
+        XCTAssertFalse(again.viewerVisible)
+        XCTAssertTrue(again.sidebarVisible)
+        XCTAssertEqual(again.terminalWidth, 640)
+        XCTAssertEqual(again.layoutSizes[.terminalWidth], 640)
     }
 }

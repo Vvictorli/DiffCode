@@ -28,6 +28,8 @@ final class ViewerModel: CodeCanvasDelegate {
     var findFocusToken = 0
 
     @ObservationIgnored weak var container: CodeScrollContainer?
+    /// Called when something gives the viewer the keyboard: hidden, it shows again.
+    @ObservationIgnored var onWantsKeyboard: (() -> Void)?
     @ObservationIgnored var settings: Settings!
     @ObservationIgnored var onExit: (() -> Void)?
     @ObservationIgnored var onStepFile: ((Int) -> Bool)?
@@ -480,6 +482,8 @@ final class ViewerModel: CodeCanvasDelegate {
 
     /// Gives the keyboard to the text on screen: the rendered Markdown when that is all that shows.
     func focusCanvas() {
+        // Asked for the keyboard, the viewer shows if it was hidden (#43).
+        onWantsKeyboard?()
         guard let container else { return }
         if markdownMode == .rendered, let text = markdownView?.textView, text.window != nil {
             text.window?.makeFirstResponder(text)

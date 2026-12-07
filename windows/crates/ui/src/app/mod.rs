@@ -19,6 +19,7 @@ pub mod history_actions;
 pub mod history_edit_actions;
 pub mod jobs;
 pub mod launch;
+pub mod layout_actions;
 pub mod partial;
 pub mod project;
 pub mod project_tree;
@@ -276,6 +277,10 @@ pub struct App {
     pub popup: Option<Popup>,
     pub sidebar_visible: bool,
     pub list_visible: bool,
+    /// The viewer's own switch (#43): hidden, the other parts share its room.
+    pub viewer_visible: bool,
+    /// The floor plans dropped from the switches' last button, under that button (#43).
+    pub layout_picker: Option<crate::geom::Rect>,
     pub toast: Option<Toast>,
     pub dialog: Option<DialogRequest>,
     pub dialog_focus: bool,
@@ -294,7 +299,8 @@ pub struct App {
     pub focus: Option<Id>,
     /// Where the keyboard was before a popup opened, to give it back.
     focus_before_popup: Option<Id>,
-    panels_before_maximize: Option<(bool, bool)>,
+    /// What showed before a part was shown alone (#43), to put it back.
+    panels_before_maximize: Option<Vec<crate::layout::Region>>,
     /// The change under the pointer when the viewer's context menu opened.
     pub context_hunk: Option<usize>,
     pub system_dark: bool,
@@ -367,6 +373,7 @@ impl App {
         viewer.canvas.set_folds_unchanged(settings.fold_unchanged);
         viewer.canvas.set_split(settings.diff_split.unwrap_or(0.5));
         let themes = themes::Themes::load(&settings.scheme, settings.themes_dir().as_deref());
+        let (sidebar_visible, list_visible, viewer_visible) = (settings.sidebar_visible, settings.list_visible, settings.viewer_visible);
         App {
             settings,
             themes,
@@ -385,8 +392,10 @@ impl App {
             awaited_selection: None,
             jobs: Jobs::default(),
             popup: None,
-            sidebar_visible: true,
-            list_visible: true,
+            sidebar_visible,
+            list_visible,
+            viewer_visible,
+            layout_picker: None,
             toast: None,
             dialog: None,
             dialog_focus: false,
@@ -1897,11 +1906,15 @@ impl App {
     }
 
     pub fn toggle_sidebar(&mut self) {
-        // Hidden with the keyboard in its file tree, the sidebar hands it to the diff.
+        // The last part on screen stays (#43).
+        if self.sidebar_visible && !self.can_hide(crate::layout::Region::Sidebar) {
+            return self.refuse_hiding();
+        }
+        // Hidden with the keyboard in its file tree, the sidebar hands it to what shows, the diff first.
         let in_tree = self.sidebar_visible && self.focus == Some(ids::tree());
         self.sidebar_visible = !self.sidebar_visible;
         if in_tree {
-            self.focus_viewer();
+            self.focus_after_hiding();
         }
     }
 
@@ -1910,10 +1923,13 @@ impl App {
         if self.current_project().is_none() {
             return;
         }
+        if self.list_visible && !self.can_hide(crate::layout::Region::List) {
+            return self.refuse_hiding();
+        }
         let in_list = self.list_visible && self.focus.is_some_and(|f| f == ids::list() || f == ids::log_files());
         self.list_visible = !self.list_visible;
         if in_list {
-            self.focus_viewer();
+            self.focus_after_hiding();
         }
     }
 
@@ -1923,9 +1939,11 @@ impl App {
         if self.list_visible && p.tab == tab {
             // As in the IDE: the first press brings the keyboard to the tool window, the next one hides it.
             let in_list = self.focus.is_some_and(|f| f == ids::list() || f == ids::log_files());
-            if in_list {
+            if in_list && !self.can_hide(crate::layout::Region::List) {
+                self.refuse_hiding();
+            } else if in_list {
                 self.list_visible = false;
-                self.focus_viewer();
+                self.focus_after_hiding();
             } else {
                 self.focus_list();
             }
@@ -1943,8 +1961,11 @@ impl App {
             return;
         }
         if self.sidebar_visible && self.focus == Some(ids::tree()) {
+            if !self.can_hide(crate::layout::Region::Sidebar) {
+                return self.refuse_hiding();
+            }
             self.sidebar_visible = false;
-            self.focus_viewer();
+            self.focus_after_hiding();
         } else {
             self.focus_tree();
         }
@@ -1959,20 +1980,6 @@ impl App {
         self.focus_request = Some(ids::tree());
     }
 
-    pub fn toggle_maximize_viewer(&mut self) {
-        match self.panels_before_maximize {
-            Some((sidebar, list)) if !self.sidebar_visible && !self.list_visible => {
-                self.sidebar_visible = sidebar;
-                self.list_visible = list;
-                self.panels_before_maximize = None;
-            }
-            _ => {
-                self.panels_before_maximize = Some((self.sidebar_visible, self.list_visible));
-                self.sidebar_visible = false;
-                self.list_visible = false;
-            }
-        }
-    }
 
     pub fn focus_list(&mut self) {
         self.list_visible = true;
@@ -1981,6 +1988,8 @@ impl App {
 
     /// The keyboard goes to the file on screen: to what its Markdown reads as when that is all that shows.
     pub fn focus_viewer(&mut self) {
+        // Given the keyboard, a hidden viewer shows again (#43).
+        self.reveal_viewer();
         self.focus_request = Some(self.viewer_focus_id());
     }
 
@@ -2032,7 +2041,10 @@ impl App {
         self.dialog = None;
         self.popup = None;
         if restore_focus {
-            self.focus_request = self.focus_before_popup.or(Some(self.viewer_focus_id()));
+            match self.focus_before_popup {
+                Some(f) => self.focus_request = Some(f),
+                None => self.focus_after_hiding(),
+            }
         }
         if let Some(cancel) = unanswered.and_then(|d| d.on_cancel) {
             cancel(self);
@@ -2537,6 +2549,10 @@ impl Program for App {
         if !self.closing && self.terminals.visible != self.settings.terminal_visible {
             self.settings.terminal_visible = self.terminals.visible;
             self.settings.save();
+        }
+        // And what else shows (#43).
+        if !self.closing {
+            self.remember_parts();
         }
     }
 

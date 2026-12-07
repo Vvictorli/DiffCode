@@ -124,12 +124,26 @@ final class Settings {
     var sidebarWidth: Double
     var listWidth: Double
     var terminalHeight: Double
-    /// The terminals sit under the diff only, so the sidebar and the Changes list run to the bottom of the window
-    /// (#38); off, they run the full width of the window. On unless full width was picked.
-    var terminalUnderDiff: Bool
+    /// The lengths only some layouts have (#43): the terminals as a column on the right, the list above the viewer,
+    /// and the sidebar over the list in one column.
+    var terminalWidth: Double
+    var listHeight: Double
+    var sidebarHeight: Double
+    var columnWidth: Double
+    /// Which of the floor plans lays out the window (#43).
+    var layout: WindowLayout.Preset
+    /// What each window shows of the sidebar, the list and the viewer, as the last one left them: a new window
+    /// starts the same, and each then keeps its own.
+    var sidebarVisible: Bool
+    var listVisible: Bool
+    var viewerVisible: Bool
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     var terminalVisible: Bool
     var commitBoxHeight: Double
+    /// With the list across the top of the viewer (#43), the commit box stands at its right, this wide; and so do the
+    /// selected commit's details in the Log.
+    var commitBoxWidth: Double
+    var logDetailsWidth: Double
     /// How tall the projects may grow above the file tree, as the user dragged it; nil is automatic.
     var projectsHeight: Double?
     /// How tall the selected commit's details are under the Log's commits, as the user dragged them; nil is the
@@ -185,10 +199,19 @@ final class Settings {
         sidebarWidth = min(Self.sidebarRange.upperBound, max(Self.sidebarRange.lowerBound, sidebar))
         listWidth = defaults.object(forKey: "listWidth") as? Double ?? 300
         terminalHeight = defaults.object(forKey: "terminalHeight") as? Double ?? 280
-        // Under a key of its own since under the diff became the default: every quit wrote "terminalUnderDiff", so
-        // its false does not tell a choice from the old default.
-        terminalUnderDiff = defaults.string(forKey: "terminalPlacement") != "fullWidth"
+        terminalWidth = defaults.object(forKey: "terminalWidth") as? Double ?? WindowLayout.SizeKey.terminalWidth.defaultValue
+        listHeight = defaults.object(forKey: "listHeight") as? Double ?? WindowLayout.SizeKey.listHeight.defaultValue
+        sidebarHeight = defaults.object(forKey: "sidebarHeight") as? Double ?? WindowLayout.SizeKey.sidebarHeight.defaultValue
+        columnWidth = defaults.object(forKey: "columnWidth") as? Double ?? WindowLayout.SizeKey.columnWidth.defaultValue
+        // Before the floor plans, the one choice was where the terminals ran (#38): full width is a plan of its own.
+        layout = defaults.string(forKey: "layout").flatMap(WindowLayout.Preset.init(rawValue:))
+            ?? (defaults.string(forKey: "terminalPlacement") == "fullWidth" ? .terminalBottom : .standard)
+        sidebarVisible = defaults.object(forKey: "sidebarVisible") as? Bool ?? true
+        listVisible = defaults.object(forKey: "listVisible") as? Bool ?? true
+        viewerVisible = defaults.object(forKey: "viewerVisible") as? Bool ?? true
         terminalVisible = defaults.bool(forKey: "terminalVisible")
+        commitBoxWidth = defaults.object(forKey: "commitBoxWidth") as? Double ?? 380
+        logDetailsWidth = defaults.object(forKey: "logDetailsWidth") as? Double ?? 460
         commitBoxHeight = min(Self.commitBoxRange.upperBound,
                               max(Self.commitBoxRange.lowerBound, defaults.object(forKey: "commitBoxHeight") as? Double ?? 140))
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
@@ -226,10 +249,21 @@ final class Settings {
         defaults.set(sidebarWidth, forKey: "sidebarWidth")
         defaults.set(listWidth, forKey: "listWidth")
         defaults.set(terminalHeight, forKey: "terminalHeight")
-        defaults.set(terminalUnderDiff ? "underDiff" : "fullWidth", forKey: "terminalPlacement")
-        defaults.removeObject(forKey: "terminalUnderDiff")  // the key before, see init
+        defaults.set(terminalWidth, forKey: "terminalWidth")
+        defaults.set(listHeight, forKey: "listHeight")
+        defaults.set(sidebarHeight, forKey: "sidebarHeight")
+        defaults.set(columnWidth, forKey: "columnWidth")
+        defaults.set(layout.rawValue, forKey: "layout")
+        // The keys before the floor plans, see init.
+        defaults.removeObject(forKey: "terminalPlacement")
+        defaults.removeObject(forKey: "terminalUnderDiff")
+        defaults.set(sidebarVisible, forKey: "sidebarVisible")
+        defaults.set(listVisible, forKey: "listVisible")
+        defaults.set(viewerVisible, forKey: "viewerVisible")
         defaults.set(terminalVisible, forKey: "terminalVisible")
         defaults.set(commitBoxHeight, forKey: "commitBoxHeight")
+        defaults.set(commitBoxWidth, forKey: "commitBoxWidth")
+        defaults.set(logDetailsWidth, forKey: "logDetailsWidth")
         defaults.set(followFile, forKey: "followFile")
         defaults.set(showIgnoredFiles, forKey: "showIgnoredFiles")
         defaults.set(useStagingArea, forKey: "useStagingArea")
@@ -244,6 +278,38 @@ final class Settings {
         defaults.set(aiCommand, forKey: "aiCommand")  // nil removes the key
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a
         // choice made since in System Settings.
+    }
+
+    /// The lengths the layout lays the window out at (#43), under the same keys as here.
+    var layoutSizes: WindowLayout.Sizes {
+        var sizes = WindowLayout.Sizes()
+        for key in WindowLayout.SizeKey.allCases { sizes[key] = self[size: key] }
+        return sizes
+    }
+
+    subscript(size key: WindowLayout.SizeKey) -> Double {
+        get {
+            switch key {
+            case .sidebarWidth: sidebarWidth
+            case .listWidth: listWidth
+            case .listHeight: listHeight
+            case .terminalHeight: terminalHeight
+            case .terminalWidth: terminalWidth
+            case .sidebarHeight: sidebarHeight
+            case .columnWidth: columnWidth
+            }
+        }
+        set {
+            switch key {
+            case .sidebarWidth: sidebarWidth = newValue
+            case .listWidth: listWidth = newValue
+            case .listHeight: listHeight = newValue
+            case .terminalHeight: terminalHeight = newValue
+            case .terminalWidth: terminalWidth = newValue
+            case .sidebarHeight: sidebarHeight = newValue
+            case .columnWidth: columnWidth = newValue
+            }
+        }
     }
 
     /// Saves a language picked in Settings; it shows from the next launch.

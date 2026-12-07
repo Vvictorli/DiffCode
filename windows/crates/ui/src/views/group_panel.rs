@@ -78,7 +78,12 @@ fn tabs(app: &mut App, ui: &mut Ui, folder: &Path, total: usize, rect: Rect) {
         app.focus_list();
     }
     let size = Size::new(t.s(26.0), t.s(24.0));
-    let mut right = rect.right() - t.s(8.0);
+    // The caption buttons and the layout button, as a repository's own list has them (#43).
+    let caption = if app.is_top_right(crate::layout::Region::List) { app.caption_width } else { 0.0 };
+    let mut right = rect.right() - t.s(8.0) - caption;
+    if app.hosts_switches(crate::layout::Region::List) {
+        right = super::layout_switches::button(app, ui, right, cy) - t.s(8.0);
+    }
     let mut next = || {
         right -= size.w;
         let r = Rect::new(right, cy - size.h / 2.0, size.w, size.h);

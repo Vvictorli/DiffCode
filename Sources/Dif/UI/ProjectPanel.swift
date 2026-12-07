@@ -30,12 +30,12 @@ struct ProjectPanel: View {
             tabRow(buttons: .none)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // With the sidebar hidden this row is under the window's traffic lights.
-        .padding(.leading, store.sidebarVisible || store.isFullScreen ? 8 : 78)
+        // The leftmost header in the title bar is under the window's traffic lights.
+        .padding(.leading, store.isUnderTrafficLights(.list) ? 78 : 8)
         .padding(.trailing, 8)
         .frame(height: store.titlebarHeight)
         .clipped()
-        .background(WindowDragArea())
+        .background { if store.isAtTop(.list) { WindowDragArea() } }
     }
 
     private enum RowButtons { case all, refresh, none }
@@ -77,6 +77,10 @@ struct ProjectPanel: View {
                     store.settings.flatList.toggle()
                     store.settings.save()
                 }
+            }
+            // With the viewer hidden, the layout button comes here when this header is the top right one (#43).
+            if store.hostsSwitches(.list) {
+                LayoutSwitches()
             }
         }
     }
@@ -127,6 +131,7 @@ struct ChangesList: View {
         let rows = ChangeTree.rows(changes: project.changes, flat: store.settings.flatList, collapsed: project.collapsed,
                                    filter: project.filter, splitUnversioned: true)
         let ticks = inclusion(for: rows)
+        let across = store.settings.layout.listAcross
         GeometryReader { proxy in
         VStack(spacing: 0) {
             if let operation = project.status.operation {
@@ -134,6 +139,10 @@ struct ChangesList: View {
             } else if project.status.upstream != nil, project.status.ahead > 0 || project.status.behind > 0 {
                 SyncBar(project: project)
             }
+            // Across the window (#43), the commit box stands beside the files rather than under them.
+            let stack = across ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            stack {
+            VStack(spacing: 0) {
             if project.changes.count > 8 || !project.filter.isEmpty {
                 FilterField(text: $project.filter, placeholder: L("Filter files", "筛选文件"))
             }
@@ -161,8 +170,10 @@ struct ChangesList: View {
                                   staging: project.isStaging, onToggleInclusion: { toggleInclusion(row) }) { toggle(row) }
                 }
             }
+            }
             if !project.changes.isEmpty || project.amend {
-                CommitPanel(project: project, columnHeight: proxy.size.height)
+                CommitPanel(project: project, columnHeight: proxy.size.height, across: across, rowWidth: proxy.size.width)
+            }
             }
         }
         }
@@ -912,6 +923,7 @@ struct LogPanel: View {
     @Environment(AppStore.self) private var store
     @State private var filesFocusToken = 0
     @State private var searchWork: DispatchWorkItem?
+    @State private var detailsWidthStart: Double?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -968,6 +980,26 @@ struct LogPanel: View {
                 GeometryReader { proxy in
                     let room = proxy.size.height
                     let height = Self.detailHeight(chosen: store.settings.logDetailsHeight, room: room)
+                    if store.settings.layout.listAcross {
+                        // Across the window (#43): the commit's details beside the commits, as tall as they are.
+                        let most = max(Self.leastDetailWidth, Double(proxy.size.width) - 320)
+                        let width = min(most, max(Self.leastDetailWidth, store.settings.logDetailsWidth))
+                        HStack(spacing: 0) {
+                            commits
+                            DividerGrip(axis: .columns) { translation in
+                                guard let translation else {
+                                    if detailsWidthStart != nil { store.settings.save() }
+                                    detailsWidthStart = nil
+                                    return
+                                }
+                                let base = detailsWidthStart ?? width
+                                if detailsWidthStart == nil { detailsWidthStart = base }
+                                store.settings.logDetailsWidth = min(most, max(Self.leastDetailWidth, base - Double(translation))).rounded()
+                            }
+                            CommitDetail(project: project, focusToken: filesFocusToken, height: room)
+                                .frame(width: width, height: room)
+                        }
+                    } else {
                     VStack(spacing: 0) {
                         commits
                         // Dragged up, the details take all but two and a half commits, and show that many more of
@@ -981,6 +1013,7 @@ struct LogPanel: View {
                                                })
                         CommitDetail(project: project, focusToken: filesFocusToken, height: height)
                             .frame(height: height)
+                    }
                     }
                 }
             }
@@ -998,6 +1031,7 @@ struct LogPanel: View {
     }
 
     static let leastDetailHeight: Double = 120
+    static let leastDetailWidth: Double = 300
     static let usualDetailHeight: Double = 260
 
     /// The most the details may take of the `room` they share with the commits: what leaves two and a half commits.

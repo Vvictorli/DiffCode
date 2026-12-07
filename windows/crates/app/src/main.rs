@@ -118,7 +118,7 @@ fn main() {
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
     eprintln!("       DiffCode --math out.png [--dark]");
     eprintln!("       DiffCode --mermaid out.png [--file diagram.mmd] [--only name-prefix] [--width points] [--dark]");
-    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
+    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--altclick x,y] [--ctrlclick x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
     eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--fold context] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--click x,y] [--mouse x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
 }
 
@@ -862,7 +862,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     // or put the keyboard where the keys go next; `--wait ms` lets work in the background (a fetch) finish.
     let steps: Vec<(String, String)> = args
         .windows(2)
-        .filter(|w| matches!(w[0].as_str(), "--type" | "--key" | "--click" | "--dclick" | "--rclick" | "--drag" | "--wheel" | "--wait"))
+        .filter(|w| matches!(w[0].as_str(), "--type" | "--key" | "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" | "--drag" | "--wheel" | "--wait"))
         .map(|w| (w[0].clone(), w[1].clone()))
         .collect();
     for (kind, value) in steps {
@@ -908,15 +908,22 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                 run(&mut app, &mut st, Some(Event::Key { key, mods, repeat: false }), false);
                 settle(&mut app, &mut st, &mut run, 400);
             }
-            "--click" | "--dclick" | "--rclick" => {
+            "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" => {
                 let Some(pos) = point(value) else { continue };
                 let button = if kind == "--rclick" { MouseButton::Right } else { MouseButton::Left };
+                // `--altclick` / `--ctrlclick`: a click with Alt or Ctrl held, as a layout switch takes it to show its
+                // part alone (#43; Ctrl is the one named on Linux).
+                let mods = match kind.as_str() {
+                    "--altclick" => Modifiers::ALT,
+                    "--ctrlclick" => Modifiers::CTRL,
+                    _ => Modifiers::NONE,
+                };
                 run(&mut app, &mut st, Some(Event::MouseMove(pos)), false);
                 for clicks in if kind == "--dclick" { 1..=2 } else { 1..=1 } {
-                    run(&mut app, &mut st, Some(Event::MouseDown { pos, button, clicks, mods: Modifiers::NONE }), false);
-                    run(&mut app, &mut st, Some(Event::MouseUp { pos, button, mods: Modifiers::NONE }), false);
+                    run(&mut app, &mut st, Some(Event::MouseDown { pos, button, clicks, mods }), false);
+                    run(&mut app, &mut st, Some(Event::MouseUp { pos, button, mods }), false);
                 }
-                settle(&mut app, &mut st, &mut run, if kind == "--click" { 800 } else if kind == "--dclick" { 600 } else { 300 });
+                settle(&mut app, &mut st, &mut run, if kind == "--dclick" { 600 } else if kind == "--rclick" { 300 } else { 800 });
             }
             "--drag" => {
                 let Some((a, b)) = value.split_once(':') else { continue };

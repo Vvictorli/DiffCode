@@ -90,13 +90,16 @@ struct GroupPanel: View {
                 store.settings.flatList.toggle()
                 store.settings.save()
             }
+            if store.hostsSwitches(.list) {
+                LayoutSwitches()
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, store.sidebarVisible || store.isFullScreen ? 8 : 78)
+        .padding(.leading, store.isUnderTrafficLights(.list) ? 78 : 8)
         .padding(.trailing, 8)
         .frame(height: store.titlebarHeight)
         .clipped()
-        .background(WindowDragArea())
+        .background { if store.isAtTop(.list) { WindowDragArea() } }
     }
 
     private func handleKey(_ event: NSEvent, _ row: ChangeRow?, _ rows: [ChangeRow]) -> Bool {

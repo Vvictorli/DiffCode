@@ -498,6 +498,15 @@ enum DebugHooks {
         case "shot":
             // "shot:/path/out.png": the window as it is now, without quitting.
             if let window = store.window { write(window: window, to: argument) }
+        case "popshot":
+            // "popshot:/path/out.png": the popover that is open (its own window, so `shot` misses it), e.g. the floor
+            // plans (#43).
+            if let window = NSApp.windows.first(where: { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }) {
+                write(window: window, to: argument)
+                FileHandle.standardError.write(Data("popover: \(Int(window.frame.width))x\(Int(window.frame.height))\n".utf8))
+            } else {
+                FileHandle.standardError.write(Data("popover: none\n".utf8))
+            }
         case "dividerdrag", "dividerdouble":
             // "dividerdrag:-200": drags the strip between the sides that far (points); "dividerdouble" double-clicks it.
             // Handed to the canvas directly, as the strip's own mouse handling gets them, so no focus is needed.
@@ -656,6 +665,25 @@ enum DebugHooks {
             }
             RunLoop.main.add(timer, forMode: .common)
         case "hidelist": store.toggleMaximizeViewer()
+        case "layout":
+            // "layout:terminalRight": lays the window out by that floor plan (#43).
+            if let preset = WindowLayout.Preset(rawValue: argument) { store.setLayout(preset) }
+        case "switch", "alone":
+            // "switch:viewer" clicks that part's switch; "alone:terminal" ⌥-clicks it.
+            if let region = WindowLayout.Region(rawValue: argument) { store.clickSwitch(region, alone: parts[0] == "alone") }
+        case "layoutstate":
+            let shape = store.layoutShape
+            let parts = shape.rects.map { region, _ in region.rawValue }.joined(separator: ",")
+            let focus = store.keyboardRegion?.rawValue ?? "-"
+            FileHandle.standardError.write(Data("layout: \(store.settings.layout.rawValue) shown=\(parts) host=\(shape.switchesHost?.rawValue ?? "-") topLeft=\(shape.topLeft?.rawValue ?? "-") focus=\(focus) toast=\(store.toast ?? "-")\n".utf8))
+            // Where the dividers are in this window (points from the top-left), and which window has the keyboard.
+            if let bounds = store.window?.contentView?.bounds {
+                let solved = WindowLayout.solve(store.settings.layout, shown: store.shownRegions, in: CGRect(origin: .zero, size: bounds.size),
+                                                sizes: store.settings.layoutSizes)
+                let lines = solved.dividers.map { "\($0.key)@\(Int($0.line.midX)),\(Int($0.line.midY))=\(Int($0.length))" }.joined(separator: " ")
+                let key = NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "none"
+                FileHandle.standardError.write(Data("  dividers: \(lines) key=\(key)\n".utf8))
+            }
         case "wrap": if store.settings.wrapLines != (argument != "off") { store.viewer.toggleWrap() }
         case "foldlines": if store.settings.foldUnchanged != (argument != "off") { store.viewer.toggleFolding() } // "foldlines:on|off" (#22)
         case "foldcontext":
@@ -1086,16 +1114,25 @@ enum DebugHooks {
             backdrop.backgroundColor = NSColor(hex: hex)
             backdrop.isReleasedWhenClosed = false
             backdrop.order(.below, relativeTo: window.windowNumber)
-        case "click", "doubleclick":
+        case "click", "doubleclick", "altclick", "popclick":
             // "click:x,y" in window points from the top-left: a real left click, queued as the mouse would queue it.
-            // Only reaches a window that is key, which a launched test run is. "doubleclick:x,y" clicks twice.
-            guard let window = store.window, let content = window.contentView else { break }
+            // Only reaches a window that is key, which a launched test run is. "doubleclick:x,y" clicks twice;
+            // "altclick:x,y" holds ⌥ (a layout switch then shows its part alone, #43); "popclick:x,y" clicks in the
+            // popover that is open, from its top-left.
+            let target = parts[0] == "popclick" ? NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("Popover") } : store.window
+            guard let window = target, let content = window.contentView else {
+                FileHandle.standardError.write(Data("\(parts[0]): no window\n".utf8))
+                break
+            }
             let xy = argument.split(separator: ",").compactMap { Double($0) }
             guard xy.count == 2 else { break }
-            let location = NSPoint(x: xy[0], y: content.bounds.height - xy[1])
+            // A popover's points count from the top of its whole window, arrow included, as `popshot` draws it.
+            let height = parts[0] == "popclick" ? window.frame.height : content.bounds.height
+            let location = NSPoint(x: xy[0], y: height - xy[1])
+            let flags: NSEvent.ModifierFlags = parts[0] == "altclick" ? .option : []
             for count in parts[0] == "doubleclick" ? [1, 2] : [1] {
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    if let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    if let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1) {
                         NSApp.postEvent(event, atStart: false)
                     }
