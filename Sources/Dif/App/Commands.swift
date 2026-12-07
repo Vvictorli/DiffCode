@@ -139,7 +139,7 @@ extension AppStore {
                        key: KeyLabel.function(12), modifiers: .option) { [weak self] in self?.terminals.toggle() },
             AppCommand(id: "view.viewer", title: L("Diff (Show/Hide)", "diff（显示 / 隐藏）"), symbol: "doc.text.magnifyingglass",
                        group: .view) { [weak self] in self?.toggleViewer() },
-            AppCommand(id: "view.maximize", title: L("Hide All Tool Windows", "隐藏所有工具栏"), symbol: "arrow.up.left.and.arrow.down.right",
+            AppCommand(id: "view.maximize", title: L("Diff Only", "只看 diff"), symbol: "arrow.up.left.and.arrow.down.right",
                        group: .view, key: KeyLabel.function(12), modifiers: [.command, .shift]) { [weak self] in self?.toggleMaximizeViewer() },
         ] + WindowLayout.Preset.allCases.map { preset in
             // Each floor plan (#43), by name: "Layout: Terminal Right".

@@ -183,7 +183,7 @@ pub fn commands(app: &App) -> Vec<Command> {
         Command::new("view.log", l("Git Log", "提交历史"), Icon::History, View, |a| a.toggle_tab(ProjectTab::Log)).key(Char('9'), ALT),
         Command::new("view.terminal", l("Terminal", "终端"), Icon::WindowConsole, View, |a| a.toggle_terminal()).key(F(12), ALT),
         Command::new("view.viewer", l("Diff (Show/Hide)", "diff（显示 / 隐藏）"), Icon::DocumentText, View, |a| a.toggle_viewer()),
-        Command::new("view.maximize", l("Hide All Tool Windows", "隐藏所有工具栏"), Icon::ArrowMaximize, View, |a| a.toggle_maximize_viewer())
+        Command::new("view.maximize", l("Diff Only", "只看 diff"), Icon::ArrowMaximize, View, |a| a.toggle_maximize_viewer())
             .key(F(12), CTRL_SHIFT),
         // Each floor plan (#43), by name: "Layout: Terminal Right".
         Command::new("view.layout.standard", layout_title(Preset::Standard), Icon::Window, View, |a| a.set_layout(Preset::Standard)),
