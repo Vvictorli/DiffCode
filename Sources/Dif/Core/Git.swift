@@ -122,9 +122,25 @@ enum Git {
 
     private static let baseArgs = ["--no-pager", "-c", "core.quotepath=false", "-c", "color.ui=false"]
 
-    /// What a background reader collected; read only after the reader is known to be done (a group wait).
+    /// One pipe's output, read by the caller only after the group has finished.
     private final class OutputBuffer: @unchecked Sendable {
         var data = Data()
+        var error: POSIXError?
+
+        init(_ handle: FileHandle, group: DispatchGroup, queue: DispatchQueue) {
+            let channel = DispatchIO(type: .stream, fileDescriptor: handle.fileDescriptor, queue: queue) { _ in
+                try? handle.close()
+            }
+            group.enter()
+            channel.read(offset: 0, length: Int.max, queue: queue) { done, data, error in
+                if let data { self.data.append(contentsOf: data) }
+                if done {
+                    if error != 0 { self.error = POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO) }
+                    group.leave()
+                }
+            }
+            channel.close()
+        }
     }
 
     /// The parse state of a `git grep` stream, touched only by the stream's chunks, which come one at a time.
@@ -173,7 +189,8 @@ enum Git {
         let box = ProcessBox()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-                DispatchQueue.global(qos: .userInitiated).async {
+                let queue = DispatchQueue.global(qos: .userInitiated)
+                queue.async {
                     let p = makeProcess(args, in: dir, extraEnvironment: extra)
                     let out = Pipe(), err = Pipe()
                     p.standardOutput = out
@@ -184,39 +201,42 @@ enum Git {
                         // A git that stops reading early must not take the app down with SIGPIPE.
                         _ = fcntl(feed.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
                     }
-                    do { try p.run() } catch { cont.resume(throwing: error); return }
+                    let finished = DispatchGroup()
+                    finished.enter()
+                    p.terminationHandler = { _ in finished.leave() }
+                    do {
+                        try p.run()
+                    } catch {
+                        finished.leave()
+                        cont.resume(throwing: error)
+                        return
+                    }
                     box.attach(p)
                     if let feed, let input {
-                        // Written on its own thread, so git can answer while it reads; closing it ends git's input.
-                        DispatchQueue.global(qos: .userInitiated).async {
-                            try? feed.fileHandleForWriting.write(contentsOf: input)
-                            try? feed.fileHandleForWriting.close()
+                        let handle = feed.fileHandleForWriting
+                        let data = input.withUnsafeBytes { DispatchData(bytes: $0) }
+                        DispatchIO.write(toFileDescriptor: handle.fileDescriptor, data: data, runningHandlerOn: queue) { _, _ in
+                            try? handle.close()
                         }
                     }
 
-                    // Drain stderr on another thread so a chatty process can't deadlock on a full pipe.
-                    let errBuffer = OutputBuffer()
-                    let group = DispatchGroup()
-                    group.enter()
-                    DispatchQueue.global(qos: .utility).async {
-                        errBuffer.data = err.fileHandleForReading.readDataToEndOfFile()
-                        group.leave()
-                    }
-                    let data = out.fileHandleForReading.readDataToEndOfFile()
-                    group.wait()
-                    let errData = errBuffer.data
-                    p.waitUntilExit()
-
-                    if box.cancelled {
-                        cont.resume(throwing: CancellationError())
-                    } else if okStatuses.contains(p.terminationStatus) {
-                        cont.resume(returning: data)
-                    } else {
-                        var msg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                        // Some commands report on stdout (a merge's CONFLICT lines); keep that too, briefly.
-                        let out = String(decoding: data.prefix(4096), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !out.isEmpty, out.contains("CONFLICT") || msg.isEmpty { msg = msg.isEmpty ? out : out + "\n" + msg }
-                        cont.resume(throwing: Failure(status: p.terminationStatus, message: msg))
+                    // A burst of refreshes can exhaust GCD's workers if they block waiting for pipe I/O.
+                    let output = OutputBuffer(out.fileHandleForReading, group: finished, queue: queue)
+                    let errors = OutputBuffer(err.fileHandleForReading, group: finished, queue: queue)
+                    finished.notify(queue: queue) {
+                        if box.cancelled {
+                            cont.resume(throwing: CancellationError())
+                        } else if let error = output.error ?? errors.error {
+                            cont.resume(throwing: error)
+                        } else if okStatuses.contains(p.terminationStatus) {
+                            cont.resume(returning: output.data)
+                        } else {
+                            var msg = String(decoding: errors.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                            // Some commands report on stdout (a merge's CONFLICT lines); keep that too, briefly.
+                            let out = String(decoding: output.data.prefix(4096), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !out.isEmpty, out.contains("CONFLICT") || msg.isEmpty { msg = msg.isEmpty ? out : out + "\n" + msg }
+                            cont.resume(throwing: Failure(status: p.terminationStatus, message: msg))
+                        }
                     }
                 }
             }
