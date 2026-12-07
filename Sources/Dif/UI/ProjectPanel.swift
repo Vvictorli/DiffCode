@@ -1064,6 +1064,29 @@ struct LogPanel: View {
         max(leastMessageRoom, panel - UI.s(37) - UI.s(24) * CGFloat(min(max(fileRows, 1), 2)) - 8)
     }
 
+    /// Caps how much of a huge commit message SwiftUI lays out at once; the full text stays available to copy.
+    static func previewMessage(_ text: String, maxLines: Int = 80, maxCharacters: Int = 4_000) -> (text: String, omittedLines: Int, truncated: Bool) {
+        guard !text.isEmpty else { return ("", 0, false) }
+        var lines = 1
+        var chars = 0
+        var cut: String.Index?
+        var index = text.startIndex
+        while index < text.endIndex {
+            let ch = text[index]
+            if ch.isNewline {
+                if lines >= maxLines { cut = index; break }
+                lines += 1
+            }
+            if chars >= maxCharacters { cut = index; break }
+            chars += 1
+            index = text.index(after: index)
+        }
+        guard let cut else { return (text, 0, false) }
+        let omittedLines = text[cut...].utf8.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) }
+        let preview = String(text[..<cut]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (preview, omittedLines, true)
+    }
+
     /// The commits, newest first; more load on the way down.
     private var commits: some View {
         KeyboardList(rows: project.commits,
@@ -1252,8 +1275,12 @@ private struct CommitDetail: View {
                                    collapsed: project.commitCollapsed, filter: "", splitUnversioned: false)
         VStack(spacing: 0) {
             if let commit = project.selectedCommit {
+                let fullText = project.commitBody.isEmpty ? commit.subject : project.commitBody
+                let room = LogPanel.messageRoom(panel: height, fileRows: rows.count, chosen: store.settings.logMessageHeight)
                 VStack(alignment: .leading, spacing: 4) {
-                    message(project.commitBody.isEmpty ? commit.subject : project.commitBody, fileRows: rows.count)
+                    CommitMessageView(fullText: fullText, room: room,
+                                      wholeMessage: $wholeMessage, shownMessage: $shownMessage,
+                                      onCopyFull: { store.copyText(fullText) })
                         .id(commit.hash) // another commit's message starts at its top
                     HStack(spacing: 6) {
                         Text(commit.author)
@@ -1317,40 +1344,6 @@ private struct CommitDetail: View {
         }
     }
 
-    /// The whole message, subject and body. A short one takes the room it needs. A long one gets what the files
-    /// below leave, but half the panel at least, and scrolls there, fading at the foot so that it shows there is
-    /// more. So many files get the other half, and the taller the panel is dragged, the more of them show. The line
-    /// under the message moves that share: dragged, it sets the most every message takes.
-    private func message(_ text: String, fileRows: Int) -> some View {
-        let fade = UI.s(14)
-        let label = Text(text)
-            .font(.ui(size: 12))
-            .foregroundStyle(Color.difText)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // All of it, scrolling or not: how far down the line under it can be dragged.
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wholeMessage = $0 }
-        let room = LogPanel.messageRoom(panel: height, fileRows: fileRows, chosen: store.settings.logMessageHeight)
-        return ViewThatFits(in: .vertical) {
-            label
-            ScrollView {
-                // Scrolled to the end, the last line comes clear of the fade.
-                label.padding(.bottom, fade)
-            }
-            .mask {
-                VStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: fade)
-                }
-            }
-        }
-        // As tall as the message, up to the room: the scrolling one is picked only when the message is taller.
-        .frame(maxHeight: room)
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shownMessage = $0 }
-    }
-
     /// The line between the message and the files. Dragged, it sets the most a message takes, for every commit: a
     /// shorter one still takes only what it needs. A double-click shares the details out by themselves again.
     private func messageLine(fileRows: Int) -> some View {
@@ -1377,5 +1370,58 @@ private struct CommitDetail: View {
     private func toggle(_ row: ChangeRow) {
         guard row.file == nil else { return }
         if project.commitCollapsed.contains(row.id) { project.commitCollapsed.remove(row.id) } else { project.commitCollapsed.insert(row.id) }
+    }
+}
+
+/// The selected commit's message, isolated from file selection updates and capped so huge release messages stay snappy.
+private struct CommitMessageView: View {
+    var fullText: String
+    var room: CGFloat
+    @Binding var wholeMessage: CGFloat
+    @Binding var shownMessage: CGFloat
+    var onCopyFull: () -> Void
+
+    var body: some View {
+        let fade = UI.s(14)
+        let preview = LogPanel.previewMessage(fullText)
+        let content = VStack(alignment: .leading, spacing: 6) {
+            Text(preview.text)
+                .font(.ui(size: 12))
+                .foregroundStyle(Color.difText)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if preview.truncated {
+                HStack(spacing: 6) {
+                    Text(preview.omittedLines > 0
+                         ? L("\(preview.omittedLines) more lines omitted", "已省略其余 \(preview.omittedLines) 行")
+                         : L("Long message truncated", "提交信息过长，已截断显示"))
+                        .foregroundStyle(Color.difText3)
+                    Button(L("Copy Full Message", "复制完整提交信息"), action: onCopyFull)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.difAccent)
+                }
+                .font(.ui(size: 11))
+            }
+        }
+        // All of it, scrolling or not: how far down the line under it can be dragged.
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wholeMessage = $0 }
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView {
+                // Scrolled to the end, the last line comes clear of the fade.
+                content.padding(.bottom, fade)
+            }
+            .mask {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: fade)
+                }
+            }
+        }
+        // As tall as the message, up to the room: the scrolling one is picked only when the message is taller.
+        .frame(maxHeight: room)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shownMessage = $0 }
     }
 }

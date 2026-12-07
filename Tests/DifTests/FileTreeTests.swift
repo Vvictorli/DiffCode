@@ -204,6 +204,27 @@ final class LogLayoutTests: XCTestCase {
         // In details too short to leave two files, the message keeps its two lines.
         XCTAssertEqual(LogPanel.messageRoom(panel: 100, fileRows: 40, chosen: 80), LogPanel.leastMessageRoom)
     }
+
+    @MainActor
+    func testHugeCommitMessageIsTruncatedForPreview() {
+        let short = "Fix bug\n\nSmall change"
+        let untouched = LogPanel.previewMessage(short, maxLines: 5, maxCharacters: 100)
+        XCTAssertEqual(untouched.text, short)
+        XCTAssertEqual(untouched.omittedLines, 0)
+        XCTAssertFalse(untouched.truncated)
+
+        let manyLines = (1...10).map { "line \($0)" }.joined(separator: "\n")
+        let byLines = LogPanel.previewMessage(manyLines, maxLines: 3, maxCharacters: 1000)
+        XCTAssertEqual(byLines.text, "line 1\nline 2\nline 3")
+        XCTAssertEqual(byLines.omittedLines, 7)
+        XCTAssertTrue(byLines.truncated)
+
+        let longSingleLine = String(repeating: "a", count: 50)
+        let byChars = LogPanel.previewMessage(longSingleLine, maxLines: 10, maxCharacters: 20)
+        XCTAssertEqual(byChars.text.count, 20)
+        XCTAssertEqual(byChars.omittedLines, 0)
+        XCTAssertTrue(byChars.truncated)
+    }
 }
 
 final class ShellTests: XCTestCase {
