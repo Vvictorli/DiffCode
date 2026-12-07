@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.17.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.17.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>窗口布局。</b>六种布局：标准（终端在 diff 下方）、终端通栏、终端在右（终端单独占右边一整栏，适合在 diff 旁边一直开着 agent）、变更在右、变更在上、紧凑。在顶栏右端的布局按钮、「设置 → 布局」或「查找操作」里切换。</li>
+  <li><b>每块区域一个开关。</b>同一个按钮里，侧边栏、变更、diff、终端都能单独显示或隐藏。<kbd>⌥</kbd> 单击开关只显示那一块，再按一次恢复；<kbd>⇧⌘F12</kbd> 只看 diff。显示了哪些区域、分隔线拖到哪里都会记住。</li>
+</ul>
+
+<h3>改动</h3>
+<ul>
+  <li>「设置 → 终端位置」换成了「布局」，原来的选择会自动沿用。diff 标题栏里的侧边栏、列表、终端按钮让位给布局按钮，快捷键照旧。</li>
+</ul>
+
+<h3>修复</h3>
+<ul>
+  <li><b>项目多时，启动后「变更」列表不再一直转圈。</b>长项目列表滚动更顺，切换项目也更快。感谢 @lorenwan 贡献。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Layouts.</b> Six ways to lay out the window: Standard (the terminal under the diff), Full-Width Terminal, Terminal Right (the terminal in a full-height column of its own — room for an agent beside the diff), Changes Right, Changes on Top and Compact. Pick one from the layout button at the right end of the top bar, in Settings, or in Find Action.</li>
+  <li><b>A switch for each part.</b> The same button shows and hides the sidebar, the changes, the diff and the terminal. <kbd>⌥</kbd>-click a switch to show that part alone, and again to put the rest back; <kbd>⇧⌘F12</kbd> shows only the diff. What shows and where you drag the dividers are remembered.</li>
+</ul>
+
+<h3>Changed</h3>
+<ul>
+  <li>Settings' <i>Terminal position</i> is now <i>Layout</i>, and your choice carries over. The sidebar, list and terminal buttons in the diff's header made way for the layout button; their shortcuts still work.</li>
+</ul>
+
+<h3>Fixed</h3>
+<ul>
+  <li><b>No more endless spinner in the Changes list at launch with many projects.</b> A long project list also scrolls smoothly and switches projects faster. Thanks to @lorenwan.</li>
+</ul>
+</body>
+</html>
