@@ -3,7 +3,38 @@
 //   swift Scripts/make-icon.swift <out.iconset> <preview.png>
 // For Windows, the same icon with its tile filling the canvas, as Windows icons do, as an .ico:
 //   swift Scripts/make-icon.swift --windows windows/crates/app/res/DiffCode.ico
+// The large images of an .icns that iconutil made, swapped for an .iconset's PNGs as they are (iconutil stores them as
+// 32-bit PNGs, undoing any compression; see Scripts/build-app.sh):
+//   swift Scripts/make-icon.swift --swap <icns> <in.iconset>
 import AppKit
+
+if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--swap" {
+    // An .icns is "icns" and its length, then for each image a four-letter type and its length (these 8 bytes
+    // included). Only 128 px and up: the small ones iconutil keeps in formats of their own, which the system reads
+    // there (a PNG in their place came out garbled in Finder at 16 pt), and they weigh almost nothing.
+    let large = ["ic07": "128x128", "ic13": "128x128@2x", "ic08": "256x256", "ic14": "256x256@2x", "ic09": "512x512",
+                 "ic10": "512x512@2x"]
+    let icnsURL = URL(fileURLWithPath: CommandLine.arguments[2]), iconset = URL(fileURLWithPath: CommandLine.arguments[3])
+    func be32(_ v: Int) -> Data { Data([UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]) }
+    func readBE32(_ d: Data, _ at: Int) -> Int { d[at..<at + 4].reduce(0) { $0 << 8 | Int($1) } }
+    let icns = try Data(contentsOf: icnsURL)
+    guard icns.prefix(4) == Data("icns".utf8) else { fatalError("not an .icns: \(icnsURL.path)") }
+    var body = Data(), at = 8
+    while at + 8 <= icns.count {
+        let type = String(decoding: icns[at..<at + 4], as: UTF8.self), length = readBE32(icns, at + 4)
+        if let name = large[type] {
+            let png = try Data(contentsOf: iconset.appendingPathComponent("icon_\(name).png"))
+            body.append(Data(type.utf8)); body.append(be32(8 + png.count)); body.append(png)
+        } else {
+            body.append(icns[at..<at + length])
+        }
+        at += length
+    }
+    var out = Data("icns".utf8)
+    out.append(be32(8 + body.count)); out.append(body)
+    try out.write(to: icnsURL)
+    exit(0)
+}
 
 func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
     CGColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,

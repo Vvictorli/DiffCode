@@ -144,6 +144,15 @@ fi
 ICONSET="$(mktemp -d)/AppIcon.iconset"
 swift "$ROOT/Scripts/make-icon.swift" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+# Smooth gradients kept as 32-bit PNGs weigh 1.3 MB, a fifth of the download. pngquant at quality 90-98 looks the same
+# (a quarter of a megabyte); a PNG it cannot bring within that quality stays as it was. iconutil stores them as 32-bit
+# PNGs again, so make-icon.swift swaps the large ones in afterwards.
+if command -v pngquant >/dev/null 2>&1; then
+    pngquant --quality=90-98 --speed 1 --strip --force --ext .png "$ICONSET"/*.png || true
+    swift "$ROOT/Scripts/make-icon.swift" --swap "$APP/Contents/Resources/AppIcon.icns" "$ICONSET"
+else
+    echo "warning: pngquant not found (brew install pngquant): the icon stays uncompressed, 1 MB more" >&2
+fi
 rm -rf "$(dirname "$ICONSET")"
 
 # A smaller heap for the app's own process (see AppEnvironment.ownProcessOnlyKeys; git and the terminal do not get
