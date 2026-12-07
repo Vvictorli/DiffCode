@@ -229,8 +229,11 @@ extension WorkingTree {
         let scratch = try await Scratch.make(for: root)
         defer { scratch.discard() }
         let messageFile = try await scratch.write(Data((text + "\n").utf8), named: "message")
+        // A deletion or a rename git staged itself (the other side's) is in neither the index nor the working tree: it
+        // is already as it goes in, and naming it to `add` would fail (#48).
+        let present = try await presentPaths(paths, in: root)
         // `-A` also takes a ticked file's deletion.
-        try await git(["add", "-A"], paths: paths, in: root)
+        try await git(["add", "-A"], paths: paths.filter(present.contains), in: root)
         _ = try await Git.run(["commit", "--quiet", "--file=\(messageFile.path)"], in: root)
         let hash = try await Git.runString(["rev-parse", "HEAD"], in: root).trimmingCharacters(in: .whitespacesAndNewlines)
         return CommitResult(hash: hash, isRoot: false, fileCount: changes.count, message: text)

@@ -141,6 +141,41 @@ enum WorkingTree {
         try await flush()
     }
 
+    /// Which of `paths` git still has, in the index or in the working tree. A deletion or a rename git has staged
+    /// itself (the other side's, in a merge) leaves its path in neither, and naming that path to `git add` fails with
+    /// "pathspec did not match" (#48). Asked just before acting, as the list on screen may be a moment old.
+    static func presentPaths(_ paths: [String], in root: URL) async throws -> Set<String> {
+        // What git lists, and every folder above it (an untracked folder can stand for what is in it).
+        var listed = Set<String>()
+        var batch: [String] = []
+        var bytes = 0
+        func flush() async throws {
+            guard !batch.isEmpty else { return }
+            let data = try await Git.run(["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--"] + batch, in: root)
+            for raw in data.split(separator: 0, omittingEmptySubsequences: true) {
+                var name = String(decoding: raw, as: UTF8.self)
+                listed.insert(name)
+                while let slash = name.lastIndex(of: "/") {
+                    name = String(name[..<slash])
+                    listed.insert(name)
+                }
+            }
+            batch = []
+            bytes = 0
+        }
+        for path in paths {
+            batch.append(path)
+            bytes += path.utf8.count + 1
+            if bytes > 60_000 { try await flush() }
+        }
+        try await flush()
+        return Set(paths.filter { path in
+            var trimmed = Substring(path)
+            while trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
+            return listed.contains(String(trimmed))
+        })
+    }
+
     /// Which of `paths` HEAD has. Asked just before acting, because the list on screen may be a moment old
     /// and "added" or "untracked" is only safe to act on while it is still true.
     private static func pathsInHead(_ paths: [String], in root: URL) async -> Set<String> {

@@ -120,6 +120,36 @@ final class CommitTests: XCTestCase {
         Dictionary(uniqueKeysWithValues: try await Git.status(in: root).changes.map { ($0.path, $0) })
     }
 
+    /// A merge whose other side deleted a file: git staged the deletion, so the file is in neither the index nor the
+    /// working tree, and adding it by name failed with "pathspec did not match" (#48). So did a rename's old path.
+    func testAMergeCommitKeepsWhatGitAlreadyStaged() async throws {
+        try write("conflict.txt", "line\n")
+        try git("add", "conflict.txt")
+        try git("commit", "-q", "-m", "Add conflict.txt")
+        try git("checkout", "-q", "-b", "incoming")
+        try git("rm", "-q", "old.txt")
+        try git("mv", "src/B.kt", "src/Bee.kt")
+        try write("conflict.txt", "theirs\n")
+        try git("commit", "-q", "-am", "Incoming")
+        try git("checkout", "-q", "main")
+        try write("conflict.txt", "ours\n")
+        try git("commit", "-q", "-am", "Main")
+        _ = try? await Git.run(["merge", "-q", "--no-ff", "incoming"], in: root) // stops on the conflict
+        try write("conflict.txt", "both\n")
+        try git("add", "conflict.txt")
+        try write("notes.txt", "mine\n") // the user's own, ticked too
+        let all = try await Git.status(in: root).changes
+        XCTAssertTrue(all.contains { $0.path == "old.txt" })
+
+        _ = try await WorkingTree.commitMerge(message: "Merge incoming", adding: all, in: root)
+        let parents = try await output("rev-list", "--parents", "-n", "1", "HEAD")
+        XCTAssertEqual(parents.split(separator: " ").count, 3)
+        let files = try await output("ls-tree", "-r", "--name-only", "HEAD")
+        XCTAssertEqual(Set(files.split(separator: "\n").map(String.init)), ["conflict.txt", "notes.txt", "src/A.kt", "src/Bee.kt"])
+        let conflict = try await output("show", "HEAD:conflict.txt")
+        XCTAssertEqual(conflict, "both")
+    }
+
     func testOnlyTheTickedFilesAreCommittedAndOtherStagedWorkStaysStaged() async throws {
         try write("src/A.kt", "class A { val x = 1 }\n")
         try write("src/B.kt", "class B { val y = 2 }\n")

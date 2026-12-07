@@ -311,6 +311,10 @@ pub fn commit_merge(message: &str, adding: &[FileChange], root: &Path) -> Result
     let paths = commit_paths(adding);
     let scratch = Scratch::make(root)?;
     let message_file = scratch.write("message", format!("{text}\n").as_bytes())?;
+    // A deletion or a rename git staged itself (the other side's) is in neither the index nor the working tree: it is
+    // already as it goes in, and naming it to `add` would fail (#48).
+    let present = crate::working_tree::present_paths(&paths, root)?;
+    let paths: Vec<String> = paths.into_iter().filter(|p| present.contains(p)).collect();
     // `-A` also takes a ticked file's deletion.
     git_paths(&["add", "-A"], &paths, root, &[])?;
     git::run(root, ["commit".to_string(), "--quiet".into(), format!("--file={message_file}")])?;
@@ -605,6 +609,47 @@ mod tests {
 
         undo_commit(&result, root).unwrap();
         assert_eq!(sh(root, &["log", "--format=%s"]).trim(), "init");
+    }
+
+    /// A merge whose other side deleted a file: git staged the deletion, so the file is in neither the index nor the
+    /// working tree, and adding it by name failed with "pathspec did not match" (#48). So did a rename's old path.
+    #[test]
+    fn merge_commit_keeps_what_git_already_staged() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = repo();
+        let root = dir.path();
+        std::fs::write(root.join("legacy.txt"), "old\n").unwrap();
+        std::fs::write(root.join("conflict.txt"), "line\n").unwrap();
+        std::fs::write(root.join("moved.txt"), "moved\n").unwrap();
+        sh(root, &["add", "."]);
+        sh(root, &["commit", "-q", "-m", "init"]);
+        sh(root, &["checkout", "-q", "-b", "incoming"]);
+        sh(root, &["rm", "-q", "legacy.txt"]);
+        sh(root, &["mv", "moved.txt", "renamed.txt"]);
+        std::fs::write(root.join("conflict.txt"), "theirs\n").unwrap();
+        sh(root, &["commit", "-q", "-am", "incoming"]);
+        sh(root, &["checkout", "-q", "main"]);
+        std::fs::write(root.join("conflict.txt"), "ours\n").unwrap();
+        sh(root, &["commit", "-q", "-am", "main"]);
+        // Stops on the conflict.
+        assert!(git::cmd(root, ["merge", "-q", "--no-ff", "incoming"]).run().is_err());
+        std::fs::write(root.join("conflict.txt"), "both\n").unwrap();
+        sh(root, &["add", "conflict.txt"]);
+        // And something of the user's own, ticked too.
+        std::fs::write(root.join("notes.txt"), "mine\n").unwrap();
+
+        let changes = git::status(root, None).unwrap().changes;
+        assert!(changes.iter().any(|c| c.path == "legacy.txt"), "{changes:?}");
+        commit_merge("Merge incoming", &changes, root).unwrap();
+        assert_eq!(sh(root, &["rev-list", "--parents", "-n", "1", "HEAD"]).split_whitespace().count(), 3);
+        assert_eq!(sh(root, &["show", "HEAD:conflict.txt"]), "both\n");
+        assert_eq!(sh(root, &["show", "HEAD:renamed.txt"]), "moved\n");
+        assert_eq!(sh(root, &["show", "HEAD:notes.txt"]), "mine\n");
+        for gone in ["legacy.txt", "moved.txt"] {
+            assert!(git::cmd(root, ["cat-file", "-e", &format!("HEAD:{gone}")]).run().is_err(), "{gone}");
+        }
     }
 
     #[test]

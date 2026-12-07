@@ -280,6 +280,45 @@ pub fn git_paths(arguments: &[&str], paths: &[String], root: &Path, env: &[(&str
 
 /// Which of `paths` HEAD has. Asked just before acting, because the list on screen may be a moment old
 /// and "added" or "untracked" is only safe to act on while it is still true.
+/// Which of `paths` git still has, in the index or in the working tree. A deletion or a rename git has staged itself
+/// (the other side's, in a merge) leaves its path in neither, and naming that path to `git add` fails with "pathspec
+/// did not match" (#48). Asked just before acting, as the list on screen may be a moment old.
+pub(crate) fn present_paths(paths: &[String], root: &Path) -> Result<HashSet<String>> {
+    // Windows limits a command line to 32767 UTF-16 units; stay well under it.
+    const LIMIT: usize = if cfg!(windows) { 24_000 } else { 60_000 };
+    // What git lists, and every folder above it (an untracked folder can stand for what is in it).
+    let mut listed: HashSet<String> = HashSet::new();
+    let mut ask = |batch: &[&String]| -> Result<()> {
+        let mut args: Vec<String> =
+            ["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--"].iter().map(|s| s.to_string()).collect();
+        args.extend(batch.iter().map(|s| s.to_string()));
+        for name in crate::util::split_nul(&git::run(root, args)?) {
+            let mut end = name.len();
+            while let Some(slash) = name[..end].rfind('/') {
+                listed.insert(name[..slash].to_string());
+                end = slash;
+            }
+            listed.insert(name);
+        }
+        Ok(())
+    };
+    let mut batch: Vec<&String> = Vec::new();
+    let mut bytes = 0;
+    for path in paths {
+        batch.push(path);
+        bytes += path.len() + 3;
+        if bytes > LIMIT {
+            ask(&batch)?;
+            batch.clear();
+            bytes = 0;
+        }
+    }
+    if !batch.is_empty() {
+        ask(&batch)?;
+    }
+    Ok(paths.iter().filter(|p| listed.contains(p.trim_end_matches('/'))).cloned().collect())
+}
+
 fn paths_in_head(paths: &[String], root: &Path) -> HashSet<String> {
     let mut found = HashSet::new();
     for chunk in paths.chunks(400) {
