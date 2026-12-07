@@ -129,7 +129,7 @@ fn panel_header(app: &mut App, ui: &mut Ui, header: Rect, project: ProjectId, co
     let title_w = ui.text_width(&title, font).ceil();
     let left = header.x + t.s(14.0);
     if app.hosts_switches(Region::Terminal) {
-        right = super::layout_switches::button(app, ui, right, cy);
+        right = super::layout_switches::button(app, ui, right, cy, false);
         right -= t.s(5.0);
         ui.vline(right, cy - t.s(7.0), t.s(14.0), t.hairline);
         right -= t.s(6.0);

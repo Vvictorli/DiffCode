@@ -34,7 +34,7 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     if app.hosts_switches(crate::layout::Region::Sidebar) {
         let bar = area.take_top(super::caption::bar_height(ui));
         let right = bar.right() - t.s(8.0) - app.caption_width;
-        super::layout_switches::button(app, ui, right, bar.center().y);
+        super::layout_switches::button(app, ui, right, bar.center().y, true);
     }
 
     // The header: a caption, the search button and the add button.

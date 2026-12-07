@@ -250,7 +250,7 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     // What the window shows, and the floor plan it lies by (#43): here while the viewer shows. It stays, since it is
     // what makes room.
     if app.hosts_switches(Region::Viewer) {
-        right = super::layout_switches::button(app, ui, right, cy);
+        right = super::layout_switches::button(app, ui, right, cy, true);
         if has_request && essential(right, 1.0) {
             divider(ui, &mut right);
         }

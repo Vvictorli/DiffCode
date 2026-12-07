@@ -8,10 +8,12 @@
 use crate::app::App;
 use crate::core::lang::l;
 use crate::geom::{Color, Point, Rect, Size};
+use crate::icons::Icon;
 use crate::input::{Event, Key};
 use crate::layout::{self, Preset, Region};
 use crate::paint::Overflow;
 use crate::ui::{layer, Align, Id, Ui};
+use crate::widgets::icon_button;
 
 /// The key held while clicking a switch to show that part alone: Alt, except on Linux, where many window managers
 /// (Xfce, MATE, Plasma 5) take Alt+click to move the window and the click never arrives. Either key works anywhere.
@@ -27,23 +29,42 @@ fn button_size(ui: &Ui) -> Size {
     Size::new(ui.theme.s(26.0), ui.theme.s(24.0))
 }
 
-/// How wide the layout button is.
-pub fn width(ui: &Ui) -> f32 {
-    button_size(ui).w
+/// Whether the terminal's button goes beside the layout button: showing the terminal is done all the time, unlike
+/// changing the layout, so it keeps a button of its own. The terminal's own header goes without (`terminal` false):
+/// it has its own to hide them.
+fn terminal_button(app: &App, terminal: bool) -> bool {
+    terminal && app.has_terminal() && app.selected.is_some()
 }
 
-/// Draws the layout button ending at `right`, centred on `cy`. Returns where it begins.
-pub fn button(app: &mut App, ui: &mut Ui, right: f32, cy: f32) -> f32 {
+/// How wide the layout button is, with the terminal's button beside it when it has one.
+pub fn width(app: &App, ui: &Ui, terminal: bool) -> f32 {
+    let w = button_size(ui).w;
+    if terminal_button(app, terminal) { w * 2.0 + ui.theme.s(2.0) } else { w }
+}
+
+/// Draws the layout button, and the terminal's button right of it unless `terminal` is false, ending at `right`,
+/// centred on `cy`. Returns where they begin.
+pub fn button(app: &mut App, ui: &mut Ui, right: f32, cy: f32, terminal: bool) -> f32 {
     let size = button_size(ui);
+    let mut right = right;
+    if terminal_button(app, terminal) {
+        let r = Rect::new(right - size.w, cy - size.h / 2.0, size.w, size.h);
+        let visible = app.terminals.visible;
+        let tip = if visible { l("Hide Terminal (Alt+F12)", "隐藏终端 (Alt+F12)") } else { l("Show Terminal (Alt+F12)", "显示终端 (Alt+F12)") };
+        if icon_button(ui, Id::new("terminal-toggle"), r, Icon::WindowConsole, &tip, true, visible).clicked {
+            app.toggle_terminal();
+        }
+        if !visible && app.selected.is_some_and(|p| app.terminals.needs_attention(p)) {
+            attention_dot(ui, r);
+        }
+        right = r.x - ui.theme.s(2.0);
+    }
     let rect = Rect::new(right - size.w, cy - size.h / 2.0, size.w, size.h);
     let open = app.layout_picker.is_some();
     let shown = app.shown_regions();
     let tip = l("Layout and the parts shown…", "布局与显示的区域…");
     if plan_button(ui, Id::new("layout-plans"), rect, app.settings.layout, &shown, &Region::ALL, None, &tip, open).clicked {
         app.layout_picker = if open { None } else { Some(rect) };
-    }
-    if !app.is_on(Region::Terminal) && app.selected.is_some_and(|p| app.terminals.needs_attention(p)) {
-        attention_dot(ui, rect);
     }
     rect.x
 }

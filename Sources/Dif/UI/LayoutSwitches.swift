@@ -7,23 +7,25 @@ import SwiftUI
 /// The button draws the floor plan in use with the parts that show solid. Laying out the window is rare, so the header
 /// keeps only this one button (the user's ruling): a click opens the switches and the plans.
 struct LayoutSwitches: View {
+    /// The terminal's button beside it, which the terminal's own header goes without: it has its own to hide them.
+    var terminalButton = true
     @Environment(AppStore.self) private var store
     @State private var choosing = false
 
     var body: some View {
-        PlanButton(preset: store.settings.layout, solid: store.shownRegions,
-                   help: L("Layout and the parts shown…", "布局与显示的区域…"), isActive: choosing) { choosing = true }
-            .overlay(alignment: .topTrailing) {
-                if !store.isOn(.terminal), let project = store.currentProject, store.terminals.needsAttention(project) {
-                    // A terminal rang while hidden.
-                    Circle().fill(Color.orange).frame(width: 6, height: 6).offset(x: -2, y: 2).allowsHitTesting(false)
+        HStack(spacing: 2) {
+            PlanButton(preset: store.settings.layout, solid: store.shownRegions,
+                       help: L("Layout and the parts shown…", "布局与显示的区域…"), isActive: choosing) { choosing = true }
+                .popover(isPresented: $choosing, arrowEdge: .bottom) {
+                    LayoutPicker { choosing = false }
+                        .onDisappear { [weak store] in Self.giveKeyboardBack(to: store?.window) }
                 }
+            // Showing the terminal is done all the time, unlike changing the layout: it keeps a button of its own.
+            if terminalButton, AppEnvironment.hasTerminal, let project = store.currentProject {
+                TerminalToggle(project: project)
             }
-            .popover(isPresented: $choosing, arrowEdge: .bottom) {
-                LayoutPicker { choosing = false }
-                    .onDisappear { [weak store] in Self.giveKeyboardBack(to: store?.window) }
-            }
-            .fixedSize()
+        }
+        .fixedSize()
     }
 
     /// The popover had the keyboard once clicked, and closing it leaves no window with it: the next click in the
@@ -33,6 +35,26 @@ struct LayoutSwitches: View {
         DispatchQueue.main.async { [weak window] in
             guard NSApp.isActive, let window, NSApp.keyWindow == nil || NSApp.keyWindow?.isVisible == false else { return }
             window.makeKey()
+        }
+    }
+}
+
+/// Shows and hides the terminals, as ⌥F12 does. Lights up while they are shown, and carries a dot when one rings while
+/// they are hidden.
+private struct TerminalToggle: View {
+    let project: Project
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let terminals = store.terminals
+        IconButton(symbol: "terminal", help: terminals.isVisible ? L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)") : L("Show Terminal (⌥F12)", "显示终端 (⌥F12)"),
+                   isActive: terminals.isVisible, size: 12.5) {
+            terminals.toggle()
+        }
+        .overlay(alignment: .topTrailing) {
+            if !terminals.isVisible, terminals.needsAttention(project) {
+                Circle().fill(Color.orange).frame(width: 6, height: 6).offset(x: -3, y: 3).allowsHitTesting(false)
+            }
         }
     }
 }

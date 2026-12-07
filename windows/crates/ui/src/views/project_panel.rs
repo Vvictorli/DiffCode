@@ -63,7 +63,7 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let caption = if app.is_top_right(Region::List) { app.caption_width } else { 0.0 };
     let mut right = rect.right() - t.s(8.0) - caption;
     let hosts = app.hosts_switches(Region::List);
-    let tabs_stop = if hosts { right - super::layout_switches::width(ui) - t.s(4.0) } else { rect.right() };
+    let tabs_stop = if hosts { right - super::layout_switches::width(app, ui, true) - t.s(4.0) } else { rect.right() };
     ui.push_clip(Rect::new(rect.x, rect.y, (tabs_stop - rect.x).max(0.0), rect.h));
     if tab_button(ui, &mut x, cy, &changes, Some(count), "Alt+0", tab == ProjectTab::Changes) {
         app.set_tab(ProjectTab::Changes);
@@ -76,7 +76,7 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
 
     let size = Size::new(t.s(26.0), t.s(24.0));
     if hosts {
-        right = super::layout_switches::button(app, ui, right, cy) - t.s(8.0);
+        right = super::layout_switches::button(app, ui, right, cy, true) - t.s(8.0);
     }
     let room = right - x;
     let all = room >= size.w * 4.0 + t.s(16.0);

@@ -82,7 +82,7 @@ fn tabs(app: &mut App, ui: &mut Ui, folder: &Path, total: usize, rect: Rect) {
     let caption = if app.is_top_right(crate::layout::Region::List) { app.caption_width } else { 0.0 };
     let mut right = rect.right() - t.s(8.0) - caption;
     if app.hosts_switches(crate::layout::Region::List) {
-        right = super::layout_switches::button(app, ui, right, cy) - t.s(8.0);
+        right = super::layout_switches::button(app, ui, right, cy, true) - t.s(8.0);
     }
     let mut next = || {
         right -= size.w;

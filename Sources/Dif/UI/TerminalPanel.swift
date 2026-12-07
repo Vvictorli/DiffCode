@@ -97,7 +97,7 @@ struct TerminalPanel: View {
             buttons
             if store.hostsSwitches(.terminal) {
                 Divider().frame(height: UI.s(14))
-                LayoutSwitches()
+                LayoutSwitches(terminalButton: false)
             }
         }
     }
