@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.17.5</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.17.5</h2>
+
+<h3>修复</h3>
+<ul>
+  <li><b>词级高亮只标真正改过的行。</b>几行代码整块换成另一些代码时，<code>this</code>、<code>.</code>、<code>(</code>、<code>)</code>、<code>;</code> 这些常见符号会跨行碰巧对上，毫不相干的行也被标出词来。现在每一行只和它真正对应的那一行比较，两行足够相似才标出改动的词；整块换掉的代码只保留整行底色。<code>getInitForm()</code> 改成 <code>getInitForm(true)</code> 时也只标 <code>true</code>，不再连括号一起标。</li>
+</ul>
+
+<hr>
+
+<h3>Fixed</h3>
+<ul>
+  <li><b>Word highlights only where a line was edited.</b> When a block of lines was replaced by different ones, common words and punctuation such as <code>this</code>, <code>.</code>, <code>(</code>, <code>)</code> and <code>;</code> lined up across unrelated lines and lit up words in them. Each line is now compared only with the line it was edited from, and its changed words show only when the two are similar enough; a replaced block keeps its whole-line colouring. Changing <code>getInitForm()</code> to <code>getInitForm(true)</code> now marks <code>true</code> alone, not the parentheses with it.</li>
+</ul>
+</body>
+</html>
