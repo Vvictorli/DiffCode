@@ -1064,27 +1064,15 @@ struct LogPanel: View {
         max(leastMessageRoom, panel - UI.s(37) - UI.s(24) * CGFloat(min(max(fileRows, 1), 2)) - 8)
     }
 
-    /// Caps how much of a huge commit message SwiftUI lays out at once; the full text can be expanded or copied.
-    static func previewMessage(_ text: String, maxLines: Int = 1_000, maxCharacters: Int = 100_000) -> (text: String, omittedLines: Int, truncated: Bool) {
-        guard !text.isEmpty else { return ("", 0, false) }
+    /// Long commit messages are handed to a non-contiguous NSTextView so SwiftUI never lays out thousands of lines upfront.
+    static func usesLazyMessageView(_ text: String, maxLines: Int = 80, maxCharacters: Int = 4_000) -> Bool {
+        if text.utf8.count > maxCharacters { return true }
         var lines = 1
-        var chars = 0
-        var cut: String.Index?
-        var index = text.startIndex
-        while index < text.endIndex {
-            let ch = text[index]
-            if ch.isNewline {
-                if lines >= maxLines { cut = index; break }
-                lines += 1
-            }
-            if chars >= maxCharacters { cut = index; break }
-            chars += 1
-            index = text.index(after: index)
+        for byte in text.utf8 where byte == 0x0A {
+            lines += 1
+            if lines > maxLines { return true }
         }
-        guard let cut else { return (text, 0, false) }
-        let omittedLines = text[cut...].utf8.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) }
-        let preview = String(text[..<cut]).trimmingCharacters(in: .whitespacesAndNewlines)
-        return (preview, omittedLines, true)
+        return false
     }
 
     /// The commits, newest first; more load on the way down.
@@ -1279,8 +1267,7 @@ private struct CommitDetail: View {
                 let room = LogPanel.messageRoom(panel: height, fileRows: rows.count, chosen: store.settings.logMessageHeight)
                 VStack(alignment: .leading, spacing: 4) {
                     CommitMessageView(fullText: fullText, room: room,
-                                      wholeMessage: $wholeMessage, shownMessage: $shownMessage,
-                                      onCopyFull: { store.copyText(fullText) })
+                                      wholeMessage: $wholeMessage, shownMessage: $shownMessage)
                         .id(commit.hash) // another commit's message starts at its top
                     HStack(spacing: 6) {
                         Text(commit.author)
@@ -1373,59 +1360,138 @@ private struct CommitDetail: View {
     }
 }
 
-/// The selected commit's message, isolated from file selection updates and capped so huge release messages stay snappy.
+/// The selected commit's message, isolated from file selection updates. Short messages stay in SwiftUI so they hug
+/// their natural height; huge messages use a non-contiguous NSTextView so the full text is shown without stalling.
 private struct CommitMessageView: View {
     var fullText: String
     var room: CGFloat
     @Binding var wholeMessage: CGFloat
     @Binding var shownMessage: CGFloat
-    var onCopyFull: () -> Void
-    @State private var showFull = false
 
     var body: some View {
         let fade = UI.s(14)
-        let preview = showFull ? (text: fullText, omittedLines: 0, truncated: false) : LogPanel.previewMessage(fullText)
-        let content = VStack(alignment: .leading, spacing: 6) {
-            Text(preview.text)
+        if LogPanel.usesLazyMessageView(fullText) {
+            LongCommitMessageView(text: fullText, fontSize: UI.s(12), bottomInset: fade)
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: fade)
+                    }
+                }
+                .frame(height: room)
+                .onAppear {
+                    wholeMessage = .greatestFiniteMagnitude
+                    shownMessage = room
+                }
+                .onChange(of: room) { _, newRoom in
+                    wholeMessage = .greatestFiniteMagnitude
+                    shownMessage = newRoom
+                }
+        } else {
+            let label = Text(fullText)
                 .font(.ui(size: 12))
                 .foregroundStyle(Color.difText)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if preview.truncated {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(preview.omittedLines > 0
-                         ? L("\(preview.omittedLines) more lines omitted", "已省略其余 \(preview.omittedLines) 行")
-                         : L("Long message truncated", "提交信息过长，已截断显示"))
-                        .foregroundStyle(Color.difText3)
-                    HStack(spacing: 10) {
-                        Button(L("Show Full Message", "显示完整提交信息")) { showFull = true }
-                        Button(L("Copy Full Message", "复制完整提交信息"), action: onCopyFull)
+                // All of it, scrolling or not: how far down the line under it can be dragged.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wholeMessage = $0 }
+            ViewThatFits(in: .vertical) {
+                label
+                ScrollView {
+                    // Scrolled to the end, the last line comes clear of the fade.
+                    label.padding(.bottom, fade)
+                }
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: fade)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.difAccent)
-                }
-                .font(.ui(size: 11))
-            }
-        }
-        // All of it, scrolling or not: how far down the line under it can be dragged.
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wholeMessage = $0 }
-        ViewThatFits(in: .vertical) {
-            content
-            ScrollView {
-                // Scrolled to the end, the last line comes clear of the fade.
-                content.padding(.bottom, fade)
-            }
-            .mask {
-                VStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: fade)
                 }
             }
+            // As tall as the message, up to the room: the scrolling one is picked only when the message is taller.
+            .frame(maxHeight: room)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shownMessage = $0 }
         }
-        // As tall as the message, up to the room: the scrolling one is picked only when the message is taller.
-        .frame(maxHeight: room)
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shownMessage = $0 }
+    }
+}
+
+/// Read-only NSTextView with non-contiguous layout so multi-thousand-line commit messages open without laying out
+/// off-screen lines upfront.
+private struct LongCommitMessageView: NSViewRepresentable {
+    var text: String
+    var fontSize: CGFloat
+    var bottomInset: CGFloat
+
+    final class TextView: NSTextView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: .difSchemeChanged, object: nil)
+            if window != nil {
+                NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
+            }
+        }
+
+        @objc private func schemeChanged() {
+            textColor = Palette.textPrimary
+            needsDisplay = true
+        }
+    }
+
+    final class Coordinator {
+        var lastText = ""
+        var lastFontSize: CGFloat = 0
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+
+        let view = TextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.isRichText = false
+        view.importsGraphics = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.autoresizingMask = [.width]
+        view.textContainer?.widthTracksTextView = true
+        view.minSize = .zero
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        // Touching layoutManager opts into TextKit 1, where non-contiguous layout skips off-screen paragraphs.
+        view.layoutManager?.allowsNonContiguousLayout = true
+        scroll.documentView = view
+        apply(to: view, scroll: scroll, coordinator: context.coordinator)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? TextView else { return }
+        apply(to: view, scroll: scroll, coordinator: context.coordinator)
+    }
+
+    private func apply(to view: TextView, scroll: NSScrollView, coordinator: Coordinator) {
+        if coordinator.lastFontSize != fontSize {
+            coordinator.lastFontSize = fontSize
+            view.font = NSFont.systemFont(ofSize: fontSize)
+        }
+        view.textColor = Palette.textPrimary
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottomInset, right: 0)
+        if coordinator.lastText != text {
+            coordinator.lastText = text
+            view.string = text
+            view.scroll(.zero)
+        }
     }
 }

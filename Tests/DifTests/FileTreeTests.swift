@@ -206,24 +206,11 @@ final class LogLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testHugeCommitMessageIsTruncatedForPreview() {
-        let normalMerge = (1...200).map { "* Commit \($0) with a typical merge summary line" }.joined(separator: "\n")
-        let untouched = LogPanel.previewMessage(normalMerge)
-        XCTAssertEqual(untouched.text, normalMerge)
-        XCTAssertEqual(untouched.omittedLines, 0)
-        XCTAssertFalse(untouched.truncated)
-
-        let manyLines = (1...10).map { "line \($0)" }.joined(separator: "\n")
-        let byLines = LogPanel.previewMessage(manyLines, maxLines: 3, maxCharacters: 1000)
-        XCTAssertEqual(byLines.text, "line 1\nline 2\nline 3")
-        XCTAssertEqual(byLines.omittedLines, 7)
-        XCTAssertTrue(byLines.truncated)
-
-        let longSingleLine = String(repeating: "a", count: 50)
-        let byChars = LogPanel.previewMessage(longSingleLine, maxLines: 10, maxCharacters: 20)
-        XCTAssertEqual(byChars.text.count, 20)
-        XCTAssertEqual(byChars.omittedLines, 0)
-        XCTAssertTrue(byChars.truncated)
+    func testHugeCommitMessagesUseTheLazyMessageView() {
+        XCTAssertFalse(LogPanel.usesLazyMessageView("Fix bug\n\nSmall change"))
+        XCTAssertFalse(LogPanel.usesLazyMessageView((1...80).map { "line \($0)" }.joined(separator: "\n")))
+        XCTAssertTrue(LogPanel.usesLazyMessageView((1...81).map { "line \($0)" }.joined(separator: "\n")))
+        XCTAssertTrue(LogPanel.usesLazyMessageView(String(repeating: "a", count: 4_001)))
     }
 }
 
