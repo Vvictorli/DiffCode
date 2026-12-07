@@ -154,6 +154,31 @@ final class InlineDiffTests: XCTestCase {
     func testNothingInCommonMeansNoWordDiff() {
         XCTAssertNil(InlineDiff.compute(old: ["alpha"], new: ["omega"]))
     }
+
+    /// Two lines replaced by thirteen others: `this`, `.`, `(`, `)` and `;` line up across lines that have nothing
+    /// to do with each other, and lit up words in three of them (#49). Only whole-line colouring belongs here.
+    func testUnrelatedLinesInOneBlockGetNoWordHighlights() {
+        let old = ["      this.getInitPatientCondition();", "      this.getInitForm();"]
+        let new = ["      console.log(\"onLoad ====>\");", "      // 进入页面清空上次填写的病情数据，默认未确诊",
+                   "      uni.removeStorageSync(\"IGNqueryFormData\");", "      uni.removeStorageSync(\"IGNqueryOnlineFileList\");",
+                   "      uni.removeStorageSync(\"allergicHistory\");", "      uni.removeStorageSync(\"otherDiagnosisObj\");",
+                   "      this.param = {};", "      this.diagnosedFlag = 0;", "      this.allergyResultHas = false;",
+                   "      this.allergyResultNames = [];", "      this.pastResultHas = false;", "      this.pastResultPreset = [];",
+                   "      this.pastResultOther = \"\";"]
+        if let result = InlineDiff.compute(old: old[...], new: new[...]) {
+            XCTAssertEqual(result.old, [[], []])
+            XCTAssertEqual(result.new, Array(repeating: [], count: new.count))
+        }
+        XCTAssertNil(InlineDiff.compute(old: ["this.getInitForm();"], new: ["this.param = {};"]),
+                     "sharing `this.` and `;` does not make one line an edit of the other")
+    }
+
+    func testAnEditedLineAmongNewOnesKeepsItsHighlight() throws {
+        let result = try XCTUnwrap(InlineDiff.compute(old: ["    this.getInitForm();"],
+                                                      new: ["    console.log(\"onLoad\");", "    this.getInitForm(true);", "    uni.clear();"]))
+        XCTAssertEqual(result.old, [[]])
+        XCTAssertEqual(result.new, [[], [21..<25], []])
+    }
 }
 
 final class TextCodecTests: XCTestCase {
