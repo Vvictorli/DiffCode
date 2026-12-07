@@ -50,7 +50,9 @@ pub mod layer {
     pub const POPUP: u8 = 1;
     pub const MENU: u8 = 2;
     pub const DIALOG: u8 = 3;
-    pub const TOOLTIP: u8 = 4;
+    /// A menu opened from inside a dialog (its output's Copy, #45): over the dialog, or clicks would go to it.
+    pub const DIALOG_MENU: u8 = 4;
+    pub const TOOLTIP: u8 = 5;
 }
 
 #[derive(Clone, Copy, Debug)]

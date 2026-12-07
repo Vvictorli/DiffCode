@@ -7,7 +7,7 @@ use crate::app::{App, MenuItem};
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::geom::{Color, Rect};
-use crate::input::Key;
+use crate::input::{Key, Modifiers};
 use crate::paint::{Overflow, TextStyle, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
@@ -48,9 +48,15 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
         let field_focused = ui.has_focus(input_id()) || ui.has_focus(second_input_id());
         let mut answer = None;
         let mut tab_to = None;
+        let mut copy = None;
         if let Some((key, mods)) = ui.key() {
             let d = app.dialog.as_ref().expect("dialog");
             match key {
+                // The program's words, all of them, as the right-click's Copy does (#45).
+                Key::Char('c') if mods == Modifiers::CTRL && !field_focused && d.output.is_some() => {
+                    ui.consume();
+                    copy = d.output.clone();
+                }
                 Key::Enter if mods.none() && !field_focused => answer = Some(true),
                 Key::Escape if mods.none() && !field_focused => answer = Some(false),
                 Key::Tab if !mods.ctrl && !mods.alt && d.second_input.is_some() => {
@@ -68,6 +74,9 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
             if answer.is_some() {
                 ui.consume();
             }
+        }
+        if let Some(text) = copy {
+            app.copy_text(text);
         }
         if let Some(confirmed) = answer {
             app.answer_dialog(confirmed);

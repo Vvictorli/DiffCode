@@ -1,4 +1,5 @@
-//! Context menus and menus dropped from buttons, drawn over everything but dialogs.
+//! Context menus and menus dropped from buttons, drawn over everything but dialogs (and over a dialog they were
+//! opened from).
 
 use crate::app::{App, Menu, MenuItem};
 use crate::geom::{Point, Rect};
@@ -25,7 +26,9 @@ impl App {
         while tidy.last().is_some_and(|l| l.separator) {
             tidy.pop();
         }
-        self.menu = Some(Menu::new(at, tidy));
+        let mut menu = Menu::new(at, tidy);
+        menu.over_dialog = self.dialog.is_some();
+        self.menu = Some(menu);
     }
 
     /// Opens a menu of choices scrolled to the current one (the ticked item), when it is too long for the window.
@@ -38,7 +41,12 @@ impl App {
 }
 
 pub fn menu(app: &mut App, ui: &mut Ui) {
+    // The dialog it was opened from has gone: so has the menu.
+    if app.menu.as_ref().is_some_and(|m| m.over_dialog) && app.dialog.is_none() {
+        app.menu = None;
+    }
     let Some(menu) = app.menu.as_mut() else { return };
+    let menu_layer = if menu.over_dialog { layer::DIALOG_MENU } else { layer::MENU };
     let t = ui.theme;
     let row_h = t.s(26.0);
     let sep_h = t.s(9.0);
@@ -79,7 +87,7 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     let mut activate: Option<usize> = None;
     let mut close = false;
 
-    ui.with_layer(layer::MENU, |ui| {
+    ui.with_layer(menu_layer, |ui| {
         // A press anywhere outside closes it, and goes no further.
         let back = ui.block(Id::new("menu-back"), ui.bounds());
         if back.pressed || back.secondary || back.middle {

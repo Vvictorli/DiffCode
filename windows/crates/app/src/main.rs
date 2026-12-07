@@ -118,7 +118,7 @@ fn main() {
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
     eprintln!("       DiffCode --math out.png [--dark]");
     eprintln!("       DiffCode --mermaid out.png [--file diagram.mmd] [--only name-prefix] [--width points] [--dark]");
-    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--altclick x,y] [--ctrlclick x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
+    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|failure|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--altclick x,y] [--ctrlclick x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
     eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--fold context] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--click x,y] [--mouse x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
 }
 
@@ -855,6 +855,11 @@ fn render_app(args: &[String], out: &str, dark: bool) {
             .with_files(&changes, 4);
             app.ask(request);
         }
+        // A failure with the program's own words, as a commit stopped by a hook shows it (#45).
+        Some("failure") => {
+            let output = "> lint-staged\nError: Cannot find module 'lint-staged'\n  code: 'MODULE_NOT_FOUND',\n  requireStack: []\n}\n\nNode.js v22.18.0\nhusky - pre-commit script failed (code 1)";
+            app.show_failure("Commit failed", &output, None);
+        }
         _ => {}
     }
     settle(&mut app, &mut st, &mut run, 600);
@@ -957,6 +962,9 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         settle(&mut app, &mut st, &mut run, 900);
     }
     run(&mut app, &mut st, None, true);
+    if let Some(text) = &platform.0 .0 {
+        eprintln!("clipboard: {text}");
+    }
 }
 
 #[cfg(windows)]

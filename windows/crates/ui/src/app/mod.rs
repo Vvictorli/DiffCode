@@ -165,11 +165,13 @@ pub struct Menu {
     pub scroll: crate::widgets::Scroll,
     /// An item to bring into view on the next frame: the one the keyboard moved to, or the current choice.
     pub reveal: Option<usize>,
+    /// Opened from inside a dialog: it sits over the dialog, and goes when the dialog does (#45).
+    pub over_dialog: bool,
 }
 
 impl Menu {
     pub fn new(at: Point, items: Vec<MenuItem>) -> Self {
-        Menu { at, items, hovered: None, scroll: Default::default(), reveal: None }
+        Menu { at, items, hovered: None, scroll: Default::default(), reveal: None, over_dialog: false }
     }
 }
 
