@@ -266,18 +266,21 @@ extension AppStore {
         for project in groupProjects(folder) { project.collapsed.removeAll() }
     }
 
-    /// Next or Previous File through every repository's files.
-    func stepFileInGroup(_ folder: String, _ delta: Int) -> Bool {
+    /// Where Next or Previous File goes through every repository's files; nil at either end.
+    func groupStepTarget(_ folder: String, _ delta: Int) -> (project: Project, change: FileChange)? {
         let files = GroupChangeTree.orderedFiles(members: groupMembers(folder), flat: settings.flatList, filter: groupFilter)
-        guard !files.isEmpty else { return false }
+        guard !files.isEmpty else { return nil }
         let current = files.firstIndex { GroupChangeTree.id($0.project, ChangeRow.fileID($0.change)) == groupSelection }
         let index = current.map { $0 + delta } ?? (delta > 0 ? 0 : files.count - 1)
-        guard files.indices.contains(index), let project = project(files[index].project) else { return false }
-        let path = files[index].change.path
+        guard files.indices.contains(index), let project = project(files[index].project) else { return nil }
+        return (project, files[index].change)
+    }
+
+    /// Picks `change` of `project` in the group's list, unfolding what hides it.
+    func showInGroup(_ change: FileChange, of project: Project) {
         groupFolded.remove(GroupChangeTree.headerID(project.id))
-        for id in ChangeTree.ancestors(of: path, in: project.collapsed) where id != "g:changes" { project.collapsed.remove(id) }
-        pickInGroup(GroupChangeTree.id(project.id, ChangeRow.fileID(files[index].change)))
-        return true
+        for id in ChangeTree.ancestors(of: change.path, in: project.collapsed) where id != "g:changes" { project.collapsed.remove(id) }
+        pickInGroup(GroupChangeTree.id(project.id, ChangeRow.fileID(change)))
     }
 
     func refreshGroup(_ folder: String) {

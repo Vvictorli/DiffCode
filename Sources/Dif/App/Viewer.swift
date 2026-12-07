@@ -33,6 +33,8 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored var settings: Settings!
     @ObservationIgnored var onExit: (() -> Void)?
     @ObservationIgnored var onStepFile: ((Int) -> Bool)?
+    /// The path of the file Next (1) or Previous (-1) File would show, nil at that end: named while pulling past an end.
+    @ObservationIgnored var onPeekFile: ((Int) -> String?)?
     @ObservationIgnored var onToast: ((String) -> Void)?
     @ObservationIgnored var contextMenuProvider: (() -> NSMenu?)?
     @ObservationIgnored var onRevertHunk: ((Int) -> Void)?
@@ -136,6 +138,8 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.foldsUnchanged = settings.foldUnchanged
         container.canvas.splitFraction = settings.diffSplit ?? 0.5
         container.onUserScroll = { [weak self] in self?.detachedFromFocus = true }
+        container.neighbourFile = { [weak self] delta in self?.onPeekFile?(delta) }
+        container.onOverscroll = { [weak self] delta in self?.stepFileByPulling(delta) }
         container.onDividerPlaced = { [weak self] x in
             if let self, self.dividerX != x { self.dividerX = x }
         }
@@ -409,6 +413,13 @@ final class ViewerModel: CodeCanvasDelegate {
                 ? L("Last change · press F7 again for the next file", "已是最后一处变更 · 再按 F7 进入下一个文件")
                 : L("First change · press ⇧F7 again for the previous file", "已是第一处变更 · 再按 ⇧F7 回到上一个文件"))
         }
+    }
+
+    /// Pulled past an end of the file: straight to the next or previous one, the previous at its last change.
+    private func stepFileByPulling(_ delta: Int) {
+        armed = nil
+        landOnLastHunk = delta < 0
+        if onStepFile?(delta) != true { landOnLastHunk = false }
     }
 
     // MARK: View options

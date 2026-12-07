@@ -3274,8 +3274,12 @@ private final class ForwardingDocumentView: NSView {
 /// Hosts the canvas and supplies native scrolling (momentum, rubber-banding, scrollers).
 final class CodeScrollContainer: NSView {
     let canvas = CodeCanvasView()
-    let scrollView = NSScrollView()
+    let scrollView = OverscrollScrollView()
     private let spacer = ForwardingDocumentView()
+    private let overscrollBar = OverscrollBar()
+    private var overscroll = OverscrollStep()
+    private var overscrollHint: OverscrollStep.Hint?
+    private var overscrollTicker: Timer?
 
     func invalidateCanvasCursorRects() { window?.invalidateCursorRects(for: spacer) }
     private var animationTimer: Timer?
@@ -3285,6 +3289,11 @@ final class CodeScrollContainer: NSView {
     var onScrolled: (() -> Void)?
     /// Where the left side now ends (nil unless side by side), for the titles above the sides to follow.
     var onDividerPlaced: ((CGFloat?) -> Void)?
+    /// The path of the file Next (1) or Previous (-1) File would show; nil at that end of the list.
+    var neighbourFile: ((Int) -> String?)?
+    /// Held past an end long enough: moves to the file beyond it (1 next, -1 previous).
+    /// Without it, pulling past an end only rubber-bands.
+    var onOverscroll: ((Int) -> Void)?
 
     override var isFlipped: Bool { true }
 
@@ -3306,7 +3315,12 @@ final class CodeScrollContainer: NSView {
         scrollView.usesPredominantAxisScrolling = true
         spacer.canvas = canvas
         scrollView.documentView = spacer
+        scrollView.wheelHandler = { [weak self] event, forward in
+            guard let self else { return forward() }
+            self.overscrollWheel(event, forward: forward)
+        }
         addSubview(scrollView)
+        addSubview(overscrollBar)
 
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(clipBoundsChanged),
@@ -3332,6 +3346,7 @@ final class CodeScrollContainer: NSView {
         canvas.frame = bounds
         scrollView.frame = bounds
         updateDocumentSize()
+        placeOverscrollBar()
         if bounds.height > 1, !laidOutActions.isEmpty {
             let actions = laidOutActions
             laidOutActions = []
@@ -3367,6 +3382,7 @@ final class CodeScrollContainer: NSView {
 
     @objc private func clipBoundsChanged() {
         canvas.scrollOrigin = scrollView.contentView.bounds.origin
+        placeOverscrollBar()
         onScrolled?()
     }
 
@@ -3385,6 +3401,8 @@ final class CodeScrollContainer: NSView {
     /// Replaces the document. `preserveScroll` keeps the viewport where it was (used for live reloads).
     func show(_ doc: DiffDocument?, mode: CodeCanvasView.Mode, preserveScroll: Bool) {
         animationTimer?.invalidate()
+        overscroll.resetHold()
+        showOverscroll(nil)
         let origin = scrollView.contentView.bounds.origin
         canvas.setDocument(doc, mode: mode, keepFolds: preserveScroll)
         updateDocumentSize()
@@ -3448,5 +3466,147 @@ final class CodeScrollContainer: NSView {
         let lh = canvas.codeFont.lineHeight
         let y = canvas.scrollY(forRow: row) - scrollY
         return y >= CGFloat(above) * lh && y <= bounds.height - CGFloat(below) * lh
+    }
+
+    // MARK: Holding past an end
+
+    /// Height of the bar once it is out: room for the file's name.
+    private static let overscrollBarHeight: CGFloat = 34
+
+    private var overscrollGeometry: OverscrollStep.Geometry {
+        OverscrollStep.Geometry(offset: scrollView.contentView.bounds.origin.y, maxOffset: maxScrollY)
+    }
+
+    /// Every scroll event the person makes passes here; scrolls the program makes never do.
+    private func overscrollWheel(_ event: NSEvent, forward: () -> Void) {
+        guard onOverscroll != nil else { return forward() }
+        let input = Self.overscrollEvent(event)
+        let outcome = overscroll.handle(input, before: overscrollGeometry, scroll: {
+            forward()
+            return overscrollGeometry
+        }, neighbour: { neighbourFile?($0.delta) })
+        applyOverscroll(outcome)
+    }
+
+    private static func overscrollEvent(_ event: NSEvent) -> OverscrollStep.Event {
+        let phase: OverscrollStep.Phase
+        switch event.phase {
+        case .began: phase = .began
+        case .changed: phase = .changed
+        case .ended: phase = .ended
+        case .cancelled: phase = .cancelled
+        case .mayBegin: phase = .mayBegin
+        case .stationary: phase = .stationary
+        default: phase = .none
+        }
+        return OverscrollStep.Event(phase: phase, isMomentum: !event.momentumPhase.isEmpty, deltaX: event.scrollingDeltaX,
+                                    deltaY: event.scrollingDeltaY, time: event.timestamp)
+    }
+
+    private func applyOverscroll(_ outcome: OverscrollStep.Outcome) {
+        guard let edge = outcome.trigger else { return showOverscroll(outcome.hint) }
+        showOverscroll(nil)
+        // Back to rest first, so the next file does not come in stretched.
+        scroll(toY: edge == .top ? 0 : maxScrollY, animated: false)
+        onOverscroll?(edge.delta)
+    }
+
+    private func showOverscroll(_ hint: OverscrollStep.Hint?) {
+        guard hint != overscrollHint else { return }
+        overscrollHint = hint
+        overscrollBar.isHidden = hint == nil
+        guard let hint else {
+            overscrollTicker?.invalidate()
+            overscrollTicker = nil
+            return
+        }
+        overscrollBar.show(hint)
+        overscrollBar.alphaValue = hint.opacity
+        placeOverscrollBar()
+        startOverscrollTicker()
+    }
+
+    /// While an end is held the time moves the bar on: resting fingers and a stopped wheel send no events.
+    private func startOverscrollTicker() {
+        guard overscrollTicker == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let outcome = self.overscroll.tick(at: ProcessInfo.processInfo.systemUptime, geometry: self.overscrollGeometry)
+                self.applyOverscroll(outcome)
+            }
+            if self == nil { timer.invalidate() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        overscrollTicker = timer
+    }
+
+    /// The bar comes out from the end, and fills whatever more the rubber band opens.
+    private func placeOverscrollBar() {
+        guard let hint = overscrollHint else { return }
+        let stretch = overscrollGeometry.stretch(at: hint.edge)
+        let height = min(max(hint.shown * Self.overscrollBarHeight, stretch), bounds.height)
+        let y = hint.edge == .top ? 0 : bounds.height - height
+        overscrollBar.frame = CGRect(x: 0, y: y, width: bounds.width, height: height)
+    }
+}
+
+/// Hands each scroll event to its owner, which decides whether the scroll view gets it.
+final class OverscrollScrollView: NSScrollView {
+    /// Called with the event and a closure that gives it to the scroll view.
+    var wheelHandler: ((NSEvent, () -> Void) -> Void)?
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let wheelHandler else { return super.scrollWheel(with: event) }
+        wheelHandler(event) { super.scrollWheel(with: event) }
+    }
+}
+
+/// The strip at an end of the diff that names the file a pull past it leads to. Only drawn: the pointer passes through.
+private final class OverscrollBar: NSView {
+    /// How much of the accent the bar has before it fills, and where it has filled.
+    private static let restDepth: CGFloat = 0.25
+    private static let fullDepth: CGFloat = 0.5
+    private var hint: OverscrollStep.Hint?
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func show(_ hint: OverscrollStep.Hint) {
+        self.hint = hint
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let hint else { return }
+        // The bar lies over the code: opaque under the tint, so the name reads.
+        Palette.panel.setFill()
+        bounds.fill()
+        Palette.accent.withAlphaComponent(Self.restDepth).setFill()
+        bounds.fill()
+        // How long the end has been held fills the bar with the deeper colour, from the end of the view inwards.
+        let filled = bounds.height * hint.progress
+        let fill = CGRect(x: 0, y: hint.edge == .top ? 0 : bounds.maxY - filled, width: bounds.width, height: filled)
+        // Over the lighter colour this much more makes up the deeper one.
+        let more = (Self.fullDepth - Self.restDepth) / (1 - Self.restDepth)
+        Palette.accent.withAlphaComponent(more).setFill()
+        fill.fill(using: .sourceOver)
+        let text = (hint.edge == .top ? "↑  " : "↓  ") + hint.neighbour
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byTruncatingMiddle
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small), weight: .medium)
+        let color = Palette.textPrimary.withAlphaComponent(hint.shown)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        let line = CGRect(x: 16, y: (bounds.height - lineHeight) / 2, width: max(0, bounds.width - 32), height: lineHeight)
+        (text as NSString).draw(with: line, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
     }
 }

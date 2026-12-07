@@ -122,6 +122,7 @@ final class AppStore {
             }
         }
         viewer.onStepFile = { [weak self] delta in self?.stepFile(delta) ?? false }
+        viewer.onPeekFile = { [weak self] delta in self?.peekFile(delta) }
         viewer.onWantsKeyboard = { [weak self] in self?.revealViewer() }
         viewer.onToast = { [weak self] text in self?.showToast(text) }
         viewer.contextMenuProvider = { [weak self] in self?.viewerContextMenu() }
@@ -1011,44 +1012,78 @@ final class AppStore {
         focusList()
     }
 
-    /// Moves to the next/previous file in the active list. Returns false at either end.
-    @discardableResult
-    func stepFile(_ delta: Int) -> Bool {
-        guard let project = currentProject else { return false }
-        if let folder = groupInView, project.browsedPath == nil { return stepFileInGroup(folder, delta) }
+    /// Where Next or Previous File would go in the active list, worked out without moving there.
+    private enum FileStep {
+        case group(Project, FileChange)
+        case tree(TreeRow)
+        case compare(FileChange)
+        case changes(FileChange)
+        case log(FileChange)
+
+        var path: String {
+            switch self {
+            case .group(_, let change), .compare(let change), .changes(let change), .log(let change): return change.path
+            case .tree(let row): return row.path
+            }
+        }
+    }
+
+    /// The file `stepFile(delta)` would move to; nil at either end.
+    private func fileStepTarget(_ delta: Int) -> FileStep? {
+        guard let project = currentProject else { return nil }
+        if let folder = groupInView, project.browsedPath == nil {
+            return groupStepTarget(folder, delta).map { .group($0.project, $0.change) }
+        }
         let listed = project.comparison != nil ? project.compareChanges : project.changes
         if let path = project.browsedPath, !(project.tab == .changes && listed.contains { $0.path == path }) {
             // Browsing a file the list column does not hold: walk the files the tree shows.
             let files = project.treeRows().filter { !$0.isDirectory }
-            guard !files.isEmpty else { return false }
+            guard !files.isEmpty else { return nil }
             let current = files.firstIndex { $0.path == path } ?? files.firstIndex { $0.id == project.treeSelectedID }
             let index = current.map { $0 + delta } ?? (delta > 0 ? 0 : files.count - 1)
-            guard index >= 0, index < files.count else { return false }
-            project.treeSelectedID = files[index].id
-            treeSelectionChanged(project)
-            return true
+            guard index >= 0, index < files.count else { return nil }
+            return .tree(files[index])
         }
         switch project.tab {
         case .changes where project.comparison != nil:
             let files = ChangeTree.orderedFiles(changes: project.compareChanges, flat: settings.flatList,
                                                 filter: project.filter, splitUnversioned: true)
-            guard let target = neighbour(in: files, of: project.compareSelectedID, delta: delta) else { return false }
-            for id in ChangeTree.ancestors(of: target.path, in: project.compareCollapsed) { project.compareCollapsed.remove(id) }
-            project.compareSelectedID = ChangeRow.fileID(target)
-            compareSelectionChanged(project)
+            return neighbour(in: files, of: project.compareSelectedID, delta: delta).map { .compare($0) }
         case .changes:
             let files = ChangeTree.orderedFiles(changes: project.changes, flat: settings.flatList,
                                                 filter: project.filter, splitUnversioned: true)
-            guard let target = neighbour(in: files, of: project.selectedChangeID, delta: delta) else { return false }
-            for id in ChangeTree.ancestors(of: target.path, in: project.collapsed) { project.collapsed.remove(id) }
-            project.selectedChangeID = ChangeRow.fileID(target)
-            changeSelectionChanged(project)
+            return neighbour(in: files, of: project.selectedChangeID, delta: delta).map { .changes($0) }
         case .log:
             let files = ChangeTree.orderedFiles(changes: project.commitFiles, flat: settings.flatList,
                                                 filter: "", splitUnversioned: false)
-            guard let target = neighbour(in: files, of: project.selectedCommitFileID, delta: delta) else { return false }
-            for id in ChangeTree.ancestors(of: target.path, in: project.commitCollapsed) { project.commitCollapsed.remove(id) }
-            project.selectedCommitFileID = ChangeRow.fileID(target)
+            return neighbour(in: files, of: project.selectedCommitFileID, delta: delta).map { .log($0) }
+        }
+    }
+
+    /// The path of the file Next (1) or Previous (-1) File would show, for a hint before moving; nil at either end.
+    func peekFile(_ delta: Int) -> String? { fileStepTarget(delta)?.path }
+
+    /// Moves to the next/previous file in the active list. Returns false at either end.
+    @discardableResult
+    func stepFile(_ delta: Int) -> Bool {
+        guard let project = currentProject, let target = fileStepTarget(delta) else { return false }
+        switch target {
+        case .group(let owner, let change):
+            showInGroup(change, of: owner)
+        case .tree(let row):
+            project.treeSelectedID = row.id
+            treeSelectionChanged(project)
+        case .compare(let change):
+            for id in ChangeTree.ancestors(of: change.path, in: project.compareCollapsed) { project.compareCollapsed.remove(id) }
+            project.compareSelectedID = ChangeRow.fileID(change)
+            compareSelectionChanged(project)
+        case .changes(let change):
+            for id in ChangeTree.ancestors(of: change.path, in: project.collapsed) { project.collapsed.remove(id) }
+            project.selectedChangeID = ChangeRow.fileID(change)
+            changeSelectionChanged(project)
+        case .log(let change):
+            for id in ChangeTree.ancestors(of: change.path, in: project.commitCollapsed) { project.commitCollapsed.remove(id) }
+            project.selectedCommitFileID = ChangeRow.fileID(change)
             commitFileSelectionChanged(project)
         }
         return true
