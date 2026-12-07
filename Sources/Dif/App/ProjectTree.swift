@@ -85,6 +85,19 @@ enum ProjectTree {
         return best
     }
 
+    /// Projects that can move past one another, in their order in the saved list.
+    static func siblingGroups(paths: [String], parents: [Int?], groups: [String]) -> [[Int]] {
+        struct Level: Hashable {
+            let parent: Int?
+            let group: Int?
+        }
+        let siblings = Dictionary(grouping: paths.indices) { index in
+            let parent = parents[index]
+            return Level(parent: parent, group: parent == nil ? group(of: paths[index], in: groups) : nil)
+        }
+        return Array(siblings.values)
+    }
+
     /// The rows with the groups among them: each group where the first of its projects is, with all its projects
     /// (and what is under them) after it, one level in; nothing of a collapsed group. A group with no project in
     /// it is not shown, and nor is one inside a repository listed: its repositories sit under that one.
