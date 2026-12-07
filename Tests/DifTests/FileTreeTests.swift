@@ -207,9 +207,9 @@ final class LogLayoutTests: XCTestCase {
 
     @MainActor
     func testHugeCommitMessageIsTruncatedForPreview() {
-        let short = "Fix bug\n\nSmall change"
-        let untouched = LogPanel.previewMessage(short, maxLines: 5, maxCharacters: 100)
-        XCTAssertEqual(untouched.text, short)
+        let normalMerge = (1...200).map { "* Commit \($0) with a typical merge summary line" }.joined(separator: "\n")
+        let untouched = LogPanel.previewMessage(normalMerge)
+        XCTAssertEqual(untouched.text, normalMerge)
         XCTAssertEqual(untouched.omittedLines, 0)
         XCTAssertFalse(untouched.truncated)
 

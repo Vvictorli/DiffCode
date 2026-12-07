@@ -1064,8 +1064,8 @@ struct LogPanel: View {
         max(leastMessageRoom, panel - UI.s(37) - UI.s(24) * CGFloat(min(max(fileRows, 1), 2)) - 8)
     }
 
-    /// Caps how much of a huge commit message SwiftUI lays out at once; the full text stays available to copy.
-    static func previewMessage(_ text: String, maxLines: Int = 80, maxCharacters: Int = 4_000) -> (text: String, omittedLines: Int, truncated: Bool) {
+    /// Caps how much of a huge commit message SwiftUI lays out at once; the full text can be expanded or copied.
+    static func previewMessage(_ text: String, maxLines: Int = 1_000, maxCharacters: Int = 100_000) -> (text: String, omittedLines: Int, truncated: Bool) {
         guard !text.isEmpty else { return ("", 0, false) }
         var lines = 1
         var chars = 0
@@ -1380,10 +1380,11 @@ private struct CommitMessageView: View {
     @Binding var wholeMessage: CGFloat
     @Binding var shownMessage: CGFloat
     var onCopyFull: () -> Void
+    @State private var showFull = false
 
     var body: some View {
         let fade = UI.s(14)
-        let preview = LogPanel.previewMessage(fullText)
+        let preview = showFull ? (text: fullText, omittedLines: 0, truncated: false) : LogPanel.previewMessage(fullText)
         let content = VStack(alignment: .leading, spacing: 6) {
             Text(preview.text)
                 .font(.ui(size: 12))
@@ -1392,14 +1393,17 @@ private struct CommitMessageView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if preview.truncated {
-                HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(preview.omittedLines > 0
                          ? L("\(preview.omittedLines) more lines omitted", "已省略其余 \(preview.omittedLines) 行")
                          : L("Long message truncated", "提交信息过长，已截断显示"))
                         .foregroundStyle(Color.difText3)
-                    Button(L("Copy Full Message", "复制完整提交信息"), action: onCopyFull)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.difAccent)
+                    HStack(spacing: 10) {
+                        Button(L("Show Full Message", "显示完整提交信息")) { showFull = true }
+                        Button(L("Copy Full Message", "复制完整提交信息"), action: onCopyFull)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.difAccent)
                 }
                 .font(.ui(size: 11))
             }
