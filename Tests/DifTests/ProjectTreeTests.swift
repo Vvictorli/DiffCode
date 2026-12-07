@@ -14,6 +14,12 @@ final class ProjectTreeTests: XCTestCase {
         XCTAssertEqual(ProjectTree.parents(paths), [nil, nil, 0, 0, 2, nil])
     }
 
+    func testParentsKeepRemoteHostsSeparateAndUseTheFirstMatchingFolder() {
+        let paths = ["ssh://user@host/work", "ssh://user@host/work/app", "ssh://user@other/work/app",
+                     "/repo/child", "/repo", "/repo", "/repo-2", "/repo/child/tool"]
+        XCTAssertEqual(ProjectTree.parents(paths), [nil, 0, nil, 4, nil, nil, nil, 3])
+    }
+
     func testACollapsedProjectHidesWhatIsInside() {
         XCTAssertEqual(shown(["/w/ws/api"]), ["/w/ws", "  /w/ws/api", "  /w/ws/web", "/w/other", "/w/ws-2"])
         XCTAssertEqual(shown(["/w/ws"]), ["/w/ws", "/w/other", "/w/ws-2"])
@@ -68,6 +74,23 @@ final class ProjectTreeTests: XCTestCase {
     func testWithoutItsParentARepositoryMovesUpALevel() {
         let rows = ProjectTree.rows(paths: ["/w/ws", "/w/ws/api/services/core"])
         XCTAssertEqual(rows.map(\.depth), [0, 1])
+    }
+
+    @MainActor func testReorderingKeepsSavedOrderWithinEachParentOrGroup() {
+        let paths = ["/g/api", "/solo", "/g/api/plugin", "/g/web", "/g-2/x", "/elsewhere/topic", "/g/web/pkgs/tool"]
+        let projects = paths.map { Project(url: URL(fileURLWithPath: $0)) }
+        projects[5].worktreeOf = projects[0].id
+        let store = AppStore(single: SingleRepository(folder: URL(fileURLWithPath: "/"), roots: [], inRepository: false))
+        store.projects = projects
+        store.projectGroups = ["/g", "/g/web/pkgs"]
+        XCTAssertEqual(Set(store.projectSiblingGroups), Set([[0, 3], [1, 4], [2, 5], [6]]))
+
+        store.move(projects[0], by: -1)
+        XCTAssertEqual(store.projects.map(\.key), paths)
+        store.move(projects[0], by: 1)
+        XCTAssertEqual(store.projects.map(\.key), [1, 2, 3, 0, 4, 5, 6].map { paths[$0] })
+        store.move(projects[0], by: -1)
+        XCTAssertEqual(store.projects.map(\.key), [1, 2, 0, 3, 4, 5, 6].map { paths[$0] })
     }
 
     /// A plain folder the user added groups the repositories in it, wherever they are in the list, one level in;

@@ -100,6 +100,10 @@ struct SidebarView: View {
             return true
         }
         let paths = store.projects.map(\.key)
+        // SwiftUI builds menus as rows come into view, so share these bounds across every row, even during a search.
+        let siblings = store.projectSiblingGroups
+        let firstSiblings = Set(siblings.compactMap(\.first))
+        let lastSiblings = Set(siblings.compactMap(\.last))
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: Self.rowSpacing) {
@@ -119,7 +123,8 @@ struct SidebarView: View {
                             ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && store.groupInView == nil,
                                        depth: row.depth, hasChildren: query.isEmpty && row.hasChildren, nested: nested,
                                        parent: row.parent.map { store.projects[$0] },
-                                       groupFolder: group.map { store.projectGroups[$0] })
+                                       groupFolder: group.map { store.projectGroups[$0] },
+                                       canMoveUp: !firstSiblings.contains(row.index), canMoveDown: !lastSiblings.contains(row.index))
                                 .frame(height: Self.rowHeight)
                                 .opacity(query.isEmpty || found.contains(row.index) ? 1 : 0.5)
                                 .id(item.id)
@@ -413,6 +418,8 @@ private struct ProjectRow: View {
     var parent: Project?
     /// The group's folder, for a project at the top of a group.
     var groupFolder: String?
+    let canMoveUp: Bool
+    let canMoveDown: Bool
     @Environment(AppStore.self) private var store
     @State private var hovering = false
 
@@ -525,8 +532,8 @@ private struct ProjectRow: View {
             }
             // A work tree git lists follows git: nothing to order or to remove here.
             if !project.isDerived {
-                Button(L("Move Up", "上移")) { store.move(project, by: -1) }.disabled(!store.canMove(project, by: -1))
-                Button(L("Move Down", "下移")) { store.move(project, by: 1) }.disabled(!store.canMove(project, by: 1))
+                Button(L("Move Up", "上移")) { store.move(project, by: -1) }.disabled(!canMoveUp)
+                Button(L("Move Down", "下移")) { store.move(project, by: 1) }.disabled(!canMoveDown)
                 Divider()
             }
             if !project.isDerived {

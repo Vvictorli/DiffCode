@@ -621,30 +621,18 @@ final class AppStore {
         ask(request)
     }
 
-    /// The projects next to this one under the same parent (or in the same group), in order (itself included).
-    private func siblings(of project: Project) -> [Project] {
-        let parents = projectParents
-        guard let index = projects.firstIndex(where: { $0.id == project.id }) else { return [] }
-        func group(_ i: Int) -> Int? { parents[i] == nil ? ProjectTree.group(of: projects[i].key, in: projectGroups) : nil }
-        let own = group(index)
-        return projects.indices.filter { parents[$0] == parents[index] && group($0) == own }.map { projects[$0] }
-    }
-
-    func canMove(_ project: Project, by delta: Int) -> Bool {
-        let siblings = siblings(of: project)
-        guard let position = siblings.firstIndex(where: { $0.id == project.id }) else { return false }
-        return siblings.indices.contains(position + delta)
+    var projectSiblingGroups: [[Int]] {
+        ProjectTree.siblingGroups(paths: projects.map(\.key), parents: projectParents, groups: projectGroups)
     }
 
     /// Up or down among the projects at its level; those inside it follow, being shown under it wherever it is.
     func move(_ project: Project, by delta: Int) {
-        let siblings = siblings(of: project)
-        guard let position = siblings.firstIndex(where: { $0.id == project.id }), siblings.indices.contains(position + delta),
-              let from = projects.firstIndex(where: { $0.id == project.id }) else { return }
-        let other = siblings[position + delta]
+        guard let from = projects.firstIndex(where: { $0.id == project.id }),
+              let siblings = projectSiblingGroups.first(where: { $0.contains(from) }),
+              let position = siblings.firstIndex(of: from), siblings.indices.contains(position + delta) else { return }
+        let to = siblings[position + delta]
         projects.remove(at: from)
-        guard let to = projects.firstIndex(where: { $0.id == other.id }) else { return }
-        projects.insert(project, at: delta < 0 ? to : to + 1)
+        projects.insert(project, at: to)
         persistProjects()
     }
 

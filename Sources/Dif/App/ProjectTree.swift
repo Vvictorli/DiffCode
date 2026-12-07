@@ -16,13 +16,15 @@ enum ProjectTree {
     /// For each path, the index of the nearest listed folder that contains it; a work tree's repository
     /// (`owners`, by index) comes before where its folder is.
     static func parents(_ paths: [String], owners: [Int?] = []) -> [Int?] {
-        paths.indices.map { i in
-            if i < owners.count, let owner = owners[i], owner != i { return owner }
-            var best: Int?
-            for j in paths.indices where j != i && paths[i].hasPrefix(paths[j] + "/") {
-                if best == nil || paths[j].count > paths[best!].count { best = j }
+        let indexByPath = Dictionary(zip(paths, paths.indices), uniquingKeysWith: { first, _ in first })
+        return paths.indices.map { index in
+            if index < owners.count, let owner = owners[index], owner != index { return owner }
+            var prefix = paths[index][...]
+            while let separator = prefix.lastIndex(of: "/") {
+                prefix = prefix[..<separator]
+                if let parent = indexByPath[String(prefix)] { return parent }
             }
-            return best
+            return nil
         }
     }
 
@@ -83,6 +85,19 @@ enum ProjectTree {
             if best.map({ folder.count > groups[$0].count }) ?? true { best = index }
         }
         return best
+    }
+
+    /// Projects that can move past one another, in their order in the saved list.
+    static func siblingGroups(paths: [String], parents: [Int?], groups: [String]) -> [[Int]] {
+        struct Level: Hashable {
+            let parent: Int?
+            let group: Int?
+        }
+        let siblings = Dictionary(grouping: paths.indices) { index in
+            let parent = parents[index]
+            return Level(parent: parent, group: parent == nil ? group(of: paths[index], in: groups) : nil)
+        }
+        return Array(siblings.values)
     }
 
     /// The rows with the groups among them: each group where the first of its projects is, with all its projects

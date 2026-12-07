@@ -77,6 +77,8 @@ struct CompareCounts: Equatable {
 final class Project: Identifiable {
     let id = UUID()
     let url: URL
+    /// How the repository is saved: its local path or its full SSH address.
+    let key: String
     var name: String
 
     var status = RepoStatus()
@@ -232,13 +234,11 @@ final class Project: Identifiable {
     static let logPageSize = 200
 
     init(url: URL) {
-        self.url = url.standardizedFileURL
+        let standardizedURL = url.standardizedFileURL
+        self.url = standardizedURL
+        self.key = standardizedURL.projectKey
         self.name = url.lastPathComponent
     }
-
-    /// What tells it apart from every other project, and is saved for it: its folder's path, or for a repository on
-    /// another computer (#13) its whole ssh address.
-    var key: String { url.projectKey }
 
     /// On another computer, reached with ssh (#13).
     var isRemote: Bool { url.isSSH }
