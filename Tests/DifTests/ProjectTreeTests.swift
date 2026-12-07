@@ -14,6 +14,12 @@ final class ProjectTreeTests: XCTestCase {
         XCTAssertEqual(ProjectTree.parents(paths), [nil, nil, 0, 0, 2, nil])
     }
 
+    func testParentsKeepRemoteHostsSeparateAndUseTheFirstMatchingFolder() {
+        let paths = ["ssh://user@host/work", "ssh://user@host/work/app", "ssh://user@other/work/app",
+                     "/repo/child", "/repo", "/repo", "/repo-2", "/repo/child/tool"]
+        XCTAssertEqual(ProjectTree.parents(paths), [nil, 0, nil, 4, nil, nil, nil, 3])
+    }
+
     func testACollapsedProjectHidesWhatIsInside() {
         XCTAssertEqual(shown(["/w/ws/api"]), ["/w/ws", "  /w/ws/api", "  /w/ws/web", "/w/other", "/w/ws-2"])
         XCTAssertEqual(shown(["/w/ws"]), ["/w/ws", "/w/other", "/w/ws-2"])
