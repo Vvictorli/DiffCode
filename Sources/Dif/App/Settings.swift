@@ -112,6 +112,8 @@ final class Settings {
     var ignoreWhitespace: Bool
     /// Soft-wrap long lines in the viewer instead of scrolling sideways.
     var wrapLines: Bool
+    /// Holding the scroll past the end of a diff moves to the next or previous file; off, the scroll just stops there.
+    var scrollIntoNextFile: Bool
     /// How a Markdown file is shown (#42): on its own, and as a diff. `MarkdownMode` raw values.
     var markdownFileView: String
     var markdownDiffView: String
@@ -188,6 +190,7 @@ final class Settings {
         unified = defaults.bool(forKey: "unified")
         ignoreWhitespace = defaults.bool(forKey: "ignoreWhitespace")
         wrapLines = defaults.bool(forKey: "wrapLines")
+        scrollIntoNextFile = defaults.bool(forKey: "scrollIntoNextFile")
         markdownFileView = defaults.string(forKey: "markdownFileView") ?? "rendered"
         markdownDiffView = defaults.string(forKey: "markdownDiffView") ?? "source"
         markdownWebPictures = defaults.bool(forKey: "markdownWebPictures")
@@ -240,6 +243,7 @@ final class Settings {
         defaults.set(unified, forKey: "unified")
         defaults.set(ignoreWhitespace, forKey: "ignoreWhitespace")
         defaults.set(wrapLines, forKey: "wrapLines")
+        defaults.set(scrollIntoNextFile, forKey: "scrollIntoNextFile")
         defaults.set(markdownFileView, forKey: "markdownFileView")
         defaults.set(markdownDiffView, forKey: "markdownDiffView")
         defaults.set(markdownWebPictures, forKey: "markdownWebPictures")

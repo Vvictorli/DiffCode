@@ -54,3 +54,76 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(again.layoutSizes[.terminalWidth], 640)
     }
 }
+
+/// Holding the scroll past the end of a diff to move to the next file is a setting, off until it is turned on.
+@MainActor
+final class ScrollIntoNextFileTests: XCTestCase {
+    private let suite = "DifTests.scrollIntoNextFile"
+    private var defaults: UserDefaults!
+
+    override func setUp() {
+        super.setUp()
+        defaults = UserDefaults(suiteName: suite)
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suite)
+        super.tearDown()
+    }
+
+    private func makeContainer() -> CodeScrollContainer {
+        CodeScrollContainer(frame: NSRect(x: 0, y: 0, width: 500, height: 600))
+    }
+
+    /// A viewer on these settings with a container attached, as a window has.
+    private func attachedViewer(_ settings: Settings) -> (viewer: ViewerModel, container: CodeScrollContainer) {
+        let viewer = ViewerModel()
+        viewer.settings = settings
+        let container = makeContainer()
+        viewer.attach(container)
+        return (viewer, container)
+    }
+
+    func testTheSettingStartsOffAndIsKept() {
+        let settings = Settings(defaults: defaults)
+        XCTAssertFalse(settings.scrollIntoNextFile)
+        settings.scrollIntoNextFile = true
+        settings.save()
+        XCTAssertTrue(Settings(defaults: defaults).scrollIntoNextFile)
+        settings.scrollIntoNextFile = false
+        settings.save()
+        XCTAssertFalse(Settings(defaults: defaults).scrollIntoNextFile)
+    }
+
+    func testTheContainerGetsTheOverscrollOnlyWhileOn() {
+        let (viewer, container) = attachedViewer(Settings(defaults: defaults))
+        XCTAssertNil(container.onOverscroll, "off by default")
+
+        viewer.setScrollIntoNextFile(true)
+        XCTAssertNotNil(container.onOverscroll)
+        XCTAssertTrue(Settings(defaults: defaults).scrollIntoNextFile, "saved")
+
+        viewer.setScrollIntoNextFile(false)
+        XCTAssertNil(container.onOverscroll)
+
+        viewer.settings.scrollIntoNextFile = true
+        let again = makeContainer()
+        viewer.attach(again)
+        XCTAssertNotNil(again.onOverscroll, "a container attached while on")
+    }
+
+    func testEveryViewerFollowsTheSettingChangedInAnother() {
+        let settings = Settings(defaults: defaults)
+        let (first, firstContainer) = attachedViewer(settings)
+        let (second, secondContainer) = attachedViewer(settings)
+
+        first.setScrollIntoNextFile(true)
+        XCTAssertNotNil(firstContainer.onOverscroll)
+        XCTAssertNotNil(secondContainer.onOverscroll)
+
+        second.setScrollIntoNextFile(false)
+        XCTAssertNil(firstContainer.onOverscroll)
+        XCTAssertNil(secondContainer.onOverscroll)
+    }
+}

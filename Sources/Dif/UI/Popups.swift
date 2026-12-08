@@ -880,6 +880,15 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
             }
+            row(L("Scroll past the end to open the next file", "滚过文件末尾时打开下一个文件")) {
+                Picker("", selection: Binding(get: { settings.scrollIntoNextFile }, set: { store.viewer.setScrollIntoNextFile($0) })) {
+                    Text(L("Off", "关")).tag(false)
+                    Text(L("On", "开")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
             VStack(alignment: .trailing, spacing: 6) {
                 row(L("Pictures from the web in Markdown", "Markdown 里的网络图片")) {
                     Picker("", selection: Binding(get: { settings.markdownWebPictures }, set: { store.viewer.setWebPictures($0) })) {

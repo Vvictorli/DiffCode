@@ -3398,11 +3398,16 @@ final class CodeScrollContainer: NSView {
         canvas.scrollOrigin = scrollView.contentView.bounds.origin
     }
 
+    /// Ends any hold at an end of the diff and takes the bar away.
+    func stopOverscroll() {
+        overscroll.resetHold()
+        showOverscroll(nil)
+    }
+
     /// Replaces the document. `preserveScroll` keeps the viewport where it was (used for live reloads).
     func show(_ doc: DiffDocument?, mode: CodeCanvasView.Mode, preserveScroll: Bool) {
         animationTimer?.invalidate()
-        overscroll.resetHold()
-        showOverscroll(nil)
+        stopOverscroll()
         let origin = scrollView.contentView.bounds.origin
         canvas.setDocument(doc, mode: mode, keepFolds: preserveScroll)
         updateDocumentSize()
