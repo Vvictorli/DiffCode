@@ -1145,14 +1145,15 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
             }
             // Where things stand, and the one thing to do about it.
             let current = crate::app::update::CURRENT;
+            // The version running always leads (#53): a failed check used to put its error in its place.
             let (note, button, enabled) = if app.update.checking {
-                (l("Checking…", "正在检查…"), l("Check Now", "立即检查"), false)
+                (lf!("DiffCode {current} · checking…", "当前版本 {current} · 正在检查…"), l("Check Now", "立即检查"), false)
             } else if let Some(release) = &app.update.available {
                 let v = &release.version;
-                (lf!("DiffCode {v} is available", "DiffCode {v} 已发布"), l("Download…", "下载…"), true)
+                (lf!("You have {current} · DiffCode {v} is available", "当前版本 {current} · {v} 已发布"), l("Download…", "下载…"), true)
             } else {
                 let note = match &app.update.last {
-                    Some(Err(e)) => lf!("Couldn't check: {e}", "检查失败：{e}"),
+                    Some(Err(e)) => lf!("DiffCode {current} · couldn't check: {e}", "当前版本 {current} · 检查失败：{e}"),
                     Some(Ok(())) => lf!("DiffCode {current} is up to date", "DiffCode {current} 已是最新版本"),
                     None => lf!("This is DiffCode {current}", "当前版本 {current}"),
                 };
