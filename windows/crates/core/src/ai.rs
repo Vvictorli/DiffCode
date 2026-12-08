@@ -25,6 +25,15 @@ pub const KNOWN: &[(&str, &str)] =
 /// The most of a diff a prompt carries; past it the diff is cut, on a line, with a note.
 pub const DIFF_LIMIT: usize = 120_000;
 
+/// Past this much diff, writing a commit message asks first whether to send it all or only this much (#54): the more
+/// a command reads, the longer it takes.
+pub const ASK_ABOVE: usize = 30_000;
+
+/// A size for people: whole kilobytes, rounded up, so that anything past `ASK_ABOVE` reads as more than it.
+pub fn kilobytes(bytes: usize) -> String {
+    format!("{} KB", bytes.div_ceil(1000))
+}
+
 /// Where a commit to review is written for the terminal to hand to the command, under the repository's git directory.
 pub const REVIEW_FILE: &str = "DIFFCODE_REVIEW.md";
 
@@ -70,8 +79,8 @@ pub fn name_of(command: &str) -> String {
 }
 
 /// The prompt for a commit message for `diff`. It follows the language and style of `recent` (the repository's last
-/// commit subjects); with none, it is written in the app's language.
-pub fn message_prompt(diff: &str, recent: &[String], chinese: bool) -> String {
+/// commit subjects); with none, it is written in the app's language. Past `limit` the diff is cut.
+pub fn message_prompt(diff: &str, recent: &[String], chinese: bool, limit: usize) -> String {
     let mut lines = vec![
         "Write a git commit message for the changes below.".to_string(),
         "Reply with the commit message only: no introduction, no explanation, no code fences.".to_string(),
@@ -85,7 +94,7 @@ pub fn message_prompt(diff: &str, recent: &[String], chinese: bool) -> String {
         lines.push("Write it in the language and style of the repository's recent commit messages:".to_string());
         lines.extend(subjects.iter().map(|s| format!("- {s}")));
     }
-    format!("{}\n\nThe changes:\n\n{}", lines.join("\n"), truncated(diff, DIFF_LIMIT))
+    format!("{}\n\nThe changes:\n\n{}", lines.join("\n"), truncated(diff, limit))
 }
 
 /// The prompt for a review of a commit, whose `git show --stat --patch` is `commit`.
@@ -462,12 +471,24 @@ mod tests {
 
     #[test]
     fn the_message_prompt_follows_the_repositorys_subjects_or_the_apps_language() {
-        let styled = message_prompt("diff --git a/x b/x\n", &["修复登录".into(), " ".into(), "Add search".into()], false);
+        let styled = message_prompt("diff --git a/x b/x\n", &["修复登录".into(), " ".into(), "Add search".into()], false, DIFF_LIMIT);
         assert!(styled.contains("- 修复登录\n- Add search"));
         assert!(!styled.contains("Write it in English"));
         assert!(styled.ends_with("The changes:\n\ndiff --git a/x b/x\n"));
-        assert!(message_prompt("d", &[String::new()], true).contains("Write it in Chinese."));
+        assert!(message_prompt("d", &[String::new()], true, DIFF_LIMIT).contains("Write it in Chinese."));
         assert!(review_prompt("commit 1", false).ends_with("Reply in English.\n\ncommit 1"));
+    }
+
+    #[test]
+    fn a_large_diff_can_go_only_in_part() {
+        let diff = "+line of the change\n".repeat(3_000);
+        let short = message_prompt(&diff, &[], false, ASK_ABOVE);
+        let whole = message_prompt(&diff, &[], false, DIFF_LIMIT);
+        assert!(short.len() < ASK_ABOVE + 1_000, "{}", short.len());
+        assert!(short.contains("more lines left out]"));
+        assert!(whole.contains(&diff));
+        assert_eq!(kilobytes(30_001), "31 KB");
+        assert_eq!(kilobytes(120_000), "120 KB");
     }
 
     #[test]

@@ -27,13 +27,20 @@ enum AICommand {
     /// The most of a diff a prompt carries; past it the diff is cut, on a line, with a note.
     static let diffLimit = 120_000
 
+    /// Past this much diff, writing a commit message asks first whether to send it all or only this much (#54): the more
+    /// a command reads, the longer it takes.
+    static let askAbove = 30_000
+
+    /// A size for people: whole kilobytes, rounded up, so that anything past `askAbove` reads as more than it.
+    static func kilobytes(_ bytes: Int) -> String { "\((bytes + 999) / 1000) KB" }
+
     /// Where a commit to review is written for the terminal to hand to the command, under the repository's git
     /// directory (as COMMIT_EDITMSG is).
     static let reviewFile = "DIFFCODE_REVIEW.md"
 
     /// The prompt for a commit message for `diff`. It follows the language and style of `recent` (the repository's last
-    /// commit subjects); with none, it is written in the app's language.
-    static func messagePrompt(diff: String, recent: [String], chinese: Bool) -> String {
+    /// commit subjects); with none, it is written in the app's language. Past `limit` the diff is cut.
+    static func messagePrompt(diff: String, recent: [String], chinese: Bool, limit: Int = diffLimit) -> String {
         var lines = [
             "Write a git commit message for the changes below.",
             "Reply with the commit message only: no introduction, no explanation, no code fences.",
@@ -46,7 +53,7 @@ enum AICommand {
             lines.append("Write it in the language and style of the repository's recent commit messages:")
             lines += subjects.map { "- " + $0 }
         }
-        return lines.joined(separator: "\n") + "\n\nThe changes:\n\n" + truncated(diff)
+        return lines.joined(separator: "\n") + "\n\nThe changes:\n\n" + truncated(diff, limit: limit)
     }
 
     /// The prompt for a review of a commit, whose `git show --stat --patch` is `commit`.

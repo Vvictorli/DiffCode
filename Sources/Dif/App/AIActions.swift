@@ -86,8 +86,20 @@ extension AppStore {
                         : L("The ticked files have no changes to describe.", "勾选的文件里没有可描述的改动。"))
                 }
                 let recent = (try? await Git.runString(["log", "--no-merges", "-n", "10", "--format=%s"], in: root)) ?? ""
-                let prompt = AICommand.messagePrompt(diff: diffs.joined(separator: "\n"), recent: recent.components(separatedBy: "\n"),
-                                                     chinese: Localization.isChinese)
+                let diff = diffs.joined(separator: "\n")
+                var limit = AICommand.diffLimit
+                if diff.utf8.count > AICommand.askAbove {
+                    // A large diff (#54): all of it, or only its start, which is quicker. The box keeps waiting meanwhile.
+                    guard let self, let answer = await self.askToSend(size: diff.utf8.count, command: command) else {
+                        try Task.checkCancellation()
+                        if let self, self.messageGeneration?.target == target { self.messageGeneration = nil }
+                        return
+                    }
+                    try Task.checkCancellation()
+                    limit = answer
+                }
+                let prompt = AICommand.messagePrompt(diff: diff, recent: recent.components(separatedBy: "\n"),
+                                                     chinese: Localization.isChinese, limit: limit)
                 let output = try await AICommand.run(command, input: Data(prompt.utf8), in: root)
                 try Task.checkCancellation()
                 guard let message = AICommand.message(from: output) else {
@@ -104,6 +116,39 @@ extension AppStore {
         }
         messageGeneration = MessageGeneration(target: target, task: task)
     }
+
+    /// Asks whether to send all of a large diff (up to `diffLimit`) or only its first `askAbove`; nil for Cancel. A run
+    /// stopped while it asks takes the question away.
+    private func askToSend(size: Int, command: String) async -> Int? {
+        let tool = AICommand.name(of: command)
+        let total = AICommand.kilobytes(size), short = AICommand.kilobytes(AICommand.askAbove), most = AICommand.kilobytes(AICommand.diffLimit)
+        let whole = size <= AICommand.diffLimit
+        var request = DialogRequest(style: .info, symbol: "sparkles",
+                                    title: L("Send \(total) of changes to \(tool)?", "要把 \(total) 的改动交给 \(tool) 吗？"),
+                                    confirmTitle: whole ? L("Send All", "全部发送") : L("Send the First \(most)", "发送前 \(most)"))
+        request.message = (whole ? "" : L("At most the first \(most) is ever sent. ", "最多只会发送前 \(most)。"))
+            + L("The more it reads, the longer it takes. The first \(short) is quicker, but the message may leave out what comes after it.",
+                "改动越多，生成越慢。只发前 \(short) 会快一些，但提交说明可能漏掉后面的改动。")
+        request.alternateTitle = L("First \(short) Only", "只发前 \(short)")
+        request.tag = Self.sendDiffTag
+        let answer = AnswerOnce()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                answer.continuation = continuation
+                request.onConfirm = { answer.give(AICommand.diffLimit) }
+                request.onAlternate = { answer.give(AICommand.askAbove) }
+                request.onCancel = { answer.give(nil) }
+                ask(request)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if let self, self.dialog?.tag == Self.sendDiffTag { self.dismissPopup() }
+                answer.give(nil)
+            }
+        }
+    }
+
+    private static let sendDiffTag = "ai.sendDiff"
 
     private func messageGenerated(_ message: String, for target: MessageGeneration.Target) {
         guard messageGeneration?.target == target else { return }
@@ -235,5 +280,15 @@ extension AppStore {
                 self.showToast(L("Could not prepare the review: \(error.localizedDescription)", "没能准备审查：\(error.localizedDescription)"))
             }
         }
+    }
+}
+
+/// Hands the answer to a question on to whoever waits for it, once: the dialog's buttons and a stopped run may both try.
+@MainActor private final class AnswerOnce: @unchecked Sendable {
+    var continuation: CheckedContinuation<Int?, Never>?
+
+    func give(_ answer: Int?) {
+        continuation?.resume(returning: answer)
+        continuation = nil
     }
 }
