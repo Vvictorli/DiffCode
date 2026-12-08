@@ -98,6 +98,11 @@ final class Project: Identifiable {
     /// When the folder git keeps its work trees in last changed, as of the last look at them (nil: never looked).
     @ObservationIgnored var worktreesStamp: Date??
 
+    /// The project's own icon (its app's, its site's…), shown in the list in place of the monogram; nil while none
+    /// was found. Looked for once the row first shows, and again on Refresh.
+    var icon: NSImage?
+    @ObservationIgnored private var iconLooked = false
+
     var tab: ProjectTab = .changes
 
     // Local changes
@@ -545,6 +550,20 @@ final class Project: Identifiable {
             guard let self, self.logAuthorsKey == key else { return }
             self.logAuthors = list
             self.me = me
+        }
+    }
+
+    /// Looks for the project's icon (`ProjectIcon`), off the main thread; `again` looks even if it already did.
+    func lookForIcon(again: Bool = false) {
+        guard !isRemote, !needsAccess, again || !iconLooked else { return }
+        iconLooked = true
+        let root = url
+        Task.detached(priority: .utility) { [weak self] in
+            let image = ProjectIcon.thumbnail(in: root).map { NSImage(cgImage: $0, size: NSSize(width: 24, height: 24)) }
+            await MainActor.run { [weak self] in
+                guard let self, self.icon !== image else { return }
+                self.icon = image
+            }
         }
     }
 

@@ -124,6 +124,9 @@ pub enum ProjectEvent {
 
 pub const LOG_PAGE_SIZE: usize = 200;
 
+/// The most pixels a project icon is kept at: a 24-point mark at twice the scale, with room for a larger interface.
+pub const ICON_PIXELS: u32 = 96;
+
 pub struct Project {
     pub id: ProjectId,
     pub url: PathBuf,
@@ -136,6 +139,12 @@ pub struct Project {
     pub is_dormant: bool,
     /// When the folder git keeps its work trees in last changed, as of the last look at them (None: never looked).
     pub worktrees_stamp: Option<Option<std::time::SystemTime>>,
+    /// The project's own icon (its app's, its site's…), shown in the list in place of the monogram, with its size.
+    pub icon: Option<(crate::paint::ImageSource, crate::geom::Size)>,
+    /// Pictures found for the icon, best first, still to be tried by the interface (which knows what it can draw).
+    pub icon_pictures: Vec<Vec<u8>>,
+    /// Whether the icon was looked for (once its row first shows, and again on Refresh).
+    pub icon_looked: bool,
     pub jobs: Jobs<Project>,
     pub events: Vec<ProjectEvent>,
 
@@ -308,6 +317,9 @@ impl Project {
             is_derived: false,
             is_dormant: false,
             worktrees_stamp: None,
+            icon: None,
+            icon_pictures: Vec::new(),
+            icon_looked: false,
             conflict_base: ConflictBase::Head,
             prefilled_message: None,
             browsed_path: None,
@@ -722,8 +734,36 @@ impl Project {
 
     // MARK: Log
 
-    /// `at_least`: load this many commits in one go, so a commit picked further down (in the Git graph) is in the list.
-    /// `completion` runs once the page is in place, unless a newer load replaced this one.
+    /// Looks for the project's icon (`project_icon`) in the background, once unless `again`; the interface then
+    /// takes the first of `icon_pictures` it can draw.
+    pub fn look_for_icon(&mut self, thumbnail: Option<crate::platform::Thumbnailer>, again: bool) {
+        if (self.icon_looked && !again) || crate::core::ssh::is_remote(&self.url) {
+            return;
+        }
+        self.icon_looked = true;
+        let url = self.url.clone();
+        self.jobs.spawn(
+            move || crate::project_icon::picture(&url, ICON_PIXELS, thumbnail.as_ref()),
+            |p: &mut Project, pictures: Vec<Vec<u8>>| {
+                if pictures.is_empty() {
+                    p.icon = None;
+                }
+                p.icon_pictures = pictures;
+            },
+        );
+    }
+
+    /// The icon from the first of `icon_pictures` the interface can draw.
+    pub fn take_icon(&mut self, backend: &dyn crate::paint::Backend) {
+        for bytes in std::mem::take(&mut self.icon_pictures) {
+            let source = crate::paint::ImageSource::new(std::sync::Arc::new(bytes));
+            if let Some(size) = backend.image_size(&source).filter(|s| s.w >= 1.0 && s.h >= 1.0) {
+                self.icon = Some((source, size));
+                return;
+            }
+        }
+    }
+
     /// Reads who wrote what the Log lists, for its author menu (#58), unless that is known for this scope and HEAD.
     pub fn load_log_authors(&mut self) {
         let scope = self.log_scope();
@@ -752,6 +792,8 @@ impl Project {
         }
     }
 
+    /// `at_least`: load this many commits in one go, so a commit picked further down (in the Git graph) is in the list.
+    /// `completion` runs once the page is in place, unless a newer load replaced this one.
     pub fn load_log(&mut self, reset: bool, at_least: usize, completion: Option<AppCallback>) {
         if self.is_loading_log && !reset {
             return;

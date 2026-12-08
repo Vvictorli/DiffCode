@@ -354,6 +354,8 @@ pub struct App {
     pub settings_section: settings::SettingsSection,
     /// The app's icon for the welcome screen, with the pixel size it was picked for.
     pub app_icon: Option<(u32, crate::paint::ImageSource)>,
+    /// What makes project icons small (`Platform::thumbnailer`), once asked for.
+    pub icon_thumbnailer: Option<Option<crate::platform::Thumbnailer>>,
     /// When to search the Log, once typing in its search field pauses.
     pub log_search_at: Option<(ProjectId, Instant)>,
     /// What the sidebar's projects are searched for; None while there is no search field.
@@ -449,6 +451,7 @@ impl App {
             font_choices: None,
             settings_section: settings::SettingsSection::General,
             app_icon: None,
+            icon_thumbnailer: None,
             log_search_at: None,
             project_search: None,
             reveal_selected_project: false,
@@ -906,6 +909,7 @@ impl App {
     /// The sidebar's Refresh: the project's changes, and the repositories that appeared inside it since it was
     /// added, put right below it. Only this one looks for repositories; the other refreshes stay as light as they were.
     pub fn refresh_and_discover(&mut self, id: ProjectId) {
+        let thumbnailer = self.icon_thumbnailer.clone().flatten();
         let Some(p) = self.project_mut(id) else { return };
         if let Some(at) = crate::core::ssh::location(&p.url) {
             // On another computer (#13): asked for now, so a login that failed is tried again; nothing is looked for
@@ -915,6 +919,7 @@ impl App {
             return;
         }
         p.refresh();
+        p.look_for_icon(thumbnailer, true);
         let url = p.url.clone();
         self.sync_worktrees(id, true);
         self.jobs.spawn(

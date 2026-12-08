@@ -14,6 +14,7 @@ pub mod layout;
 pub mod markdown;
 pub mod paint;
 pub mod platform;
+pub mod project_icon;
 pub mod svg;
 pub mod terminal;
 pub mod text_field;

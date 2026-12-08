@@ -328,6 +328,11 @@ pub trait Painter {
     /// Text in `color` wherever its layout gave no colour of its own.
     fn text(&mut self, layout: &dyn TextLayout, origin: Point, color: Color);
     fn image(&mut self, image: &ImageSource, rect: Rect);
+    /// An image with its corners rounded (a project's icon stored as a full square, as iOS app icons are).
+    fn image_round(&mut self, image: &ImageSource, rect: Rect, radius: f32) {
+        let _ = radius;
+        self.image(image, rect);
+    }
     /// A soft drop shadow under a rounded rectangle (popups, menus).
     fn shadow(&mut self, r: Rect, radius: f32, blur: f32, color: Color);
     fn push_clip(&mut self, r: Rect);

@@ -26,6 +26,11 @@ pub type HttpBytes = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
 /// Wakes the interface from another thread: the shell runs a frame soon after, on its own thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
+/// Reads a picture file's bytes (PNG, ICO, JPEG…) and returns it as PNG at most `pixels` on a side, from any thread;
+/// None when it cannot read it. For a project's icon (`project_icon`): a 1024-pixel app icon then costs no more to
+/// keep and draw than a small one.
+pub type Thumbnailer = Arc<dyn Fn(&[u8], u32) -> Option<Vec<u8>> + Send + Sync>;
+
 /// What Export as PDF prints (#42): pages of one size, each painted as the interface paints.
 pub trait PdfDocument {
     /// Lays it out on sheets of `paper` (in DIPs, 1/96 inch) with the backend that will paint it, and says how many
@@ -120,6 +125,10 @@ pub trait Platform {
     }
     /// Fetching pictures from the web, for Markdown pages; None where the system has no way to.
     fn http_bytes(&self) -> Option<HttpBytes> {
+        None
+    }
+    /// What makes the small pictures project icons are kept as (None: the files are drawn as they are).
+    fn thumbnailer(&self) -> Option<Thumbnailer> {
         None
     }
     /// The app's icon as PNG, the size nearest `pixels` (the smallest at least that big, when there is one).

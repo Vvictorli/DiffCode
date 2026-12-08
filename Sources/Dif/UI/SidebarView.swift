@@ -462,7 +462,8 @@ private struct ProjectRow: View {
                     .frame(width: UI.s(24), height: UI.s(24))
                     .overlay(Image(systemName: "square.on.square").font(.ui(size: 11, weight: .medium)).foregroundStyle(Color.difText2))
             } else {
-                ProjectAvatar(name: project.name)
+                ProjectAvatar(name: project.name, icon: project.icon)
+                    .onAppear { project.lookForIcon() }
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
@@ -543,9 +544,10 @@ private struct ProjectRow: View {
     }
 }
 
-/// A coloured monogram so projects are recognisable at a glance.
+/// The project's own icon, or a coloured monogram, so projects are recognisable at a glance.
 struct ProjectAvatar: View {
     var name: String
+    var icon: NSImage?
     var size: CGFloat = 24
 
     private static let gradients: [(UInt32, UInt32)] = [
@@ -554,10 +556,24 @@ struct ProjectAvatar: View {
     ]
 
     var body: some View {
+        if let icon {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: UI.s(size), height: UI.s(size))
+                // An app icon stored as a full square (iOS) gets the corners the system would give it.
+                .clipShape(RoundedRectangle(cornerRadius: UI.s(size) * 0.22, style: .continuous))
+        } else {
+            monogram
+        }
+    }
+
+    private var monogram: some View {
         // A stable hash: `hashValue` is reseeded on every launch, which would reshuffle the colours.
         let seed = name.utf8.reduce(5381) { ($0 &* 33) &+ Int($1) }
         let pair = Self.gradients[abs(seed) % Self.gradients.count]
-        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        return RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
             .fill(LinearGradient(colors: [Color(NSColor(hex: pair.0)), Color(NSColor(hex: pair.1))],
                                  startPoint: .topLeading, endPoint: .bottomTrailing))
             .frame(width: UI.s(size), height: UI.s(size))

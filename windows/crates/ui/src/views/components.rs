@@ -580,6 +580,13 @@ pub fn avatar(ui: &mut Ui, rect: Rect, name: &str) {
     ui.label_with(rect, &letter, font, Color::WHITE, Align::Center, Overflow::Clip);
 }
 
+/// A project's own icon (`project_icon`), fitted in the monogram's square with the corners an app icon gets.
+pub fn project_icon(ui: &mut Ui, rect: Rect, image: &crate::paint::ImageSource, size: Size) {
+    let scale = (rect.w / size.w).min(rect.h / size.h);
+    let fitted = rect.centered(Size::new(size.w * scale, size.h * scale));
+    ui.painter.image_round(image, fitted, rect.w * 0.22);
+}
+
 /// An indeterminate progress spinner: dots fading round a circle.
 pub fn spinner(ui: &mut Ui, center: Point, radius: f32, color: Color) {
     const DOTS: usize = 8;

@@ -432,6 +432,7 @@ final class AppStore {
         // Asked for: a computer that refused or could not be reached is tried again now (#13).
         if let target = project.url.sshTarget { SSH.retry(target) }
         project.refresh()
+        project.lookForIcon(again: true)
         if project.gitDirectory != nil { syncWorktrees(of: project, force: true) }
         Task { @MainActor in
             let found = await Git.repositories(for: project.url)

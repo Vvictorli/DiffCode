@@ -703,6 +703,15 @@ impl Painter for LinuxPainter<'_> {
         self.cr.restore().ok();
     }
 
+    fn image_round(&mut self, image: &ImageSource, rect: Rect, radius: f32) {
+        self.cr.save().ok();
+        self.cr.new_path();
+        self.rounded(rect, radius);
+        self.cr.clip();
+        self.image(image, rect);
+        self.cr.restore().ok();
+    }
+
     fn shadow(&mut self, r: Rect, radius: f32, blur: f32, color: Color) {
         // Cairo has no shadow primitive: a handful of translucent rings under the box reads the same at this size.
         let layers = 8;

@@ -18,11 +18,11 @@ use std::time::Instant;
 use diffcode_ui::geom::{Point, Rect, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
-use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, Platform, Program, Waker, WindowCommand};
+use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, Platform, Program, Thumbnailer, Waker, WindowCommand};
 use diffcode_ui::text_field::Clipboard;
 use diffcode_ui::ui::{maximize_button_id, window_drag_id, Ui, UiState};
 use render::{DxBackend, DxPainter};
-use windows::core::{implement, w, BOOL, HSTRING, PCWSTR};
+use windows::core::{implement, w, Interface, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
@@ -30,7 +30,9 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Graphics::Imaging::{
-    IWICImagingFactory, CLSID_WICImagingFactory, GUID_ContainerFormatPng, WICBitmapEncoderNoCache, WICBitmapIgnoreAlpha,
+    IWICBitmapFrameDecode, IWICBitmapSource, IWICImagingFactory, CLSID_WICImagingFactory, GUID_ContainerFormatPng,
+    GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
+    WICBitmapIgnoreAlpha, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Networking::WinInet::{
@@ -1521,6 +1523,66 @@ unsafe fn global_bytes(g: HGLOBAL) -> Option<Vec<u8>> {
 unsafe fn png_of_bitmap(bitmap: HBITMAP) -> Option<Vec<u8>> {
     let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
     let source = wic.CreateBitmapFromHBITMAP(bitmap, HPALETTE::default(), WICBitmapIgnoreAlpha).ok()?;
+    png_of_source(&wic, &source.cast().ok()?, None)
+}
+
+/// A picture file's bytes (PNG, ICO, JPEG…) as a PNG at most `pixels` on a side: a project's icon. Runs on a worker
+/// thread, so it starts COM there (and leaves a thread that had it as it was).
+fn thumbnail_png(bytes: &[u8], pixels: u32) -> Option<Vec<u8>> {
+    unsafe {
+        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let png = (|| {
+            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let head = &bytes[..bytes.len().min(4096)];
+            if diffcode_ui::project_icon::describe(head).map(|(kind, _)| kind) == Some(diffcode_ui::project_icon::Kind::Svg) {
+                let drawn = render::svg_bitmap(&wic, bytes, pixels)?;
+                let straight = wic.CreateFormatConverter().ok()?;
+                straight.Initialize(&drawn, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+                return png_of_source(&wic, &straight.cast().ok()?, Some(GUID_WICPixelFormat32bppBGRA));
+            }
+            let stream = wic.CreateStream().ok()?;
+            stream.InitializeFromMemory(bytes).ok()?;
+            let decoder = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+            // The largest image (an .ico holds several sizes, the first often the smallest).
+            let mut best: Option<(IWICBitmapFrameDecode, u32, u32)> = None;
+            for i in 0..decoder.GetFrameCount().ok()?.min(32) {
+                let Ok(frame) = decoder.GetFrame(i) else { continue };
+                let (mut w, mut h) = (0u32, 0u32);
+                if frame.GetSize(&mut w, &mut h).is_ok() && best.as_ref().is_none_or(|(_, bw, bh)| w * h > bw * bh) {
+                    best = Some((frame, w, h));
+                }
+            }
+            let (frame, w, h) = best?;
+            if w == 0 || h == 0 {
+                return None;
+            }
+            // Scaled with its alpha premultiplied, so transparent edges do not darken.
+            let premultiplied = wic.CreateFormatConverter().ok()?;
+            premultiplied
+                .Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)
+                .ok()?;
+            let scale = (pixels as f64 / w.max(h) as f64).min(1.0);
+            let (tw, th) = (((w as f64 * scale).round() as u32).max(1), ((h as f64 * scale).round() as u32).max(1));
+            let scaled: IWICBitmapSource = if scale < 1.0 {
+                let scaler = wic.CreateBitmapScaler().ok()?;
+                scaler.Initialize(&premultiplied, tw, th, WICBitmapInterpolationModeFant).ok()?;
+                scaler.cast().ok()?
+            } else {
+                premultiplied.cast().ok()?
+            };
+            let straight = wic.CreateFormatConverter().ok()?;
+            straight.Initialize(&scaled, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+            png_of_source(&wic, &straight.cast().ok()?, Some(GUID_WICPixelFormat32bppBGRA))
+        })();
+        if started {
+            CoUninitialize();
+        }
+        png
+    }
+}
+
+/// A picture as a PNG file, through the system's encoder; `format`, the pixel format to write it in.
+unsafe fn png_of_source(wic: &IWICImagingFactory, source: &IWICBitmapSource, format: Option<windows::core::GUID>) -> Option<Vec<u8>> {
     let stream = SHCreateMemStream(None)?;
     let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).ok()?;
     encoder.Initialize(&stream, WICBitmapEncoderNoCache).ok()?;
@@ -1528,7 +1590,13 @@ unsafe fn png_of_bitmap(bitmap: HBITMAP) -> Option<Vec<u8>> {
     encoder.CreateNewFrame(&mut frame, &mut options).ok()?;
     let frame = frame?;
     frame.Initialize(options.as_ref()).ok()?;
-    frame.WriteSource(&source, std::ptr::null()).ok()?;
+    if let Some(mut format) = format {
+        let (mut w, mut h) = (0u32, 0u32);
+        source.GetSize(&mut w, &mut h).ok()?;
+        frame.SetSize(w, h).ok()?;
+        frame.SetPixelFormat(&mut format).ok()?;
+    }
+    frame.WriteSource(source, std::ptr::null()).ok()?;
     frame.Commit().ok()?;
     encoder.Commit().ok()?;
     let mut size = 0u64;
@@ -1733,6 +1801,10 @@ impl Platform for WinPlatform {
         Some(Arc::new(web_picture))
     }
 
+    fn thumbnailer(&self) -> Option<Thumbnailer> {
+        Some(Arc::new(thumbnail_png))
+    }
+
     fn app_icon(&self, pixels: u32) -> Option<Arc<Vec<u8>>> {
         icon_png(pixels).map(|png| Arc::new(png.to_vec()))
     }
@@ -1768,6 +1840,46 @@ impl Platform for WinPlatform {
 mod tests {
     use diffcode_ui::app::update::{parse_release, LATEST};
     use diffcode_ui::paint::{Backend, Font};
+
+    /// A PNG of one colour, `side` pixels square, through WIC.
+    fn solid_png(side: u32) -> Vec<u8> {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            let wic: super::IWICImagingFactory = super::CoCreateInstance(&super::CLSID_WICImagingFactory, None, super::CLSCTX_INPROC_SERVER).unwrap();
+            let pixels: Vec<u8> = (0..side * side).flat_map(|_| [40u8, 80, 200, 255]).collect();
+            let bitmap = wic.CreateBitmapFromMemory(side, side, &super::GUID_WICPixelFormat32bppBGRA, side * 4, &pixels).unwrap();
+            use windows::core::Interface;
+            super::png_of_source(&wic, &bitmap.cast().unwrap(), None).unwrap()
+        }
+    }
+
+    fn png_side(png: &[u8]) -> (u32, u32) {
+        (u32::from_be_bytes(png[16..20].try_into().unwrap()), u32::from_be_bytes(png[20..24].try_into().unwrap()))
+    }
+
+    #[test]
+    fn project_icons_are_kept_small() {
+        // A big PNG comes back 96 pixels square; a small one as it is.
+        let big = super::thumbnail_png(&solid_png(512), 96).expect("a PNG is read");
+        assert_eq!(png_side(&big), (96, 96));
+        assert_eq!(png_side(&super::thumbnail_png(&solid_png(48), 96).unwrap()), (48, 48));
+        // An .ico of bitmaps or PNGs: its largest image.
+        let (small, large) = (solid_png(16), solid_png(128));
+        let mut ico = vec![0, 0, 1, 0, 2, 0];
+        for (side, len, offset) in [(16u8, small.len(), 38), (128u8, large.len(), 38 + small.len())] {
+            ico.extend([side, side, 0, 0, 1, 0, 32, 0]);
+            ico.extend((len as u32).to_le_bytes());
+            ico.extend((offset as u32).to_le_bytes());
+        }
+        ico.extend(&small);
+        ico.extend(&large);
+        assert_eq!(png_side(&super::thumbnail_png(&ico, 96).expect("an .ico is read")), (96, 96));
+        // An SVG, drawn by Direct2D, fills the square in its colour.
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#d03020"/></svg>"##;
+        let drawn = super::thumbnail_png(svg, 96).expect("an SVG is drawn");
+        assert_eq!(png_side(&drawn), (96, 96));
+        assert!(super::thumbnail_png(b"not a picture", 96).is_none());
+    }
 
     #[test]
     fn lists_the_installed_monospace_fonts() {
