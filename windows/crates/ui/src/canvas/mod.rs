@@ -2932,6 +2932,29 @@ fn draw_tick(ui: &mut Ui, r: Rect, state: Inclusion, hot: bool, c: &CanvasColors
     }
 }
 
+/// The strip at an end of the diff naming the file a pull past it leads to (PR #50): it comes out from the end and
+/// fills with the deeper colour as the end is held.
+fn overscroll_bar(ui: &mut Ui, rect: Rect, hint: &overscroll::Hint) {
+    let t = ui.theme;
+    let height = (hint.shown * t.s(34.0)).min(rect.h);
+    if height < 0.5 {
+        return;
+    }
+    let top = hint.edge == overscroll::Edge::Top;
+    let bar = Rect::new(rect.x, if top { rect.y } else { rect.bottom() - height }, rect.w, height);
+    let fade = hint.opacity.clamp(0.0, 1.0);
+    // Opaque under the tint, so the name reads over the code.
+    ui.fill(bar, t.panel.alpha(fade));
+    ui.fill(bar, t.accent.alpha(0.25 * fade));
+    let filled = bar.h * hint.progress;
+    let fill = Rect::new(bar.x, if top { bar.y } else { bar.bottom() - filled }, bar.w, filled);
+    // Over the lighter colour this much more makes up the deeper one (0.5).
+    ui.fill(fill, t.accent.alpha((0.25 / 0.75) * fade));
+    let text = format!("{}  {}", if top { "↑" } else { "↓" }, hint.neighbour);
+    let font = t.font_w(11.5, Weight::Medium);
+    ui.label_with(bar.inset_xy(t.s(16.0), 0.0), &text, font, t.text.alpha(hint.shown * fade), Align::Center, Overflow::EllipsisMiddle);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3021,27 +3044,4 @@ mod tests {
         canvas.lay_out_rows();
         assert_eq!(canvas.folds(), Vec::<Range<usize>>::new());
     }
-}
-
-/// The strip at an end of the diff naming the file a pull past it leads to (PR #50): it comes out from the end and
-/// fills with the deeper colour as the end is held.
-fn overscroll_bar(ui: &mut Ui, rect: Rect, hint: &overscroll::Hint) {
-    let t = ui.theme;
-    let height = (hint.shown * t.s(34.0)).min(rect.h);
-    if height < 0.5 {
-        return;
-    }
-    let top = hint.edge == overscroll::Edge::Top;
-    let bar = Rect::new(rect.x, if top { rect.y } else { rect.bottom() - height }, rect.w, height);
-    let fade = hint.opacity.clamp(0.0, 1.0);
-    // Opaque under the tint, so the name reads over the code.
-    ui.fill(bar, t.panel.alpha(fade));
-    ui.fill(bar, t.accent.alpha(0.25 * fade));
-    let filled = bar.h * hint.progress;
-    let fill = Rect::new(bar.x, if top { bar.y } else { bar.bottom() - filled }, bar.w, filled);
-    // Over the lighter colour this much more makes up the deeper one (0.5).
-    ui.fill(fill, t.accent.alpha((0.25 / 0.75) * fade));
-    let text = format!("{}  {}", if top { "↑" } else { "↓" }, hint.neighbour);
-    let font = t.font_w(11.5, Weight::Medium);
-    ui.label_with(bar.inset_xy(t.s(16.0), 0.0), &text, font, t.text.alpha(hint.shown * fade), Align::Center, Overflow::EllipsisMiddle);
 }
