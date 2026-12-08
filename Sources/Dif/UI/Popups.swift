@@ -880,6 +880,15 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
             }
+            row(L("Scroll bars", "滚动条")) {
+                Picker("", selection: Binding(get: { settings.prominentScrollbars }, set: { store.viewer.setProminentScrollbars($0) })) {
+                    Text(L("Standard", "标准")).tag(false)
+                    Text(L("Prominent", "醒目")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
             VStack(alignment: .trailing, spacing: 6) {
                 row(L("Pictures from the web in Markdown", "Markdown 里的网络图片")) {
                     Picker("", selection: Binding(get: { settings.markdownWebPictures }, set: { store.viewer.setWebPictures($0) })) {

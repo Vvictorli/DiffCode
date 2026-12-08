@@ -123,6 +123,8 @@ impl CanvasColors {
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub dark: bool,
+    /// Settings → Scroll bars → Prominent: thumbs wide and strong, as VS Code draws them.
+    pub strong_scrollbars: bool,
     /// Font families picked in Settings for code and for terminals; None: the default monospace face.
     pub code_family: Option<Arc<str>>,
     pub terminal_family: Option<Arc<str>>,
@@ -166,12 +168,19 @@ pub struct Theme {
 pub const BASE_UI_SIZE: f32 = 13.0;
 
 impl Theme {
+    /// A prominent scroll bar's thumb: the faint `base` made strong enough to see at a glance, whatever the scheme.
+    pub fn strong_thumb(base: Color, hot: bool) -> Color {
+        let a = (base.a * 3.5).clamp(0.3, 0.45);
+        base.with_alpha(if hot { (a + 0.15).min(0.7) } else { a })
+    }
+
     /// The light or dark side of `spec`, at the interface and code sizes Settings picked.
     pub fn new(spec: &ThemeSpec, dark: bool, ui_size: f32, code_size: f32) -> Theme {
         let colors = spec.side(dark);
         let c = |slot: Slot| Color::rgba(colors[slot]);
         Theme {
             dark,
+            strong_scrollbars: false,
             code_family: None,
             terminal_family: None,
             scale: ui_size / BASE_UI_SIZE,
@@ -299,5 +308,17 @@ mod tests {
         assert_eq!(t.hover, Color::rgba(0xFFFFFF0F));
         assert!((t.canvas.modified.a - 0.2).abs() < 0.002, "{:?}", t.canvas.modified);
         assert_eq!(t.terminal.selection, (0x2F65CA, 0x8C as f32 / 255.0));
+    }
+
+    #[test]
+    fn a_strong_thumb_is_visible_whatever_the_scheme() {
+        // The built-in schemes' faint thumbs (10 %, 12 %, Solarized's 16 %), a scheme with none, one already strong.
+        for a in [0.1, 0.12, 0.16, 0.0, 0.9] {
+            let base = Color { r: 0.0, g: 0.0, b: 0.0, a };
+            assert!((0.3..=0.45).contains(&Theme::strong_thumb(base, false).a), "{a}");
+            assert!(Theme::strong_thumb(base, true).a > Theme::strong_thumb(base, false).a);
+        }
+        let t = Theme::new(standard(), false, 13.0, 13.0);
+        assert!(!t.strong_scrollbars, "standard scroll bars unless Settings says otherwise");
     }
 }

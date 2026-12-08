@@ -559,7 +559,9 @@ fn render_diff(args: &[String], out: &str, dark: bool) {
         })
         .unwrap_or(Size::new(1100.0, 700.0));
     let backend = mac::MacBackend::new();
-    let theme = Theme::new(scheme_flag(args), dark, 13.0, 13.0);
+    let mut theme = Theme::new(scheme_flag(args), dark, 13.0, 13.0);
+    // Settings → Scroll bars → Prominent.
+    theme.strong_scrollbars = args.iter().any(|a| a == "--strong-scrollbars");
     let mut st = UiState::default();
     let id = Id::new("canvas");
     st.focus = Some(id);

@@ -133,6 +133,7 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.codeFont = CodeFont.current(settings)
         container.canvas.wrapsLines = settings.wrapLines
         container.canvas.foldContext = settings.foldContext
+        container.canvas.prominentScrollbar = settings.prominentScrollbars
         container.canvas.foldsUnchanged = settings.foldUnchanged
         container.canvas.splitFraction = settings.diffSplit ?? 0.5
         container.onUserScroll = { [weak self] in self?.detachedFromFocus = true }
@@ -454,6 +455,13 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.foldsUnchanged = settings.foldUnchanged
         container.updateDocumentSize()
         container.scroll(toRow: container.canvas.row(forLine: line, side: .right), fraction: 0.3, animated: false)
+    }
+
+    /// Settings → Scroll bars: prominent, as VS Code draws them, or the standard thin ones.
+    func setProminentScrollbars(_ on: Bool) {
+        settings.prominentScrollbars = on
+        settings.save()
+        container?.canvas.prominentScrollbar = on
     }
 
     /// Changes how many unchanged lines stay around each change when folding.

@@ -1860,6 +1860,12 @@ impl App {
         }
     }
 
+    /// Settings → Scroll bars: prominent, as VS Code draws them, or the standard thin ones.
+    pub fn set_prominent_scrollbars(&mut self, on: bool) {
+        self.settings.prominent_scrollbars = on;
+        self.settings.save();
+    }
+
     pub fn toggle_unified(&mut self) {
         self.settings.unified = !self.settings.unified;
         self.settings.save();
@@ -2415,6 +2421,7 @@ impl Program for App {
         let mut theme = Theme::new(self.themes.spec(), self.is_dark(), self.settings.ui_font_size, self.settings.font_size);
         theme.code_family = self.settings.code_font.as_deref().map(Arc::from);
         theme.terminal_family = self.settings.terminal_font.as_deref().map(Arc::from);
+        theme.strong_scrollbars = self.settings.prominent_scrollbars;
         theme
     }
 

@@ -228,7 +228,8 @@ pub fn vscrollbar(ui: &mut Ui, id: Id, rect: Rect, content: f32, scroll: &mut Sc
     let max_offset = content - rect.h;
     let travel = rect.h - thumb_h;
     let thumb_y = rect.y + if max_offset > 0.0 { scroll.offset / max_offset * travel } else { 0.0 };
-    let thumb = Rect::new(track.x + t.s(2.0), thumb_y, width - t.s(4.0), thumb_h);
+    let inset = if t.strong_scrollbars { t.s(1.0) } else { t.s(2.0) };
+    let thumb = Rect::new(track.x + inset, thumb_y, width - inset * 2.0, thumb_h);
     if r.pressed {
         let y = ui.mouse().y;
         if y >= thumb.y && y < thumb.bottom() {
@@ -246,9 +247,13 @@ pub fn vscrollbar(ui: &mut Ui, id: Id, rect: Rect, content: f32, scroll: &mut Sc
     } else {
         scroll.grab = None;
     }
-    let strong = r.hovered || r.dragging;
-    let color = if t.dark { Color::WHITE } else { Color::BLACK }.alpha(if strong { 0.32 } else { 0.18 });
-    ui.round(thumb, thumb.w / 2.0, color);
+    let hot = r.hovered || r.dragging;
+    let ink = if t.dark { Color::WHITE } else { Color::BLACK };
+    if t.strong_scrollbars {
+        ui.round(thumb, t.s(2.0), ink.alpha(if hot { 0.5 } else { 0.35 }));
+    } else {
+        ui.round(thumb, thumb.w / 2.0, ink.alpha(if hot { 0.32 } else { 0.18 }));
+    }
 }
 
 // MARK: Splitters

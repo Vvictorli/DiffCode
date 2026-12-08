@@ -921,7 +921,7 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
     }
     // The AI command's row (#35), the web pictures', the staging area's and the automatic fetch's (#51) have a line
     // under them saying what they are for.
-    let rows = if app.has_terminal() { 16.0 } else { 13.0 } + if updates { 1.0 } else { 0.0 };
+    let rows = if app.has_terminal() { 17.0 } else { 14.0 } + if updates { 1.0 } else { 0.0 };
     let h = t.s(48.0) + 1.0 + t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0)
         + t.s(28.0) * 4.0
         + if restart { t.s(32.0) } else { 0.0 }
@@ -1040,6 +1040,13 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
             if (i == 1) != app.settings.unified {
                 app.toggle_unified();
             }
+        }
+
+        let r = row(ui, &mut y, &l("Scroll bars", "滚动条"));
+        let titles = vec![l("Standard", "标准"), l("Prominent", "醒目")];
+        let current = usize::from(app.settings.prominent_scrollbars);
+        if let Some(i) = segmented(ui, Id::new("set-scrollbars"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+            app.set_prominent_scrollbars(i == 1);
         }
 
         let r = row(ui, &mut y, &l("Pictures from the web in Markdown", "Markdown 里的网络图片"));
