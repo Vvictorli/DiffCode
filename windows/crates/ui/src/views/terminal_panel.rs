@@ -603,10 +603,15 @@ fn pane_body(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, body: Rect
     let thumb = Rect::new(track.x, thumb_y, track.w, thumb_h);
     let grab = s.scrollbar_grab;
     let mut new_grab = grab;
-    if screen.history > 0 && (r.hovered || ui.is_hovered(scroll_id) || grab.is_some()) {
+    // Prominent (Settings → Scroll bars): always there, wide and strong.
+    if screen.history > 0 && (t.strong_scrollbars || r.hovered || ui.is_hovered(scroll_id) || grab.is_some()) {
         let sr = ui.interact(scroll_id, track);
         let strong = sr.hovered || sr.dragging;
-        ui.round(thumb.inset_xy(if strong { 0.0 } else { 1.0 }, 0.0), t.s(3.5), t.text3.alpha(if strong { 0.55 } else { 0.35 }));
+        if t.strong_scrollbars {
+            ui.round(thumb, t.s(2.0), t.text3.alpha(if strong { 0.75 } else { 0.55 }));
+        } else {
+            ui.round(thumb.inset_xy(if strong { 0.0 } else { 1.0 }, 0.0), t.s(3.5), t.text3.alpha(if strong { 0.55 } else { 0.35 }));
+        }
         if sr.pressed {
             let m = ui.mouse().y;
             new_grab = Some(if thumb.contains(ui.mouse()) { m - thumb.y } else { thumb_h / 2.0 });

@@ -34,7 +34,7 @@ use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
 use crate::input::{Event, MouseButton};
 use crate::paint::{ColorRun, CursorIcon, Font, Overflow, TextLayout, TextRequest, TextStyle, VectorPath, Weight};
-use crate::theme::CanvasColors;
+use crate::theme::{CanvasColors, Theme};
 use crate::ui::{Align, Id, Ui};
 use wrap::{Breaks, Measure, Measured, WrapLayout};
 
@@ -2106,7 +2106,11 @@ impl CodeCanvas {
             let o = self.bounds.origin();
             let hot = matches!(self.drag, Drag::HScroll { .. })
                 || (ui.mouse().y >= o.y + self.bounds.h - HSCROLL * 2.0 && self.bounds.contains(ui.mouse()));
-            ui.round(thumb.offset(o.x, o.y), 3.0, c.ruler_thumb.alpha(if hot { 1.6 } else { 0.8 }));
+            if ui.theme.strong_scrollbars {
+                ui.round(thumb.offset(o.x, o.y), 2.0, Theme::strong_thumb(c.ruler_thumb, hot));
+            } else {
+                ui.round(thumb.offset(o.x, o.y), 3.0, c.ruler_thumb.alpha(if hot { 1.6 } else { 0.8 }));
+            }
         }
     }
 
@@ -2541,10 +2545,23 @@ impl CodeCanvas {
         let scale = self.ruler_scale();
         let x = self.bounds.right() - RULER;
         let y0 = self.bounds.y;
-        if total as f32 * lh + self.bottom_padding() > h {
+        let scrollable = total as f32 * lh + self.bottom_padding() > h;
+        // Prominent (Settings → Scroll bars): the block over the whole width and the change marks, strong enough to
+        // find at a glance, as VS Code draws its scroll bar.
+        let strong = ui.theme.strong_scrollbars;
+        if scrollable && !strong {
             let thumb = Rect::new(x + 1.0, y0 + scroll.y / lh * scale, RULER - 2.0, (h / lh * scale).max(12.0));
             ui.round(thumb, 3.0, c.ruler_thumb);
         }
+        self.draw_ruler_marks(ui, x, y0, scale, c);
+        if scrollable && strong {
+            let thumb = Rect::new(x, y0 + scroll.y / lh * scale, RULER, (h / lh * scale).max(20.0));
+            let hot = matches!(self.drag, Drag::Ruler) || (ui.mouse().x >= x && self.bounds.contains(ui.mouse()));
+            ui.round(thumb, 1.0, Theme::strong_thumb(c.ruler_thumb, hot));
+        }
+    }
+
+    fn draw_ruler_marks(&self, ui: &mut Ui, x: f32, y0: f32, scale: f32, c: &CanvasColors) {
         let Some(doc) = &self.doc else { return };
         let unified = self.mode() == Mode::Unified;
         let wrap = self.wrapping();

@@ -304,6 +304,11 @@ final class CodeCanvasView: NSView {
             foldsChanged()
         }
     }
+    /// The block on the ruler that shows what is in view, drawn over its whole width and over the change marks, strong
+    /// enough to find at a glance, as VS Code draws its scroll bar (Settings → Scroll bars → Prominent).
+    var prominentScrollbar = Settings.shared.prominentScrollbars {
+        didSet { if prominentScrollbar != oldValue { invalidate(.scroll) } }
+    }
     /// How many unchanged lines stay in view on each side of a change when unchanged code is folded.
     var foldContext = 3 {
         didSet { if foldContext != oldValue, foldsUnchanged { foldsChanged() } }
@@ -2781,6 +2786,11 @@ final class CodeCanvasView: NSView {
         }
     }
 
+    /// A prominent ruler thumb: the scheme's faint one made strong enough to see at a glance, whatever the scheme.
+    static func strongThumb(_ base: CGColor) -> CGColor {
+        base.copy(alpha: min(0.45, max(0.3, base.alpha * 3.5))) ?? base
+    }
+
     /// Overview of every change in the file, plus the viewport position.
     private func updateRuler(_ doc: DiffDocument, _ scroll: Scroll, marks: Bool) {
         ruler.isHidden = rowCount == 0
@@ -2793,8 +2803,13 @@ final class CodeCanvasView: NSView {
         let scrollable = CGFloat(total) * lh + bottomPadding > h
         rulerThumb.isHidden = !scrollable
         if scrollable {
-            rulerThumb.backgroundColor = theme.rulerThumb
-            rulerThumb.frame = CGRect(x: 1, y: scroll.y / lh * scale, width: rulerWidth - 2, height: max(12, h / lh * scale))
+            let strong = prominentScrollbar
+            rulerThumb.backgroundColor = strong ? Self.strongThumb(theme.rulerThumb) : theme.rulerThumb
+            rulerThumb.cornerRadius = strong ? 1 : 3
+            rulerThumb.zPosition = strong ? 1 : 0
+            let inset: CGFloat = strong ? 0 : 1
+            rulerThumb.frame = CGRect(x: inset, y: scroll.y / lh * scale, width: rulerWidth - inset * 2,
+                                      height: max(strong ? 20 : 12, h / lh * scale))
         }
         guard marks else { return }
         let paths = [CGMutablePath(), CGMutablePath(), CGMutablePath()]

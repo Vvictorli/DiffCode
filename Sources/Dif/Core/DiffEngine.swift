@@ -418,15 +418,46 @@ enum InlineDiff {
         return tokens
     }
 
+    /// How much of two lines' text must be the same (twice what they share, over all they have) for one to be the
+    /// other edited. Below it, what lines up between them is chance — `this`, `.`, `(`, `)`, `;` — and words lit up
+    /// between unrelated lines only confuse (#49).
+    static let leastSimilarity = 0.4
+
     /// Returns per-line changed ranges for both sides of a modified hunk, or nil when the
     /// two sides share nothing worth aligning (whole-line colouring says enough).
+    ///
+    /// Words are compared only between a line and its counterpart, the line on the other side that is the same line
+    /// edited. The whole block's alignment finds the candidates; each pair is then aligned on its own, so a match that
+    /// strayed to another line does not show up as a change, and kept only when the two lines are similar enough.
+    /// A line with no counterpart keeps its whole-line colouring alone.
     static func compute(old: ArraySlice<String>, new: ArraySlice<String>) -> (old: [[Range<Int>]], new: [[Range<Int>]])? {
         guard let a = tokenize(old), let b = tokenize(new), !a.isEmpty, !b.isEmpty else { return nil }
-        guard let (matchedA, matchedB) = Myers.matches(a.map(\.hash), b.map(\.hash), maxEdits: 600) else { return nil }
+        guard let (blockA, blockB) = Myers.matches(a.map(\.hash), b.map(\.hash), maxEdits: 600) else { return nil }
 
-        var common = 0
-        for (i, t) in a.enumerated() where matchedA[i] && !t.isSpace { common += 1 }
-        if common == 0 { return nil }
+        func byLine(_ tokens: [Token], count: Int) -> [[Int]] {
+            var lines = [[Int]](repeating: [], count: count)
+            for (i, t) in tokens.enumerated() where t.start >= 0 { lines[Int(t.line)].append(i) }
+            return lines
+        }
+        let linesA = byLine(a, count: old.count), linesB = byLine(b, count: new.count)
+        func visible(_ tokens: [Token], _ indices: [Int]) -> Int {
+            indices.reduce(0) { tokens[$1].isSpace ? $0 : $0 + Int(tokens[$1].length) }
+        }
+
+        var matchedA = [Bool](repeating: false, count: a.count)
+        var matchedB = [Bool](repeating: false, count: b.count)
+        var common = false
+        for (la, lb) in counterparts(a, blockA, b, blockB, newCount: new.count) {
+            let ia = linesA[la], ib = linesB[lb]
+            guard let (ma, mb) = Myers.matches(ia.map { a[$0].hash }, ib.map { b[$0].hash }, maxEdits: 600) else { continue }
+            var shared = 0
+            for (k, i) in ia.enumerated() where ma[k] && !a[i].isSpace { shared += Int(a[i].length) }
+            guard shared > 0, Double(2 * shared) >= leastSimilarity * Double(visible(a, ia) + visible(b, ib)) else { continue }
+            for (k, i) in ia.enumerated() where ma[k] { matchedA[i] = true }
+            for (k, j) in ib.enumerated() where mb[k] { matchedB[j] = true }
+            common = true
+        }
+        if !common { return nil }
 
         func ranges(_ tokens: [Token], _ matched: [Bool], lineCount: Int) -> [[Range<Int>]] {
             var result = [[Range<Int>]](repeating: [], count: lineCount)
@@ -466,6 +497,29 @@ enum InlineDiff {
             return result
         }
         return (ranges(a, matchedA, lineCount: old.count), ranges(b, matchedB, lineCount: new.count))
+    }
+
+    /// Pairs of lines (old, new) that are each other's counterpart: in the block's alignment, the line on the other
+    /// side each shares the most text with, when each is the other's. Ties go to the earlier line.
+    private static func counterparts(_ a: [Token], _ matchedA: [Bool], _ b: [Token], _ matchedB: [Bool], newCount: Int) -> [(Int, Int)] {
+        // The k-th matched token of one side is the k-th of the other.
+        var shared: [Int: Int] = [:]
+        var j = 0
+        for i in a.indices where matchedA[i] {
+            while j < b.count, !matchedB[j] { j += 1 }
+            guard j < b.count else { break }
+            if a[i].start >= 0, !a[i].isSpace, b[j].start >= 0 {
+                shared[Int(a[i].line) * newCount + Int(b[j].line), default: 0] += Int(a[i].length)
+            }
+            j += 1
+        }
+        var bestA: [Int: (line: Int, shared: Int)] = [:], bestB: [Int: (line: Int, shared: Int)] = [:]
+        for (key, n) in shared {
+            let la = key / newCount, lb = key % newCount
+            if let best = bestA[la], best.shared > n || (best.shared == n && best.line < lb) {} else { bestA[la] = (lb, n) }
+            if let best = bestB[lb], best.shared > n || (best.shared == n && best.line < la) {} else { bestB[lb] = (la, n) }
+        }
+        return bestA.compactMap { la, best in bestB[best.line]?.line == la ? (la, best.line) : nil }.sorted { $0.0 < $1.0 }
     }
 }
 

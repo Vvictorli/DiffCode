@@ -919,11 +919,11 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
     if app.font_choices.is_none() {
         app.font_choices = Some(platform.monospace_families());
     }
-    // The AI command's row (#35), the web pictures' and the staging area's have a line under them saying what they
-    // are for.
-    let rows = if app.has_terminal() { 15.0 } else { 12.0 } + if updates { 1.0 } else { 0.0 };
+    // The AI command's row (#35), the web pictures', the staging area's and the automatic fetch's (#51) have a line
+    // under them saying what they are for.
+    let rows = if app.has_terminal() { 17.0 } else { 14.0 } + if updates { 1.0 } else { 0.0 };
     let h = t.s(48.0) + 1.0 + t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0)
-        + t.s(28.0) * 3.0
+        + t.s(28.0) * 4.0
         + if restart { t.s(32.0) } else { 0.0 }
         + if updates { t.s(32.0) } else { 0.0 };
     let rect = Rect::new(room.x, room.y, room.w, h.min(room.h)).snapped(ui.painter.scale());
@@ -1042,6 +1042,13 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
             }
         }
 
+        let r = row(ui, &mut y, &l("Scroll bars", "滚动条"));
+        let titles = vec![l("Standard", "标准"), l("Prominent", "醒目")];
+        let current = usize::from(app.settings.prominent_scrollbars);
+        if let Some(i) = segmented(ui, Id::new("set-scrollbars"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+            app.set_prominent_scrollbars(i == 1);
+        }
+
         let r = row(ui, &mut y, &l("Pictures from the web in Markdown", "Markdown 里的网络图片"));
         let titles = vec![l("Names only", "只显示名称"), l("Load", "加载")];
         let current = usize::from(app.settings.markdown_web_pictures);
@@ -1066,6 +1073,24 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
         } else {
             l("Ticks pick what to commit; git's staging area is left alone", "勾选决定提交哪些内容，不动 git 的暂存区")
         };
+        ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+        y += t.s(28.0);
+
+        let r = row(ui, &mut y, &l("Fetch automatically", "自动获取"));
+        let title = auto_fetch_title(app.settings.auto_fetch_minutes);
+        if let Some(at) = dropdown_button(ui, Id::new("set-auto-fetch"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
+            let current = app.settings.auto_fetch_minutes;
+            let items = crate::app::settings::AUTO_FETCH_CHOICES
+                .iter()
+                .map(|&m| MenuItem::new(auto_fetch_title(m), move |app| app.set_auto_fetch(m)).checked(m == current))
+                .collect();
+            app.open_choice_menu(at, items);
+        }
+        let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+        let note = l(
+            "Fetches all projects so ↓ shows what to pull; never asks for a password",
+            "定时获取各项目的远程分支，有待拉取的提交时显示 ↓，不会弹出密码框",
+        );
         ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
         y += t.s(28.0);
 
@@ -1120,14 +1145,15 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
             }
             // Where things stand, and the one thing to do about it.
             let current = crate::app::update::CURRENT;
+            // The version running always leads (#53): a failed check used to put its error in its place.
             let (note, button, enabled) = if app.update.checking {
-                (l("Checking…", "正在检查…"), l("Check Now", "立即检查"), false)
+                (lf!("DiffCode {current} · checking…", "当前版本 {current} · 正在检查…"), l("Check Now", "立即检查"), false)
             } else if let Some(release) = &app.update.available {
                 let v = &release.version;
-                (lf!("DiffCode {v} is available", "DiffCode {v} 已发布"), l("Download…", "下载…"), true)
+                (lf!("You have {current} · DiffCode {v} is available", "当前版本 {current} · {v} 已发布"), l("Download…", "下载…"), true)
             } else {
                 let note = match &app.update.last {
-                    Some(Err(e)) => lf!("Couldn't check: {e}", "检查失败：{e}"),
+                    Some(Err(e)) => lf!("DiffCode {current} · couldn't check: {e}", "当前版本 {current} · 检查失败：{e}"),
                     Some(Ok(())) => lf!("DiffCode {current} is up to date", "DiffCode {current} 已是最新版本"),
                     None => lf!("This is DiffCode {current}", "当前版本 {current}"),
                 };
@@ -1182,6 +1208,14 @@ fn font_button(ui: &mut Ui, id: Id, rect: Rect, choices: Option<&FontChoices>, p
 }
 
 /// "Not set", the editors installed and the one in use, ticked, and a command of the user's own.
+fn auto_fetch_title(minutes: u32) -> String {
+    match minutes {
+        0 => l("Off", "关闭"),
+        60 => l("Every hour", "每小时"),
+        m => lf!("Every {m} minutes", "每 {m} 分钟"),
+    }
+}
+
 fn editor_menu(app: &App, editors: Vec<crate::core::external_editor::ExternalEditor>) -> Vec<MenuItem> {
     let current = app.settings.editor.clone();
     let mut items = vec![MenuItem::new(l("Not set", "未设置"), |app| app.set_editor(None)).checked(current.is_none()), MenuItem::separator()];

@@ -191,6 +191,22 @@ pub fn remotes(dir: &Path) -> Vec<String> {
 }
 
 /// Brings every remote's branches up to date, dropping the ones deleted there.
+/// What keeps git, ssh and credential helpers from showing anything during a fetch nobody asked for (#51): no terminal
+/// prompt, no askpass program (an empty GIT_ASKPASS stops git looking further), none for ssh, no Git Credential Manager
+/// window.
+pub const QUIET_ENV: [(&str, &str); 4] =
+    [("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "never"), ("GCM_INTERACTIVE", "never")];
+
+/// A fetch the app makes by itself (#51): like `fetch`, but nothing may ask the user anything, so a remote that wants
+/// a password fails.
+pub fn fetch_quietly(dir: &Path, cancel: &git::CancelToken) -> Result<()> {
+    let mut c = cmd(dir, ["fetch", "--all", "--prune", "--quiet"]).cancel(cancel);
+    for (k, v) in QUIET_ENV {
+        c = c.env(k, v);
+    }
+    c.run().map(|_| ())
+}
+
 pub fn fetch(dir: &Path, cancel: Option<&git::CancelToken>) -> Result<()> {
     let mut c = cmd(dir, ["fetch", "--all", "--prune", "--quiet"]);
     if let Some(t) = cancel {

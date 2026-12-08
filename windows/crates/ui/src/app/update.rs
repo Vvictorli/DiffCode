@@ -1,7 +1,12 @@
-//! Looking for a newer DiffCode on Windows and Linux, where nothing updates it: GitHub's latest release is checked at
-//! launch and once a day while DiffCode stays open, and offered in the sidebar, a toast and a dialog whose Download
-//! opens the release page. (The Mac app updates itself with Sparkle.) Only a release that already carries the build
-//! for this system counts, so nobody is sent to a page without it while the release is still being built.
+//! Looking for a newer DiffCode on Windows and Linux, where nothing updates it: the latest release is checked at launch
+//! and once a day while DiffCode stays open, and offered in the sidebar, a toast and a dialog whose Download fetches
+//! the package. (The Mac app updates itself with Sparkle.)
+//!
+//! The release is read from our own copy of it first (`MIRROR`, written by `release/publish_downloads_r2.sh`), whose
+//! packages download from the same place: GitHub cannot be reached everywhere — where the connection to it fails, the
+//! check said "the secure connection failed". GitHub's API answers when the copy cannot be read; Download then opens
+//! the release page. Either way only a release that already carries the build for this system counts, so nobody is
+//! sent to a page without it while the release is still being built.
 
 use std::time::{Duration, Instant};
 
@@ -13,6 +18,8 @@ use crate::icons::Icon;
 use crate::platform::HttpGet;
 
 pub const LATEST: &str = "https://api.github.com/repos/ihou/DiffCode/releases/latest";
+/// Our copy of the latest release: its version, page, packages and what is new.
+pub const MIRROR: &str = "https://r2-public.nanshanbei.com/diffcode/releases/latest.json";
 const RELEASE_PAGE: &str = "https://github.com/ihou/DiffCode/releases/tag/";
 /// What a release must carry to be offered here: the Windows installer, or the Linux package for this processor.
 fn package() -> String {
@@ -32,6 +39,10 @@ pub struct Release {
     /// Without the tag's leading "v".
     pub version: String,
     pub page: String,
+    /// The package for this system, from our copy; None: Download opens `page`.
+    pub download: Option<String>,
+    /// What is new, a few words for each change, in the interface's language.
+    pub notes: Vec<String>,
 }
 
 #[derive(Default)]
@@ -57,7 +68,38 @@ fn parse_release_for(json: &str, package: &str) -> Result<Option<Release>, Strin
     if !json.contains(&format!("\"{package}\"")) {
         return Ok(None);
     }
-    Ok(Some(Release { version: tag.trim_start_matches('v').to_string(), page: format!("{RELEASE_PAGE}{tag}") }))
+    Ok(Some(Release { version: tag.trim_start_matches('v').to_string(), page: format!("{RELEASE_PAGE}{tag}"), download: None, notes: Vec::new() }))
+}
+
+/// The latest release from our copy's `latest.json`: None when it does not carry the build for this system yet.
+pub fn parse_mirror(json: &str) -> Result<Option<Release>, String> {
+    parse_mirror_for(json, &package(), crate::core::lang::is_chinese())
+}
+
+fn parse_mirror_for(json: &str, package: &str, chinese: bool) -> Result<Option<Release>, String> {
+    let version = string_field(json, "version").ok_or_else(|| l("the update server sent an unexpected reply", "更新服务器返回了意外的内容"))?;
+    let Some(download) = string_field(json, package) else { return Ok(None) };
+    let page = string_field(json, "page").unwrap_or_else(|| format!("{RELEASE_PAGE}v{version}"));
+    let notes = string_list(json, if chinese { "notes_zh" } else { "notes_en" });
+    Ok(Some(Release { version, page, download: Some(download), notes }))
+}
+
+/// Where the latest release is read: our copy, and GitHub when the copy cannot be read. The copy's error is the one
+/// told when neither answers.
+fn latest_release(http: &HttpGet) -> Result<Option<Release>, String> {
+    match http(MIRROR).and_then(|json| parse_mirror(&json)) {
+        Ok(release) => Ok(release),
+        Err(e) => http(LATEST).and_then(|json| parse_release(&json)).map_err(|_| e),
+    }
+}
+
+/// The strings of the first `"name": ["…", "…"]` in `json` (no escapes are expected).
+fn string_list(json: &str, name: &str) -> Vec<String> {
+    let Some(at) = json.find(&format!("\"{name}\"")) else { return Vec::new() };
+    let rest = json[at + name.len() + 2..].trim_start();
+    let Some(rest) = rest.strip_prefix(':').map(str::trim_start).and_then(|r| r.strip_prefix('[')) else { return Vec::new() };
+    let Some(end) = rest.find(']') else { return Vec::new() };
+    rest[..end].split('"').skip(1).step_by(2).map(str::to_string).filter(|s| !s.is_empty()).collect()
 }
 
 /// The value of the first `"name": "value"` in `json` (no escapes are expected in the fields read).
@@ -115,7 +157,7 @@ impl App {
         }
         self.update.checking = true;
         self.update.next = None;
-        self.jobs.spawn(move || http(LATEST).and_then(|json| parse_release(&json)), |app, result| app.finished_update_check(result));
+        self.jobs.spawn(move || latest_release(&http), |app, result| app.finished_update_check(result));
     }
 
     fn finished_update_check(&mut self, result: Result<Option<Release>, String>) {
@@ -156,23 +198,37 @@ impl App {
         self.update.available.as_ref().filter(|r| self.settings.skipped_update.as_deref() != Some(r.version.as_str()))
     }
 
-    /// Download (opens the release page), Later, or Skip This Version.
+    /// Download (the package, or the release page), Later, or Skip This Version.
     pub fn show_update_dialog(&mut self) {
         let Some(release) = self.update.available.clone() else { return };
-        let (v, page) = (release.version.clone(), release.page.clone());
+        let v = release.version.clone();
+        let mut message = String::new();
+        if !release.notes.is_empty() {
+            let news = release.notes.join(&l("; ", "；"));
+            message = lf!("What's new: {news}.\n\n", "新版本：{news}。\n\n");
+        }
+        message += &match (release.download.is_some(), cfg!(target_os = "linux")) {
+            (true, true) => lf!(
+                "You have {CURRENT}. Download saves the Linux package; run install.sh from it to update. Your projects and settings are kept.",
+                "当前版本是 {CURRENT}。点「下载」保存 Linux 安装包，运行其中的 install.sh 即可更新，项目和设置会保留。"
+            ),
+            (true, false) => lf!(
+                "You have {CURRENT}. Download saves the installer; installing it keeps your projects and settings.",
+                "当前版本是 {CURRENT}。点「下载」保存安装包，安装新版本会保留你的项目和设置。"
+            ),
+            (false, true) => lf!(
+                "You have {CURRENT}. The download page has the Linux package and what is new; run install.sh from the new download to update. Your projects and settings are kept.",
+                "当前版本是 {CURRENT}。下载页上有 Linux 安装包和更新说明；运行新下载包里的 install.sh 即可更新，项目和设置会保留。"
+            ),
+            (false, false) => lf!(
+                "You have {CURRENT}. The download page has the installer and what is new; installing it keeps your projects and settings.",
+                "当前版本是 {CURRENT}。下载页上有安装包和更新说明；安装新版本会保留你的项目和设置。"
+            ),
+        };
+        let target = release.download.clone().unwrap_or(release.page.clone());
         let mut request = DialogRequest::new(DialogStyle::Info, Icon::ArrowDownload, lf!("DiffCode {v} is available", "DiffCode {v} 已发布"), l("Download", "下载"))
-            .message(if cfg!(target_os = "linux") {
-                lf!(
-                    "You have {CURRENT}. The download page has the Linux package and what is new; run install.sh from the new download to update. Your projects and settings are kept.",
-                    "当前版本是 {CURRENT}。下载页上有 Linux 安装包和更新说明；运行新下载包里的 install.sh 即可更新，项目和设置会保留。"
-                )
-            } else {
-                lf!(
-                    "You have {CURRENT}. The download page has the installer and what is new; installing it keeps your projects and settings.",
-                    "当前版本是 {CURRENT}。下载页上有安装包和更新说明；安装新版本会保留你的项目和设置。"
-                )
-            })
-            .confirm(move |app| app.requests.push(PlatformRequest::OpenUrl(page)));
+            .message(message)
+            .confirm(move |app| app.requests.push(PlatformRequest::OpenUrl(target)));
         request.cancel_title = Some(l("Later", "稍后"));
         request.alternate_title = Some(l("Skip This Version", "跳过此版本"));
         request.on_alternate = Some(Box::new(move |app: &mut App| {
@@ -220,5 +276,58 @@ mod tests {
         // An Arm machine wants the Arm package.
         assert_eq!(parse_release_for(both, "DiffCode-linux-aarch64.tar.gz"), Ok(None));
         assert!(package().starts_with("DiffCode-"));
+    }
+
+    /// What `release/publish_downloads_r2.sh` writes.
+    const MIRRORED: &str = r#"{
+  "version": "0.18.0",
+  "page": "https://github.com/ihou/DiffCode/releases/tag/v0.18.0",
+  "files": {
+    "DiffCode-Setup-x64.exe": "https://r2-public.nanshanbei.com/diffcode/releases/0.18.0/DiffCode-Setup-x64.exe",
+    "DiffCode-linux-x86_64.tar.gz": "https://r2-public.nanshanbei.com/diffcode/releases/0.18.0/DiffCode-linux-x86_64.tar.gz"
+  },
+  "notes_en": ["Prominent scroll bars", "Update checks without GitHub"],
+  "notes_zh": ["醒目的滚动条", "检查更新不再依赖 GitHub"]
+}"#;
+
+    #[test]
+    fn reads_our_copy_of_the_release() {
+        let r = parse_mirror_for(MIRRORED, "DiffCode-Setup-x64.exe", false).unwrap().unwrap();
+        assert_eq!(r.version, "0.18.0");
+        assert_eq!(r.page, "https://github.com/ihou/DiffCode/releases/tag/v0.18.0");
+        assert_eq!(r.download.as_deref(), Some("https://r2-public.nanshanbei.com/diffcode/releases/0.18.0/DiffCode-Setup-x64.exe"));
+        assert_eq!(r.notes, vec!["Prominent scroll bars", "Update checks without GitHub"]);
+        let zh = parse_mirror_for(MIRRORED, "DiffCode-linux-x86_64.tar.gz", true).unwrap().unwrap();
+        assert_eq!(zh.download.as_deref(), Some("https://r2-public.nanshanbei.com/diffcode/releases/0.18.0/DiffCode-linux-x86_64.tar.gz"));
+        assert_eq!(zh.notes, vec!["醒目的滚动条", "检查更新不再依赖 GitHub"]);
+        // Not carrying this system's package (yet): nothing to offer.
+        assert_eq!(parse_mirror_for(MIRRORED, "DiffCode-linux-aarch64.tar.gz", false), Ok(None));
+        // Something else answered (a captive portal's page, an error).
+        assert!(parse_mirror_for("<html>Sign in</html>", "DiffCode-Setup-x64.exe", false).is_err());
+        // No notes: none shown.
+        let bare = r#"{"version":"0.18.1","files":{"DiffCode-Setup-x64.exe":"u"}}"#;
+        let r = parse_mirror_for(bare, "DiffCode-Setup-x64.exe", false).unwrap().unwrap();
+        assert_eq!((r.page.as_str(), r.notes.len()), ("https://github.com/ihou/DiffCode/releases/tag/v0.18.1", 0));
+    }
+
+    #[test]
+    fn github_answers_when_our_copy_cannot_be_read() {
+        let github = r#"{"tag_name":"v0.18.0","assets":[{"name":"DiffCode-Setup-x64.exe"},{"name":"DiffCode-linux-x86_64.tar.gz"},{"name":"DiffCode-linux-aarch64.tar.gz"}]}"#;
+        let fake = |mirror: Result<&'static str, &'static str>, hub: Result<&'static str, &'static str>| -> HttpGet {
+            std::sync::Arc::new(move |url: &str| {
+                let answer = if url == MIRROR { mirror } else { hub };
+                answer.map(str::to_string).map_err(str::to_string)
+            })
+        };
+        // Our copy answers: GitHub is not asked, and Download fetches the package from the copy.
+        let r = latest_release(&fake(Ok(MIRRORED), Err("not asked"))).unwrap();
+        if package() != "DiffCode-linux-aarch64.tar.gz" {
+            assert!(r.unwrap().download.is_some());
+        }
+        // Our copy is out of reach: GitHub's release, whose Download opens the page.
+        let r = latest_release(&fake(Err("could not connect to the server"), Ok(github))).unwrap().unwrap();
+        assert_eq!((r.version.as_str(), r.download), ("0.18.0", None));
+        // Neither: what our copy said.
+        assert_eq!(latest_release(&fake(Err("could not connect to the server"), Err("the secure connection failed"))), Err("could not connect to the server".into()));
     }
 }

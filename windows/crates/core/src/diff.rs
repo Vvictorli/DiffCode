@@ -1,6 +1,7 @@
 //! The diff model: both sides' text, the hunks between them, the scroll layout that keeps the two panes level,
 //! word-level highlights, and loading a document for a file.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -595,6 +596,8 @@ struct Token {
     /// Byte offset in the line; None for the break between two lines.
     start: Option<u32>,
     length: u32,
+    /// Characters, which is what similarity counts (a CJK character is three bytes but one character).
+    chars: u32,
     hash: u64,
     is_space: bool,
 }
@@ -612,6 +615,7 @@ fn tokenize<S: AsRef<str>>(lines: &[S]) -> Option<Vec<Token>> {
                 line: (line_index - 1) as u32,
                 start: None,
                 length: 0,
+                chars: 0,
                 hash: 0x9E37_79B9_7F4A_7C15,
                 is_space: true,
             });
@@ -625,6 +629,7 @@ fn tokenize<S: AsRef<str>>(lines: &[S]) -> Option<Vec<Token>> {
                     line: line_index as u32,
                     start: Some(start as u32),
                     length: (end - start) as u32,
+                    chars: line[start..end].chars().count() as u32,
                     hash: *hash ^ (end - start) as u64,
                     is_space: *cls == 1,
                 });
@@ -677,8 +682,18 @@ fn tokenize<S: AsRef<str>>(lines: &[S]) -> Option<Vec<Token>> {
 
 pub type InlineRanges = Vec<Vec<Range<u32>>>;
 
+/// How much of two lines' text must be the same (twice what they share, over all they have) for one to be the other
+/// edited. Below it, what lines up between them is chance — `this`, `.`, `(`, `)`, `;` — and words lit up between
+/// unrelated lines only confuse (#49).
+const LEAST_SIMILARITY: f64 = 0.4;
+
 /// Per-line changed byte ranges for both sides of a modified hunk, or None when the two sides share
 /// nothing worth aligning (whole-line colouring says enough).
+///
+/// Words are compared only between a line and its counterpart, the line on the other side that is the same line
+/// edited. The whole block's alignment finds the candidates; each pair is then aligned on its own, so a match that
+/// strayed to another line does not show up as a change, and kept only when the two lines are similar enough. A line
+/// with no counterpart keeps its whole-line colouring alone.
 pub fn inline_diff<S: AsRef<str>>(old: &[S], new: &[S]) -> Option<(InlineRanges, InlineRanges)> {
     let a = tokenize(old)?;
     let b = tokenize(new)?;
@@ -687,10 +702,44 @@ pub fn inline_diff<S: AsRef<str>>(old: &[S], new: &[S]) -> Option<(InlineRanges,
     }
     let ha: Vec<u64> = a.iter().map(|t| t.hash).collect();
     let hb: Vec<u64> = b.iter().map(|t| t.hash).collect();
-    let (matched_a, matched_b) = myers_matches(&ha, &hb, 600)?;
+    let (block_a, block_b) = myers_matches(&ha, &hb, 600)?;
 
-    let common = a.iter().zip(&matched_a).filter(|(t, m)| **m && !t.is_space).count();
-    if common == 0 {
+    let by_line = |tokens: &[Token], count: usize| -> Vec<Vec<usize>> {
+        let mut lines = vec![Vec::new(); count];
+        for (i, t) in tokens.iter().enumerate() {
+            if t.start.is_some() {
+                lines[t.line as usize].push(i);
+            }
+        }
+        lines
+    };
+    let lines_a = by_line(&a, old.len());
+    let lines_b = by_line(&b, new.len());
+    let visible = |tokens: &[Token], indices: &[usize]| -> u32 {
+        indices.iter().filter(|&&i| !tokens[i].is_space).map(|&i| tokens[i].chars).sum()
+    };
+
+    let mut matched_a = vec![false; a.len()];
+    let mut matched_b = vec![false; b.len()];
+    let mut common = false;
+    for (la, lb) in counterparts(&a, &block_a, &b, &block_b) {
+        let (ia, ib) = (&lines_a[la], &lines_b[lb]);
+        let ha: Vec<u64> = ia.iter().map(|&i| a[i].hash).collect();
+        let hb: Vec<u64> = ib.iter().map(|&j| b[j].hash).collect();
+        let Some((ma, mb)) = myers_matches(&ha, &hb, 600) else { continue };
+        let shared: u32 = ia.iter().zip(&ma).filter(|(&i, &m)| m && !a[i].is_space).map(|(&i, _)| a[i].chars).sum();
+        if shared == 0 || f64::from(2 * shared) < LEAST_SIMILARITY * f64::from(visible(&a, ia) + visible(&b, ib)) {
+            continue;
+        }
+        for (&i, &m) in ia.iter().zip(&ma) {
+            matched_a[i] |= m;
+        }
+        for (&j, &m) in ib.iter().zip(&mb) {
+            matched_b[j] |= m;
+        }
+        common = true;
+    }
+    if !common {
         return None;
     }
 
@@ -741,6 +790,38 @@ pub fn inline_diff<S: AsRef<str>>(old: &[S], new: &[S]) -> Option<(InlineRanges,
         result
     }
     Some((ranges(&a, &matched_a, old.len()), ranges(&b, &matched_b, new.len())))
+}
+
+/// Pairs of lines (old, new) that are each other's counterpart: in the block's alignment, the line on the other side
+/// each shares the most text with, when each is the other's. Ties go to the earlier line.
+fn counterparts(a: &[Token], matched_a: &[bool], b: &[Token], matched_b: &[bool]) -> Vec<(usize, usize)> {
+    // The k-th matched token of one side is the k-th of the other.
+    let mut shared: HashMap<(usize, usize), u32> = HashMap::new();
+    let mut matched_in_b = (0..b.len()).filter(|&j| matched_b[j]);
+    for i in (0..a.len()).filter(|&i| matched_a[i]) {
+        let Some(j) = matched_in_b.next() else { break };
+        if a[i].start.is_some() && !a[i].is_space && b[j].start.is_some() {
+            *shared.entry((a[i].line as usize, b[j].line as usize)).or_default() += a[i].chars;
+        }
+    }
+    let mut best_a: HashMap<usize, (usize, u32)> = HashMap::new();
+    let mut best_b: HashMap<usize, (usize, u32)> = HashMap::new();
+    for (&(la, lb), &n) in &shared {
+        let better = |best: Option<&(usize, u32)>, line: usize| match best {
+            Some(&(l, s)) => n > s || (n == s && line < l),
+            None => true,
+        };
+        if better(best_a.get(&la), lb) {
+            best_a.insert(la, (lb, n));
+        }
+        if better(best_b.get(&lb), la) {
+            best_b.insert(lb, (la, n));
+        }
+    }
+    let mut pairs: Vec<(usize, usize)> =
+        best_a.iter().filter(|(&la, &(lb, _))| best_b.get(&lb).map(|&(l, _)| l) == Some(la)).map(|(&la, &(lb, _))| (la, lb)).collect();
+    pairs.sort_unstable();
+    pairs
 }
 
 /// Myers' O(ND) diff: flags which elements of `a` and `b` belong to the longest common subsequence.
@@ -1347,6 +1428,41 @@ mod tests {
     fn whole_line_changes_have_no_inline_ranges() {
         let (a, _) = inline_diff(&["foo(1)", "same"], &["bar baz", "same"]).unwrap_or_default();
         assert!(a.iter().all(|l| l.is_empty()));
+    }
+
+    /// Two lines replaced by thirteen others: `this`, `.`, `(`, `)` and `;` lined up across lines that have nothing to
+    /// do with each other, and lit up words in three of them (#49). Only whole-line colouring belongs here.
+    #[test]
+    fn unrelated_lines_in_one_block_get_no_word_highlights() {
+        let old = ["      this.getInitPatientCondition();", "      this.getInitForm();"];
+        let new = [
+            "      console.log(\"onLoad ====>\");",
+            "      // 进入页面清空上次填写的病情数据，默认未确诊",
+            "      uni.removeStorageSync(\"IGNqueryFormData\");",
+            "      uni.removeStorageSync(\"IGNqueryOnlineFileList\");",
+            "      uni.removeStorageSync(\"allergicHistory\");",
+            "      uni.removeStorageSync(\"otherDiagnosisObj\");",
+            "      this.param = {};",
+            "      this.diagnosedFlag = 0;",
+            "      this.allergyResultHas = false;",
+            "      this.allergyResultNames = [];",
+            "      this.pastResultHas = false;",
+            "      this.pastResultPreset = [];",
+            "      this.pastResultOther = \"\";",
+        ];
+        if let Some((a, b)) = inline_diff(&old, &new) {
+            assert!(a.iter().chain(&b).all(|l| l.is_empty()), "{a:?} {b:?}");
+        }
+        assert!(inline_diff(&["this.getInitForm();"], &["this.param = {};"]).is_none());
+    }
+
+    #[test]
+    fn an_edited_line_among_new_ones_keeps_its_highlight() {
+        let old = ["    this.getInitForm();"];
+        let new = ["    console.log(\"onLoad\");", "    this.getInitForm(true);", "    uni.clear();"];
+        let (a, b) = inline_diff(&old, &new).unwrap();
+        assert_eq!(a, vec![Vec::<Range<u32>>::new()]);
+        assert_eq!(b, vec![vec![], vec![21..25], vec![]]);
     }
 
     #[test]

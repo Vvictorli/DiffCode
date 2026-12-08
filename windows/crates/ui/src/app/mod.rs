@@ -5,6 +5,7 @@
 //! frame; views are functions that draw the state and change it directly.
 
 pub mod ai_actions;
+pub mod auto_fetch;
 pub mod branch_actions;
 pub mod change_tree;
 pub mod commands;
@@ -276,6 +277,8 @@ pub struct App {
     /// The work tree that was selected when DiffCode last quit, until git lists it again.
     awaited_selection: Option<PathBuf>,
     pub jobs: Jobs<App>,
+    /// Fetches every project's remotes now and then (#51).
+    pub auto_fetch: auto_fetch::AutoFetch,
     pub popup: Option<Popup>,
     pub sidebar_visible: bool,
     pub list_visible: bool,
@@ -393,6 +396,7 @@ impl App {
             next_project_id: 1,
             awaited_selection: None,
             jobs: Jobs::default(),
+            auto_fetch: Default::default(),
             popup: None,
             sidebar_visible,
             list_visible,
@@ -645,6 +649,9 @@ impl App {
             if let Some(t) = p.tick(visible, poll_every) {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
+        }
+        if let Some(t) = self.tick_auto_fetch(visible, Instant::now()) {
+            next = Some(next.map_or(t, |n| n.min(t)));
         }
         self.drain_events();
         if let Some(toast) = &self.toast {
@@ -1853,6 +1860,12 @@ impl App {
         }
     }
 
+    /// Settings → Scroll bars: prominent, as VS Code draws them, or the standard thin ones.
+    pub fn set_prominent_scrollbars(&mut self, on: bool) {
+        self.settings.prominent_scrollbars = on;
+        self.settings.save();
+    }
+
     pub fn toggle_unified(&mut self) {
         self.settings.unified = !self.settings.unified;
         self.settings.save();
@@ -2408,6 +2421,7 @@ impl Program for App {
         let mut theme = Theme::new(self.themes.spec(), self.is_dark(), self.settings.ui_font_size, self.settings.font_size);
         theme.code_family = self.settings.code_font.as_deref().map(Arc::from);
         theme.terminal_family = self.settings.terminal_font.as_deref().map(Arc::from);
+        theme.strong_scrollbars = self.settings.prominent_scrollbars;
         theme
     }
 

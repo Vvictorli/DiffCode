@@ -18,7 +18,9 @@ use crate::lf;
 use crate::wsl;
 
 /// Tools people are likely to have, and the command line that runs each on a prompt read from standard input.
-pub const KNOWN: &[(&str, &str)] = &[("claude", "claude -p"), ("codex", "codex exec -"), ("gemini", "gemini"), ("llm", "llm")];
+/// dsh is DeepSeek's command line (#54): `headless -` answers the prompt on standard input and exits.
+pub const KNOWN: &[(&str, &str)] =
+    &[("claude", "claude -p"), ("codex", "codex exec -"), ("dsh", "dsh headless -"), ("gemini", "gemini"), ("llm", "llm")];
 
 /// The most of a diff a prompt carries; past it the diff is cut, on a line, with a note.
 pub const DIFF_LIMIT: usize = 120_000;
@@ -521,13 +523,13 @@ mod tests {
     fn known_tools_are_found_on_the_path() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        for (name, mode) in [("llm", 0o755), ("claude", 0o755), ("codex", 0o644)] {
+        for (name, mode) in [("llm", 0o755), ("claude", 0o755), ("codex", 0o644), ("dsh", 0o755)] {
             let file = dir.path().join(name);
             std::fs::write(&file, "#!/bin/sh\n").unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
         }
         let path = format!("/nonexistent:{}", dir.path().display());
-        assert_eq!(installed(std::ffi::OsStr::new(&path)), ["claude -p", "llm"]);
+        assert_eq!(installed(std::ffi::OsStr::new(&path)), ["claude -p", "dsh headless -", "llm"]);
     }
 
     #[cfg(unix)]

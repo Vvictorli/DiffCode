@@ -880,6 +880,15 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
             }
+            row(L("Scroll bars", "滚动条")) {
+                Picker("", selection: Binding(get: { settings.prominentScrollbars }, set: { store.viewer.setProminentScrollbars($0) })) {
+                    Text(L("Standard", "标准")).tag(false)
+                    Text(L("Prominent", "醒目")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
             row(L("Scroll past the end to open the next file", "滚过文件末尾时打开下一个文件")) {
                 Picker("", selection: Binding(get: { settings.scrollIntoNextFile }, set: { store.viewer.setScrollIntoNextFile($0) })) {
                     Text(L("Off", "关")).tag(false)
@@ -921,6 +930,24 @@ struct SettingsView: View {
                          "已暂存和未暂存的改动分开列出；勾选即暂存，和 git add 一样")
                      : L("Ticks pick what to commit; git's staging area is left alone",
                          "勾选决定提交哪些内容，不动 git 的暂存区"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Fetch automatically", "自动获取")) {
+                    Picker("", selection: Binding(get: { settings.autoFetchMinutes }, set: { store.setAutoFetch($0) })) {
+                        ForEach(Settings.autoFetchChoices, id: \.self) { minutes in
+                            Text(Self.autoFetchTitle(minutes)).tag(minutes)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                Text(L("Fetches all projects so ↓ shows what to pull; never asks for a password",
+                       "定时获取各项目的远程分支，有待拉取的提交时显示 ↓，不会弹出密码框"))
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                     .multilineTextAlignment(.trailing)
@@ -1049,6 +1076,14 @@ struct SettingsView: View {
     }
 
     /// The AI tools found here, the command in use when it is none of them, and a way to type a command.
+    static func autoFetchTitle(_ minutes: Int) -> String {
+        switch minutes {
+        case 0: L("Off", "关闭")
+        case 60: L("Every hour", "每小时")
+        default: L("Every \(minutes) minutes", "每 \(minutes) 分钟")
+        }
+    }
+
     private func aiPicker(_ current: String?) -> some View {
         let custom = "\u{0}custom"
         let typed = current.flatMap { aiTools.contains($0) ? nil : $0 }

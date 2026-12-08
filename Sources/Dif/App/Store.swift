@@ -103,6 +103,8 @@ final class AppStore {
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored private var toastWork: DispatchWorkItem?
     @ObservationIgnored private var memoryTimer: Timer?
+    /// Fetches every project's remotes now and then while the window shows (#51).
+    @ObservationIgnored private(set) lazy var autoFetcher = AutoFetcher(store: self)
     @ObservationIgnored private weak var responderBeforePopup: NSResponder?
     /// What showed before one part was shown alone (⇧⌘F12, ⌥-click on a switch), to put back.
     @ObservationIgnored var panelsBeforeMaximize: Set<WindowLayout.Region>?
@@ -225,6 +227,7 @@ final class AppStore {
         projects.forEach { $0.stopWatching() }
         memoryTimer?.invalidate()
         memoryTimer = nil
+        autoFetcher.stop()
         toastWork?.cancel()
     }
 
@@ -249,7 +252,16 @@ final class AppStore {
             updateMemoryReadout()
         }
         terminals.updatePolling()
+        autoFetcher.update()
         if visible { windowBecameVisible() }
+    }
+
+    /// Settings' automatic fetch: how often, in minutes; 0 off.
+    func setAutoFetch(_ minutes: Int) {
+        settings.autoFetchMinutes = minutes
+        settings.save()
+        // What a shorter interval makes due goes now.
+        autoFetcher.runDue()
     }
 
     private func updateMemoryReadout() {

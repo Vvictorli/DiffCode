@@ -1079,6 +1079,11 @@ enum DebugHooks {
             let viewer = store.viewer
             let blocks = ConflictBlock.find(in: viewer.document?.right.lines ?? [])
             FileHandle.standardError.write(Data("conflict: shows=\(viewer.showsConflicts) count=\(viewer.conflictCount) blocks=\(blocks.map { "\($0.start)-\($0.end)" }) left=\(viewer.document?.leftTitle ?? "-") right=\(viewer.document?.rightTitle ?? "-") viewer=\(describeViewer(store)) dirty=\(viewer.isDirty)\n".utf8))
+        case "autofetchnow": store.autoFetcher.runDue(force: true)
+        case "refreshnow": store.currentProject?.refresh() // as a visible window does on a file event
+        case "autofetchstate":
+            FileHandle.standardError.write(Data(("autofetch: minutes=\(store.settings.autoFetchMinutes) running=\(store.autoFetcher.isRunning) "
+                + "visible=\(store.isWindowVisible) fetching=\(AutoFetcher.fetchingCount)\n").utf8))
         case "opstate":
             if let project = store.currentProject {
                 let s = project.status
