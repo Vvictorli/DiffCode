@@ -113,3 +113,16 @@ final class CommitCardAndStagedMarkTests: XCTestCase {
         XCTAssertNil(staged.indexShare)
     }
 }
+
+@MainActor
+final class TooltipDelayTests: XCTestCase {
+    /// #60: tooltips wait 0.6 s, as in the Windows and Linux apps, not AppKit's 1.5 s; one the user set still wins.
+    func testTooltipsWaitAsLongAsInTheOtherApps() throws {
+        let defaults = UserDefaults.standard
+        guard defaults.persistentDomain(forName: UserDefaults.globalDomain)?["NSInitialToolTipDelay"] == nil else {
+            throw XCTSkip("NSInitialToolTipDelay is set on this Mac")
+        }
+        DiffCodeApp.registerDefaults()
+        XCTAssertEqual(defaults.integer(forKey: "NSInitialToolTipDelay"), 600)
+    }
+}

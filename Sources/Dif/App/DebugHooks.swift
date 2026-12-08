@@ -64,6 +64,59 @@ enum DebugHooks {
         }
     }
 
+    /// The wait of AppKit's tooltip manager and of the first view's dynamic one (SwiftUI's `.help`), in seconds.
+    private static func tooltipDelays(in content: NSView?) -> String {
+        func double(_ object: NSObject, _ name: String) -> String {
+            guard let ivar = class_getInstanceVariable(object_getClass(object), name),
+                  ivar_getTypeEncoding(ivar).map({ String(cString: $0) }) == "d" else { return "?" }
+            return "\(UnsafeRawPointer(Unmanaged.passUnretained(object).toOpaque()).advanced(by: ivar_getOffset(ivar)).load(as: Double.self))"
+        }
+        var parts: [String] = []
+        if let manager = (NSClassFromString("NSToolTipManager") as? NSObject.Type)?
+            .perform(NSSelectorFromString("sharedToolTipManager"))?.takeUnretainedValue() as? NSObject {
+            parts.append("appkit=\(double(manager, "_toolTipDelay"))")
+        }
+        func find(_ view: NSView) -> NSObject? {
+            if let owner = view.trackingAreas.compactMap({ $0.owner as? NSObject })
+                .first(where: { String(describing: type(of: $0)).contains("Tooltip") }) { return owner }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        if let content, let dynamic = find(content) { parts.append("help=\(double(dynamic, "_displayToolTipDelay"))") }
+        return parts.joined(separator: " ")
+    }
+
+    /// "x,y" in window points from the top-left: a pointer move handed to the owners of the tracking areas under it.
+    private static func hover(_ argument: String, store: AppStore) -> [String] {
+        guard let window = store.window, let content = window.contentView else { return [] }
+        let xy = argument.split(separator: ",").compactMap { Double($0) }
+        guard xy.count == 2 else { return [] }
+        let location = NSPoint(x: xy[0], y: content.bounds.height - xy[1])
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let moved = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [], timestamp: now,
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                             clickCount: 0, pressure: 0) else { return [] }
+        var lines: [String] = ["key=\(window.isKeyWindow) active=\(NSApp.isActive)"]
+        var view = content.hitTest(content.convert(location, from: nil))
+        while let current = view {
+            for area in current.trackingAreas {
+                let inside = area.rect.contains(current.convert(location, from: nil)) || area.options.contains(.inVisibleRect)
+                let owner = area.owner.map { String(describing: type(of: $0)).prefix(30).description } ?? "-"
+                lines.append("area opts=\(area.options.rawValue) owner=\(owner) inside=\(inside)")
+                guard inside, let responder = area.owner as? NSResponder else { continue }
+                if area.options.contains(.mouseEnteredAndExited),
+                   let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: location, modifierFlags: [], timestamp: now,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                      trackingNumber: 0, userData: nil) {
+                    responder.mouseEntered(with: enter)
+                }
+                if area.options.contains(.mouseMoved) { responder.mouseMoved(with: moved) }
+            }
+            if current === content { break }
+            view = current.superview
+        }
+        return lines
+    }
+
     /// The middle of the Git graph's label `name`, in window points from the top-left.
     private static func chipPoint(_ name: String, in content: NSView) -> CGPoint? {
         func find(_ view: NSView) -> CGPoint? {
@@ -614,35 +667,12 @@ enum DebugHooks {
         case "hovermove":
             // "hovermove:x,y" in window points from the top-left: a pointer move handed to the owners of the tracking
             // areas under it, the way AppKit hands a real one (SwiftUI's hover sits behind a tracking area).
-            guard let window = store.window, let content = window.contentView else { break }
-            let xy = argument.split(separator: ",").compactMap { Double($0) }
-            guard xy.count == 2 else { break }
-            let location = NSPoint(x: xy[0], y: content.bounds.height - xy[1])
-            let now = ProcessInfo.processInfo.systemUptime
-            guard let moved = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [], timestamp: now,
-                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0,
-                                                 clickCount: 0, pressure: 0) else { break }
-            var lines: [String] = ["key=\(window.isKeyWindow) active=\(NSApp.isActive)"]
-            var view = content.hitTest(content.convert(location, from: nil))
-            while let current = view {
-                for area in current.trackingAreas {
-                    let inside = area.rect.contains(current.convert(location, from: nil)) || area.options.contains(.inVisibleRect)
-                    let owner = area.owner.map { String(describing: type(of: $0)).prefix(30).description } ?? "-"
-                    lines.append("area opts=\(area.options.rawValue) owner=\(owner) inside=\(inside)")
-                    guard inside, let responder = area.owner as? NSResponder else { continue }
-                    let number = Int(bitPattern: Unmanaged.passUnretained(area).toOpaque())
-                    if area.options.contains(.mouseEnteredAndExited),
-                       let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: location, modifierFlags: [], timestamp: now,
-                                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0,
-                                                          trackingNumber: number, userData: area.userInfo.map { _ in nil } ?? nil) {
-                        responder.mouseEntered(with: enter)
-                    }
-                    if area.options.contains(.mouseMoved) { responder.mouseMoved(with: moved) }
-                }
-                if current === content { break }
-                view = current.superview
-            }
+            let lines = hover(argument, store: store)
             FileHandle.standardError.write(Data("hovermove \(lines.joined(separator: " ; "))\n".utf8))
+        case "tipdelay":
+            // How long a tooltip waits (#60): AppKit's tooltip manager, and the one behind SwiftUI's `.help` (which
+            // follows the real pointer, so tests cannot make a tooltip show).
+            FileHandle.standardError.write(Data("tipdelay \(tooltipDelays(in: store.window?.contentView))\n".utf8))
         case "cardhover":
             // "cardhover:<i>" the pointer rests on the Log's i-th commit (what its row's hover does); "cardhover:-1" leaves.
             guard let project = store.currentProject else { break }
