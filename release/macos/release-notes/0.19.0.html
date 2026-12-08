@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.19.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.19.0</h2>
+
+<h3>新增</h3>
+<ul>
+  <li><b>设置分成四组。</b>左边列出 通用、字体、代码视图、Git 与工具，右边只显示选中的那一组；切换时面板大小不变，下次打开时回到上次看的那一组。</li>
+  <li><b>滚到底时打开下一个文件。</b>在 设置 → 代码视图 里打开后，滚到 diff 末尾再继续滚一会儿，就会打开下一个文件（滚过顶部则回到上一个文件）。那一端的提示条会写出要打开的文件。默认关闭。感谢 @liukun 贡献。</li>
+  <li><b>改动很大时，交给 AI 命令前先问一下。</b>点 ✨ 时，如果改动超过 30 KB，会先问是全部发送（最多 120 KB），还是只发前 30 KB——更快，但提交说明可能漏掉后面的改动。</li>
+</ul>
+
+<hr>
+
+<h3>Added</h3>
+<ul>
+  <li><b>Settings in four groups.</b> A list down the left picks General, Fonts, Code View or Git &amp; Tools, and only that group shows; the panel keeps one size and opens on the group you looked at last.</li>
+  <li><b>Scroll into the next file.</b> Turn it on in Settings → Code View, then keep scrolling past the end of a diff for a moment to open the next file (past the top, the previous one). A strip at that end names the file. Off by default. Thanks to @liukun.</li>
+  <li><b>A large diff asks before it goes to the AI command.</b> Past 30 KB of changes, ✨ first asks whether to send all of it (at most 120 KB) or only the first 30 KB, which is quicker but may leave the later changes out of the message.</li>
+</ul>
+</body>
+</html>
