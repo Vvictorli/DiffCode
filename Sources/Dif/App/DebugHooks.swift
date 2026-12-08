@@ -612,35 +612,37 @@ enum DebugHooks {
                 }
             }
         case "hovermove":
-            // "hovermove:x,y" in window points from the top-left: a pointer move handed straight to the views under
-            // it that track the pointer (SwiftUI's hover listens to the real cursor only, which tests never move).
+            // "hovermove:x,y" in window points from the top-left: a pointer move handed to the owners of the tracking
+            // areas under it, the way AppKit hands a real one (SwiftUI's hover sits behind a tracking area).
             guard let window = store.window, let content = window.contentView else { break }
             let xy = argument.split(separator: ",").compactMap { Double($0) }
             guard xy.count == 2 else { break }
             let location = NSPoint(x: xy[0], y: content.bounds.height - xy[1])
-            guard let event = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [],
-                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                                 context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { break }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard let moved = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [], timestamp: now,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                 clickCount: 0, pressure: 0) else { break }
+            var lines: [String] = ["key=\(window.isKeyWindow) active=\(NSApp.isActive)"]
             var view = content.hitTest(content.convert(location, from: nil))
-            var names: [String] = []
             while let current = view {
-                if !current.trackingAreas.isEmpty {
-                    names.append(String(describing: type(of: current)).prefix(40).description)
-                    for area in current.trackingAreas where area.options.contains(.mouseEnteredAndExited) {
-                        if let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: location, modifierFlags: [],
-                                                              timestamp: event.timestamp, windowNumber: window.windowNumber, context: nil,
-                                                              eventNumber: 0, trackingNumber: 0, userData: nil) {
-                            _ = area
-                            current.mouseEntered(with: enter)
-                        }
-                        break
+                for area in current.trackingAreas {
+                    let inside = area.rect.contains(current.convert(location, from: nil)) || area.options.contains(.inVisibleRect)
+                    let owner = area.owner.map { String(describing: type(of: $0)).prefix(30).description } ?? "-"
+                    lines.append("area opts=\(area.options.rawValue) owner=\(owner) inside=\(inside)")
+                    guard inside, let responder = area.owner as? NSResponder else { continue }
+                    let number = Int(bitPattern: Unmanaged.passUnretained(area).toOpaque())
+                    if area.options.contains(.mouseEnteredAndExited),
+                       let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: location, modifierFlags: [], timestamp: now,
+                                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                          trackingNumber: number, userData: area.userInfo.map { _ in nil } ?? nil) {
+                        responder.mouseEntered(with: enter)
                     }
-                    current.mouseMoved(with: event)
+                    if area.options.contains(.mouseMoved) { responder.mouseMoved(with: moved) }
                 }
                 if current === content { break }
                 view = current.superview
             }
-            FileHandle.standardError.write(Data("hovermove \(names.joined(separator: ","))\n".utf8))
+            FileHandle.standardError.write(Data("hovermove \(lines.joined(separator: " ; "))\n".utf8))
         case "cardhover":
             // "cardhover:<i>" the pointer rests on the Log's i-th commit (what its row's hover does); "cardhover:-1" leaves.
             guard let project = store.currentProject else { break }
