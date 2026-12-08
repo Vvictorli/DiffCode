@@ -1137,6 +1137,13 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                     app.set_prominent_scrollbars(i == 1);
                 }
 
+                let r = row(ui, &mut y, &l("Scroll into the next file", "滚到底时打开下一个文件"));
+                let titles = vec![l("Off", "关"), l("On", "开")];
+                let current = usize::from(app.settings.scroll_into_next_file);
+                if let Some(i) = segmented(ui, Id::new("set-scroll-into-next"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                    app.set_scroll_into_next_file(i == 1);
+                }
+
                 let r = row(ui, &mut y, &l("Web pictures in Markdown", "Markdown 里的网络图片"));
                 let titles = vec![l("Names only", "只显示名称"), l("Load", "加载")];
                 let current = usize::from(app.settings.markdown_web_pictures);
@@ -1237,7 +1244,7 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         SettingsSection::General => (4 + usize::from(updates), 0, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
         SettingsSection::Fonts => (if app.has_terminal() { 5 } else { 3 }, 0, 0.0),
         // The web pictures' line.
-        SettingsSection::Viewer => (4, 1, 0.0),
+        SettingsSection::Viewer => (5, 1, 0.0),
         // The staging area's, the automatic fetch's (#51) and the AI command's (#35).
         SettingsSection::Git => (4, 3, 0.0),
     };

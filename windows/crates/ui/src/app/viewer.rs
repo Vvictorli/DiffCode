@@ -950,6 +950,12 @@ impl Viewer {
                 CanvasAction::ContextMenu { at, hunk } => self.events.push(ViewerEvent::ContextMenu { at, hunk }),
                 CanvasAction::Edited => self.did_edit(),
                 CanvasAction::UserScrolled => self.detached_from_focus = true,
+                // Pulled past an end of the file: straight to the next or previous one, the previous at its last change.
+                CanvasAction::PullFile(delta) => {
+                    self.armed = None;
+                    self.land_on_last_hunk = delta < 0;
+                    self.events.push(ViewerEvent::StepFile(delta));
+                }
                 // Kept in the settings by the panel that shows the canvas.
                 CanvasAction::DividerMoved(_) => {}
                 CanvasAction::Zoom(delta) => {

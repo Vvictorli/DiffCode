@@ -196,6 +196,8 @@ pub struct Settings {
     pub auto_fetch_minutes: u32,
     /// Scroll bars drawn wide and strong, as VS Code draws them, so they are easy to find and to grab.
     pub prominent_scrollbars: bool,
+    /// Turning the wheel on past the end of a diff moves to the next or previous file (PR #50); off, it just stops.
+    pub scroll_into_next_file: bool,
     /// What was last typed to add a repository over SSH (#13): `me@server:/srv/app`.
     pub last_ssh_location: Option<String>,
     /// A window of one folder's repositories: what it saves leaves the project list, the selected and folded
@@ -291,6 +293,7 @@ impl Default for Settings {
             ai_command: None,
             auto_fetch_minutes: 10,
             prominent_scrollbars: false,
+            scroll_into_next_file: false,
             last_ssh_location: None,
             single_repository: false,
             file: None,
@@ -388,6 +391,7 @@ impl Settings {
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
         s.prominent_scrollbars = b("prominentScrollbars").unwrap_or(false);
+        s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
@@ -476,6 +480,7 @@ impl Settings {
         put("showIgnoredFiles", self.show_ignored_files.to_string());
         put("useStagingArea", self.use_staging_area.to_string());
         put("prominentScrollbars", self.prominent_scrollbars.to_string());
+        put("scrollIntoNextFile", self.scroll_into_next_file.to_string());
         put("terminalVisible", self.terminal_visible.to_string());
         put("checkUpdates", self.check_updates.to_string());
         if let Some(v) = &self.skipped_update {
@@ -734,5 +739,14 @@ mod tests {
         assert!(!app.settings.prominent_scrollbars);
         app.set_prominent_scrollbars(true);
         assert!(Settings::load(&dir.path().join("settings.ini")).prominent_scrollbars);
+    }
+
+    #[test]
+    fn scrolling_into_the_next_file_is_off_by_default_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::new(Settings::load(&dir.path().join("settings.ini")));
+        assert!(!app.settings.scroll_into_next_file);
+        app.set_scroll_into_next_file(true);
+        assert!(Settings::load(&dir.path().join("settings.ini")).scroll_into_next_file);
     }
 }

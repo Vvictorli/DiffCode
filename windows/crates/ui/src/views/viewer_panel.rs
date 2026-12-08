@@ -156,6 +156,11 @@ fn text_content(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: R
         if focused {
             app.viewer.canvas.handle_input(ui, platform.clipboard());
         }
+        // Turning the wheel on past an end moves to the file beyond it (PR #50): named as a turn reaches an end.
+        app.viewer.canvas.set_pulls_into_files(app.settings.scroll_into_next_file);
+        if matches!(ui.event, Some(crate::input::Event::Wheel { .. })) && app.viewer.canvas.wheel_may_pull() {
+            app.viewer.canvas.neighbour_files = (app.peek_file(-1), app.peek_file(1));
+        }
         actions = app.viewer.canvas.show(ui, ids::canvas(), *code, focused);
     }
     if let Some(mut rect) = rendered_area {

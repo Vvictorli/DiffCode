@@ -14,6 +14,7 @@
 
 mod edit;
 mod fold;
+pub mod overscroll;
 mod wrap;
 
 use std::borrow::Cow;
@@ -116,6 +117,8 @@ pub enum CanvasAction {
     Edited,
     /// Scrolled by hand, so keyboard navigation continues from what is on screen.
     UserScrolled,
+    /// The wheel turned on past an end long enough (PR #50): to the next (1) or previous (-1) file.
+    PullFile(i32),
     /// Ctrl+wheel: a step bigger or smaller.
     Zoom(i32),
     /// The line between the sides was dragged to this share of the room both have, or double-clicked back to the
@@ -203,6 +206,14 @@ pub struct CodeCanvas {
     pub focus_line: Option<(Side, usize)>,
     /// Every change gets a button that puts it back the way the left side has it.
     pub shows_revert_buttons: bool,
+    /// Turning the wheel on past an end moves to the next or previous file (PR #50); off, the wheel just stops there.
+    pulls_into_files: bool,
+    /// The files beyond the top and the bottom, named by whoever shows the canvas as a turn of the wheel reaches an end.
+    pub neighbour_files: (Option<String>, Option<String>),
+    overscroll: overscroll::OverscrollStep,
+    overscroll_hint: Option<overscroll::Hint>,
+    /// What the overscroll's time counts from.
+    clock: Instant,
     /// Every change gets a tick for the next commit; lines that stay out are pale.
     commit_ticks: Option<CommitTicks>,
     tick_cache: Option<Vec<Inclusion>>,
@@ -286,6 +297,11 @@ impl CodeCanvas {
             focused_hunk: None,
             focus_line: None,
             shows_revert_buttons: false,
+            pulls_into_files: false,
+            neighbour_files: (None, None),
+            overscroll: overscroll::OverscrollStep::default(),
+            overscroll_hint: None,
+            clock: Instant::now(),
             commit_ticks: None,
             tick_cache: None,
             conflicts: Vec::new(),
@@ -355,6 +371,8 @@ impl CodeCanvas {
     /// Replaces the document. `keep_scroll` keeps the viewport where it was (a live reload).
     pub fn set_document(&mut self, doc: Option<DiffDocument>, mode: Mode, keep_scroll: bool) {
         self.doc = doc;
+        self.overscroll.reset_hold();
+        self.overscroll_hint = None;
         self.document_count += 1;
         // The same file again keeps what was unfolded by hand.
         if !keep_scroll {
@@ -785,6 +803,50 @@ impl CodeCanvas {
         self.animation = None;
         self.origin.x = (self.origin.x + dx).clamp(0.0, self.max_x());
         self.origin.y = (self.origin.y + dy).clamp(0.0, self.max_y());
+    }
+
+    /// Whether turning the wheel on past an end moves to the next or previous file (PR #50). A pull in progress ends
+    /// with the change.
+    pub fn set_pulls_into_files(&mut self, on: bool) {
+        if on != self.pulls_into_files {
+            self.pulls_into_files = on;
+            self.overscroll = overscroll::OverscrollStep::default();
+            self.overscroll_hint = None;
+        }
+    }
+
+    /// Whether the next turn of the wheel would push at an end: the one who shows the canvas then names the files
+    /// beyond them, in `neighbour_files`.
+    pub fn wheel_may_pull(&self) -> bool {
+        self.pulls_into_files && (self.origin.y <= 0.5 || self.origin.y >= self.max_y() - 0.5)
+    }
+
+    fn now(&self) -> f64 {
+        self.clock.elapsed().as_secs_f64()
+    }
+
+    /// A turn of the wheel, seen by the pull past an end first; whether it goes on to scroll.
+    fn overscroll_wheel(&mut self, delta: Point) -> bool {
+        if !self.pulls_into_files {
+            return true;
+        }
+        let (at_top, at_bottom) = (self.origin.y <= 0.5, self.origin.y >= self.max_y() - 0.5);
+        let (before, after) = self.neighbour_files.clone();
+        let outcome = self.overscroll.wheel(delta.x, delta.y, at_top, at_bottom, self.now(), |edge| match edge {
+            overscroll::Edge::Top => before,
+            overscroll::Edge::Bottom => after,
+        });
+        let forward = outcome.forward;
+        self.apply_overscroll(outcome);
+        forward
+    }
+
+    fn apply_overscroll(&mut self, outcome: overscroll::Outcome) {
+        self.overscroll_hint = outcome.hint;
+        if let Some(edge) = outcome.trigger {
+            self.overscroll_hint = None;
+            self.actions.push(CanvasAction::PullFile(edge.delta()));
+        }
     }
 
     pub fn scroll_to_y(&mut self, target: f32, animated: bool) {
@@ -1753,7 +1815,7 @@ impl CodeCanvas {
                 if delta.y.abs() > 0.5 {
                     self.actions.push(CanvasAction::Zoom(if delta.y < 0.0 { 1 } else { -1 }));
                 }
-            } else {
+            } else if self.overscroll_wheel(delta) {
                 self.scroll_by(delta.x, delta.y);
                 self.actions.push(CanvasAction::UserScrolled);
                 if self.hovered_annotation.is_some() {
@@ -1769,10 +1831,22 @@ impl CodeCanvas {
         self.handle_mouse(ui, id, &r, focused);
         let scroll = self.resolve();
 
+        if self.overscroll.is_active() {
+            let outcome = self.overscroll.tick(self.now());
+            self.apply_overscroll(outcome);
+        }
+        if self.overscroll.is_active() || self.overscroll_hint.is_some() {
+            // Resting wheels send nothing: the time moves the bar on.
+            ui.repaint_after(Duration::from_millis(16));
+        }
+
         let colors = theme.canvas.clone();
         ui.clipped(rect, |ui| {
             ui.fill(rect, colors.background);
             self.draw(ui, &scroll, &colors, focused);
+            if let Some(hint) = &self.overscroll_hint {
+                overscroll_bar(ui, rect, hint);
+            }
         });
         if std::mem::take(&mut self.ime_cancel) {
             ui.st.ime_reset = true;
@@ -2947,4 +3021,27 @@ mod tests {
         canvas.lay_out_rows();
         assert_eq!(canvas.folds(), Vec::<Range<usize>>::new());
     }
+}
+
+/// The strip at an end of the diff naming the file a pull past it leads to (PR #50): it comes out from the end and
+/// fills with the deeper colour as the end is held.
+fn overscroll_bar(ui: &mut Ui, rect: Rect, hint: &overscroll::Hint) {
+    let t = ui.theme;
+    let height = (hint.shown * t.s(34.0)).min(rect.h);
+    if height < 0.5 {
+        return;
+    }
+    let top = hint.edge == overscroll::Edge::Top;
+    let bar = Rect::new(rect.x, if top { rect.y } else { rect.bottom() - height }, rect.w, height);
+    let fade = hint.opacity.clamp(0.0, 1.0);
+    // Opaque under the tint, so the name reads over the code.
+    ui.fill(bar, t.panel.alpha(fade));
+    ui.fill(bar, t.accent.alpha(0.25 * fade));
+    let filled = bar.h * hint.progress;
+    let fill = Rect::new(bar.x, if top { bar.y } else { bar.bottom() - filled }, bar.w, filled);
+    // Over the lighter colour this much more makes up the deeper one (0.5).
+    ui.fill(fill, t.accent.alpha((0.25 / 0.75) * fade));
+    let text = format!("{}  {}", if top { "↑" } else { "↓" }, hint.neighbour);
+    let font = t.font_w(11.5, Weight::Medium);
+    ui.label_with(bar.inset_xy(t.s(16.0), 0.0), &text, font, t.text.alpha(hint.shown * fade), Align::Center, Overflow::EllipsisMiddle);
 }

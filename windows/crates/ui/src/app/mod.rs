@@ -1732,40 +1732,67 @@ impl App {
         self.focus_list();
     }
 
-    /// Moves to the next/previous file in the active list. Returns false at either end.
-    pub fn step_file(&mut self, delta: i32) -> bool {
-        let Some(id) = self.selected else { return false };
+    /// Where Next or Previous File would go in the active list, worked out without moving there; None at either end.
+    fn file_step_target(&self, delta: i32) -> Option<FileStep> {
+        let id = self.selected?;
         if let Some(folder) = self.group_in_view() {
             if self.project(id).is_some_and(|p| p.browsed_path.is_none()) {
-                return self.step_file_in_group(&folder, delta);
+                return self.group_step_target(&folder, delta).map(|(member, change)| FileStep::Group(member, change));
             }
         }
         let flat = self.settings.flat_list;
-        let p = self.project(id).expect("project");
+        let p = self.project(id)?;
         let listed = if p.comparison.is_some() { &p.compare_changes } else { &p.status.changes };
         if let Some(path) = p.browsed_path.clone() {
             if !(p.tab == ProjectTab::Changes && listed.iter().any(|c| c.path == path)) {
                 // Browsing a file the list column does not hold: walk the files the tree shows.
                 let files: Vec<TreeRow> = p.tree_rows().into_iter().filter(|r| !r.is_directory).collect();
                 if files.is_empty() {
-                    return false;
+                    return None;
                 }
                 let current = files.iter().position(|r| r.path == path).or_else(|| files.iter().position(|r| Some(&r.id) == p.tree_selected_id.as_ref()));
                 let index = current.map_or(if delta > 0 { 0 } else { files.len() as i64 - 1 }, |c| c as i64 + delta as i64);
                 if index < 0 || index >= files.len() as i64 {
-                    return false;
+                    return None;
                 }
-                let target = files[index as usize].id.clone();
-                self.project_mut(id).expect("project").tree_selected_id = Some(target);
-                self.tree_selection_changed(id);
-                return true;
+                let row = &files[index as usize];
+                return Some(FileStep::Tree { id: row.id.clone(), path: row.path.clone() });
             }
         }
-        let p = self.project(id).expect("project");
         match p.tab {
             ProjectTab::Changes if p.comparison.is_some() => {
                 let files = change_tree::ordered_files(&p.compare_changes, flat, &p.filter.text, true);
-                let Some(target) = neighbour(&files, p.compare_selected_id.as_deref(), delta) else { return false };
+                neighbour(&files, p.compare_selected_id.as_deref(), delta).map(FileStep::Compare)
+            }
+            ProjectTab::Changes => {
+                let files = change_tree::ordered_files(p.changes(), flat, &p.filter.text, true);
+                neighbour(&files, p.selected_change_id.as_deref(), delta).map(FileStep::Changes)
+            }
+            ProjectTab::Log => {
+                let files = change_tree::ordered_files(&p.commit_files, flat, "", false);
+                neighbour(&files, p.selected_commit_file_id.as_deref(), delta).map(FileStep::Log)
+            }
+        }
+    }
+
+    /// The path of the file Next (1) or Previous (-1) File would show, for a hint before moving; None at either end.
+    pub fn peek_file(&self, delta: i32) -> Option<String> {
+        self.file_step_target(delta).map(|step| match step {
+            FileStep::Group(_, change) | FileStep::Compare(change) | FileStep::Changes(change) | FileStep::Log(change) => change.path,
+            FileStep::Tree { path, .. } => path,
+        })
+    }
+
+    /// Moves to the next/previous file in the active list. Returns false at either end.
+    pub fn step_file(&mut self, delta: i32) -> bool {
+        let (Some(id), Some(target)) = (self.selected, self.file_step_target(delta)) else { return false };
+        match target {
+            FileStep::Group(member, change) => self.show_in_group(member, &change),
+            FileStep::Tree { id: row, .. } => {
+                self.project_mut(id).expect("project").tree_selected_id = Some(row);
+                self.tree_selection_changed(id);
+            }
+            FileStep::Compare(target) => {
                 let p = self.project_mut(id).expect("project");
                 for a in change_tree::ancestors(&target.path, &p.compare_collapsed) {
                     p.compare_collapsed.remove(&a);
@@ -1773,9 +1800,7 @@ impl App {
                 p.compare_selected_id = Some(ChangeRow::change_id(&target));
                 self.compare_selection_changed(id);
             }
-            ProjectTab::Changes => {
-                let files = change_tree::ordered_files(p.changes(), flat, &p.filter.text, true);
-                let Some(target) = neighbour(&files, p.selected_change_id.as_deref(), delta) else { return false };
+            FileStep::Changes(target) => {
                 let p = self.project_mut(id).expect("project");
                 for a in change_tree::ancestors(&target.path, &p.collapsed) {
                     p.collapsed.remove(&a);
@@ -1784,9 +1809,7 @@ impl App {
                 p.selected_change_ids = [ChangeRow::change_id(&target)].into_iter().collect();
                 self.change_selection_changed(id);
             }
-            ProjectTab::Log => {
-                let files = change_tree::ordered_files(&p.commit_files, flat, "", false);
-                let Some(target) = neighbour(&files, p.selected_commit_file_id.as_deref(), delta) else { return false };
+            FileStep::Log(target) => {
                 let p = self.project_mut(id).expect("project");
                 for a in change_tree::ancestors(&target.path, &p.commit_collapsed) {
                     p.commit_collapsed.remove(&a);
@@ -1866,6 +1889,12 @@ impl App {
     /// Settings → Scroll bars: prominent, as VS Code draws them, or the standard thin ones.
     pub fn set_prominent_scrollbars(&mut self, on: bool) {
         self.settings.prominent_scrollbars = on;
+        self.settings.save();
+    }
+
+    /// Whether turning the wheel on past the end of a diff moves to the next or previous file (PR #50).
+    pub fn set_scroll_into_next_file(&mut self, on: bool) {
+        self.settings.scroll_into_next_file = on;
         self.settings.save();
     }
 
@@ -2404,6 +2433,17 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
     let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
     norm(a) == norm(b)
+}
+
+/// Where Next or Previous File goes, worked out before going there.
+enum FileStep {
+    /// A file of one of a group's repositories (#32).
+    Group(ProjectId, FileChange),
+    /// A file of the tree, by its row's id.
+    Tree { id: String, path: String },
+    Compare(FileChange),
+    Changes(FileChange),
+    Log(FileChange),
 }
 
 fn neighbour(files: &[FileChange], selected: Option<&str>, delta: i32) -> Option<FileChange> {
