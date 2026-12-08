@@ -624,7 +624,7 @@ mod tests {
         ico.extend(&small);
         ico.extend(&big);
         write(&root, "public/favicon.ico", &ico);
-        assert_eq!(picture(&root, 96, None), [big.clone()]);
+        assert_eq!(picture(&root, 96, None), std::slice::from_ref(&big));
         let thumbnail: crate::platform::Thumbnailer = std::sync::Arc::new(|bytes: &[u8], pixels: u32| Some(format!("{} {pixels}", bytes.len()).into_bytes()));
         assert_eq!(picture(&root, 96, Some(&thumbnail)), [format!("{} 96", big.len()).into_bytes()]);
     }
