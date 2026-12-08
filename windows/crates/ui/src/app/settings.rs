@@ -86,6 +86,28 @@ impl Language {
 /// The intervals, in minutes, Settings offers for the automatic fetch (#51); 0 off.
 pub const AUTO_FETCH_CHOICES: [u32; 5] = [0, 5, 10, 30, 60];
 
+/// The groups Settings is in, listed down its left side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSection {
+    General,
+    Fonts,
+    Viewer,
+    Git,
+}
+
+impl SettingsSection {
+    pub const ALL: [SettingsSection; 4] = [SettingsSection::General, SettingsSection::Fonts, SettingsSection::Viewer, SettingsSection::Git];
+
+    pub fn title(self) -> String {
+        match self {
+            SettingsSection::General => l("General", "通用"),
+            SettingsSection::Fonts => l("Fonts", "字体"),
+            SettingsSection::Viewer => l("Code View", "代码视图"),
+            SettingsSection::Git => l("Git & Tools", "Git 与工具"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub appearance: Appearance,

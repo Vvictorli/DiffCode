@@ -239,6 +239,10 @@ enum DebugHooks {
         case "actions": store.showQuickOpen(.actions)
         case "keymap": store.present(.keymap)
         case "settings": store.present(.settings)
+        // "settingssection:git": Settings opened at that group (general, fonts, viewer, git).
+        case "settingssection":
+            SettingsView.lastSection = SettingsView.Section(rawValue: argument) ?? .general
+            store.present(.settings)
         case "language":
             // "language:system|english|chinese", as picked in Settings.
             if let choice = Settings.Language(rawValue: argument) { store.settings.chooseLanguage(choice) }

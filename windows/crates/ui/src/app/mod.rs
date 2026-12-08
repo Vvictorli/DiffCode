@@ -348,6 +348,8 @@ pub struct App {
     pub update: update::Updates,
     /// The default monospace face and the installed ones, for the font settings; read when Settings opens.
     pub font_choices: Option<(String, Vec<String>)>,
+    /// The group of Settings looked at last, shown again the next time it opens.
+    pub settings_section: settings::SettingsSection,
     /// The app's icon for the welcome screen, with the pixel size it was picked for.
     pub app_icon: Option<(u32, crate::paint::ImageSource)>,
     /// When to search the Log, once typing in its search field pauses.
@@ -442,6 +444,7 @@ impl App {
             caption_width: 0.0,
             update: Default::default(),
             font_choices: None,
+            settings_section: settings::SettingsSection::General,
             app_icon: None,
             log_search_at: None,
             project_search: None,
