@@ -919,11 +919,11 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
     if app.font_choices.is_none() {
         app.font_choices = Some(platform.monospace_families());
     }
-    // The AI command's row (#35), the web pictures' and the staging area's have a line under them saying what they
-    // are for.
-    let rows = if app.has_terminal() { 15.0 } else { 12.0 } + if updates { 1.0 } else { 0.0 };
+    // The AI command's row (#35), the web pictures', the staging area's and the automatic fetch's (#51) have a line
+    // under them saying what they are for.
+    let rows = if app.has_terminal() { 16.0 } else { 13.0 } + if updates { 1.0 } else { 0.0 };
     let h = t.s(48.0) + 1.0 + t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0)
-        + t.s(28.0) * 3.0
+        + t.s(28.0) * 4.0
         + if restart { t.s(32.0) } else { 0.0 }
         + if updates { t.s(32.0) } else { 0.0 };
     let rect = Rect::new(room.x, room.y, room.w, h.min(room.h)).snapped(ui.painter.scale());
@@ -1069,6 +1069,24 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
         ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
         y += t.s(28.0);
 
+        let r = row(ui, &mut y, &l("Fetch automatically", "自动获取"));
+        let title = auto_fetch_title(app.settings.auto_fetch_minutes);
+        if let Some(at) = dropdown_button(ui, Id::new("set-auto-fetch"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
+            let current = app.settings.auto_fetch_minutes;
+            let items = crate::app::settings::AUTO_FETCH_CHOICES
+                .iter()
+                .map(|&m| MenuItem::new(auto_fetch_title(m), move |app| app.set_auto_fetch(m)).checked(m == current))
+                .collect();
+            app.open_choice_menu(at, items);
+        }
+        let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+        let note = l(
+            "Fetches all projects so ↓ shows what to pull; never asks for a password",
+            "定时获取各项目的远程分支，有待拉取的提交时显示 ↓，不会弹出密码框",
+        );
+        ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+        y += t.s(28.0);
+
         let r = row(ui, &mut y, &l("External editor (F4)", "外部编辑器（F4）"));
         let title = app.settings.editor.as_ref().map_or_else(|| l("Not set", "未设置"), |e| e.name.clone());
         if let Some(at) = dropdown_button(ui, Id::new("set-editor"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
@@ -1182,6 +1200,14 @@ fn font_button(ui: &mut Ui, id: Id, rect: Rect, choices: Option<&FontChoices>, p
 }
 
 /// "Not set", the editors installed and the one in use, ticked, and a command of the user's own.
+fn auto_fetch_title(minutes: u32) -> String {
+    match minutes {
+        0 => l("Off", "关闭"),
+        60 => l("Every hour", "每小时"),
+        m => lf!("Every {m} minutes", "每 {m} 分钟"),
+    }
+}
+
 fn editor_menu(app: &App, editors: Vec<crate::core::external_editor::ExternalEditor>) -> Vec<MenuItem> {
     let current = app.settings.editor.clone();
     let mut items = vec![MenuItem::new(l("Not set", "未设置"), |app| app.set_editor(None)).checked(current.is_none()), MenuItem::separator()];

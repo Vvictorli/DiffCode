@@ -52,7 +52,9 @@ final class FileWatcher {
                 let inner = path[range.upperBound...]
                 if inner.hasSuffix(".lock") { continue }
                 let name = (path as NSString).lastPathComponent
-                if ["HEAD", "index", "ORIG_HEAD", "MERGE_HEAD", "FETCH_HEAD", "packed-refs"].contains(name) || inner.hasPrefix("refs/") {
+                // Not FETCH_HEAD: every fetch rewrites it, one that brought nothing too (#51); a fetch that brought
+                // something moved a ref under refs/ or in packed-refs.
+                if ["HEAD", "index", "ORIG_HEAD", "MERGE_HEAD", "packed-refs"].contains(name) || inner.hasPrefix("refs/") {
                     gitState = true
                 }
                 continue

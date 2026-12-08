@@ -917,6 +917,24 @@ struct SettingsView: View {
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Fetch automatically", "自动获取")) {
+                    Picker("", selection: Binding(get: { settings.autoFetchMinutes }, set: { store.setAutoFetch($0) })) {
+                        ForEach(Settings.autoFetchChoices, id: \.self) { minutes in
+                            Text(Self.autoFetchTitle(minutes)).tag(minutes)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                Text(L("Fetches all projects so ↓ shows what to pull; never asks for a password",
+                       "定时获取各项目的远程分支，有待拉取的提交时显示 ↓，不会弹出密码框"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if AppEnvironment.canOpenEditors {
                 row(L("External editor (F4)", "外部编辑器（F4）")) { editorPicker(settings.editor) }
             }
@@ -1040,6 +1058,14 @@ struct SettingsView: View {
     }
 
     /// The AI tools found here, the command in use when it is none of them, and a way to type a command.
+    static func autoFetchTitle(_ minutes: Int) -> String {
+        switch minutes {
+        case 0: L("Off", "关闭")
+        case 60: L("Every hour", "每小时")
+        default: L("Every \(minutes) minutes", "每 \(minutes) 分钟")
+        }
+    }
+
     private func aiPicker(_ current: String?) -> some View {
         let custom = "\u{0}custom"
         let typed = current.flatMap { aiTools.contains($0) ? nil : $0 }

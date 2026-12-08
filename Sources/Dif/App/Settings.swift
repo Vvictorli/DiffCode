@@ -170,6 +170,9 @@ final class Settings {
     /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; nil
     /// until one is chosen.
     var aiCommand: String?
+    /// How often, in minutes, the remotes of every project are fetched while a window shows (#51); 0 never.
+    var autoFetchMinutes: Int
+    static let autoFetchChoices = [0, 5, 10, 30, 60]
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -217,6 +220,8 @@ final class Settings {
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
         showIgnoredFiles = defaults.bool(forKey: "showIgnoredFiles")
         useStagingArea = defaults.bool(forKey: "useStagingArea")
+        let autoFetch = defaults.object(forKey: "autoFetchMinutes") as? Int ?? 10
+        autoFetchMinutes = Self.autoFetchChoices.contains(autoFetch) ? autoFetch : 10
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
         logDetailsHeight = (defaults.object(forKey: "logDetailsHeight") as? Double).map { max(0, $0) }
         logMessageHeight = (defaults.object(forKey: "logMessageHeight") as? Double).map { max(0, $0) }
@@ -267,6 +272,7 @@ final class Settings {
         defaults.set(followFile, forKey: "followFile")
         defaults.set(showIgnoredFiles, forKey: "showIgnoredFiles")
         defaults.set(useStagingArea, forKey: "useStagingArea")
+        defaults.set(autoFetchMinutes, forKey: "autoFetchMinutes")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
         defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
         defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key

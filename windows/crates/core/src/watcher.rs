@@ -35,7 +35,9 @@ pub fn classify(path: &str) -> Relevance {
             return Relevance::Ignored;
         }
         let name = inner.rsplit('/').next().unwrap_or(inner);
-        if ["HEAD", "index", "ORIG_HEAD", "MERGE_HEAD", "FETCH_HEAD", "packed-refs"].contains(&name)
+        // Not FETCH_HEAD: every fetch rewrites it, one that brought nothing too (#51); a fetch that brought something
+        // moved a ref under refs/ or in packed-refs.
+        if ["HEAD", "index", "ORIG_HEAD", "MERGE_HEAD", "packed-refs"].contains(&name)
             || inner.starts_with("refs/")
         {
             return Relevance::GitState;
