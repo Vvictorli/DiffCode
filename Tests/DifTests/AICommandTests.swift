@@ -48,13 +48,13 @@ final class AICommandTests: XCTestCase {
         let folder = fm.temporaryDirectory.appendingPathComponent("dif-ai-path-\(UUID().uuidString)")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: folder) }
-        for (name, mode) in [("llm", 0o755), ("claude", 0o755), ("codex", 0o644)] {
+        for (name, mode) in [("llm", 0o755), ("claude", 0o755), ("codex", 0o644), ("dsh", 0o755)] {
             let file = folder.appendingPathComponent(name)
             try Data("#!/bin/sh\n".utf8).write(to: file)
             try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
         }
         // In the order they are listed; a file that cannot run is not a tool.
-        XCTAssertEqual(AICommand.installed(searching: "/nonexistent:" + folder.path), ["claude -p", "llm"])
+        XCTAssertEqual(AICommand.installed(searching: "/nonexistent:" + folder.path), ["claude -p", "dsh headless -", "llm"])
     }
 
     func testTheCommandReadsThePromptAndItsFailureIsTold() async throws {

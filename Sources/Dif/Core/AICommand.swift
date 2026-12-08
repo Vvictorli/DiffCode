@@ -1,12 +1,13 @@
 import Foundation
 
-/// An AI tool the user runs on their own machine (#35): `claude -p`, `codex exec -`, `gemini`, `llm`… DiffCode keeps no
+/// An AI tool the user runs on their own machine (#35): `claude -p`, `codex exec -`, `dsh headless -`, `gemini`, `llm`… DiffCode keeps no
 /// keys and talks to no service; it hands the command a prompt on standard input, in the repository, and reads what it
 /// prints. The same command writes commit messages and, in a terminal, reviews commits.
 enum AICommand {
     /// Tools people are likely to have, and the command line that runs each on a prompt read from standard input.
     static let known: [(program: String, command: String)] = [
-        ("claude", "claude -p"), ("codex", "codex exec -"), ("gemini", "gemini"), ("llm", "llm"),
+        // dsh: DeepSeek's command line (#54); `headless -` answers the prompt on standard input and exits.
+        ("claude", "claude -p"), ("codex", "codex exec -"), ("dsh", "dsh headless -"), ("gemini", "gemini"), ("llm", "llm"),
     ]
 
     /// The command lines of the `known` tools found in the folders of `path`, in the order they are listed.
