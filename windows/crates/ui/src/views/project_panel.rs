@@ -761,10 +761,8 @@ fn banner_width(ui: &mut Ui, title: &str) -> f32 {
     ui.text_width(title, t.font_w(11.0, Weight::Semibold)).ceil() + t.s(18.0)
 }
 
-/// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
-/// the way out either side (Continue, or Abort back to the start).
-/// How far the branch is from its upstream, at the top of the Changes list (#35): commits to push, commits to pull (as
-/// of the last fetch), and the buttons for each. Shown only while there is something to do.
+/// How far the branch is from its upstream, at the top of the Changes list (#35) and of the Log (#61): commits to push,
+/// commits to pull (as of the last fetch), and the buttons for each. Shown only while there is something to do.
 fn sync_bar(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let t = ui.theme;
     let Some(p) = app.project(id) else { return };
@@ -818,6 +816,8 @@ fn sync_bar(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     ui.tooltip(&r, &lf!("Compared with {upstream} as of the last fetch", "与 {upstream} 比较，以上次获取为准"));
 }
 
+/// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
+/// the way out either side (Continue, or Abort back to the start).
 fn operation_banner(app: &mut App, ui: &mut Ui, id: ProjectId, operation: RepoOperation, rect: Rect) {
     let t = ui.theme;
     let Some(p) = app.project(id) else { return };
@@ -1238,6 +1238,13 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
         if empty_files {
             app.commit_selection_changed(id);
         }
+    }
+
+    // Commits to pull can be pulled from here, without going to the Changes list and back (#61).
+    let syncing = app.project(id).is_some_and(|p| p.status.operation.is_none() && p.status.upstream.is_some() && (p.status.ahead > 0 || p.status.behind > 0));
+    if syncing {
+        let bar = area.take_top(t.s(42.0));
+        sync_bar(app, ui, id, bar.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
     }
 
     // The search field, the author menu (#58) and the all-branches toggle.

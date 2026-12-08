@@ -316,10 +316,8 @@ struct ChangesList: View {
     }
 }
 
-/// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
-/// the way out either side (Continue, or Abort back to the start).
-/// How far the branch is from its upstream, at the top of the Changes list (#35): commits to push, commits to pull
-/// (as of the last fetch), and the buttons for each. Shown only while there is something to do.
+/// How far the branch is from its upstream, at the top of the Changes list (#35) and of the Log (#61): commits to push,
+/// commits to pull (as of the last fetch), and the buttons for each. Shown only while there is something to do.
 private struct SyncBar: View {
     let project: Project
     @Environment(AppStore.self) private var store
@@ -370,6 +368,8 @@ private struct SyncBar: View {
 
 }
 
+/// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
+/// the way out either side (Continue, or Abort back to the start).
 private struct OperationBanner: View {
     let project: Project
     let operation: RepoOperation
@@ -1009,6 +1009,10 @@ struct LogPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Commits to pull can be pulled from here, without going to the Changes list and back (#61).
+            if project.status.operation == nil, project.status.upstream != nil, project.status.ahead > 0 || project.status.behind > 0 {
+                SyncBar(project: project)
+            }
             HStack(spacing: 4) {
                 FilterField(text: Binding(get: { project.logQuery }, set: { value in
                     project.logQuery = value
