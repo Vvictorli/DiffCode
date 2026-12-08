@@ -30,8 +30,18 @@ extension AppStore {
         settings.aiCommand.map(AICommand.name(of:)) ?? "AI"
     }
 
-    /// Asks the AI command for a message for what would be committed, and puts it in the box. A second press while it
-    /// runs stops it.
+    /// Display name for the configured AI commit model/provider.
+    var aiCommitName: String {
+        settings.aiCommit.isConfigured ? settings.aiCommit.displayName : "AI"
+    }
+
+    func openAISettings() {
+        settingsPage = .ai
+        popup = .settings
+    }
+
+    /// Calls the configured AI API to generate a commit message for what would be committed, and puts it in the box.
+    /// A second press while it runs stops it.
     func generateCommitMessage() {
         guard AppEnvironment.canRunAI, let target = messageTarget else { return }
         if let running = messageGeneration {
@@ -39,8 +49,9 @@ extension AppStore {
             messageGeneration = nil
             if running.target == target { return }
         }
-        guard let command = settings.aiCommand else {
-            editAICommand { [weak self] in self?.generateCommitMessage() }
+        let config = settings.aiCommit
+        guard config.isConfigured else {
+            openAISettings()
             return
         }
         let projects: [Project]
@@ -86,35 +97,34 @@ extension AppStore {
                         : L("The ticked files have no changes to describe.", "勾选的文件里没有可描述的改动。"))
                 }
                 let recent = (try? await Git.runString(["log", "--no-merges", "-n", "10", "--format=%s"], in: root)) ?? ""
-                let prompt = AICommand.messagePrompt(diff: diffs.joined(separator: "\n"), recent: recent.components(separatedBy: "\n"),
-                                                     chinese: Localization.isChinese)
-                let output = try await AICommand.run(command, input: Data(prompt.utf8), in: root)
+                let message = try await AICommitClient.generateCommitMessage(
+                    diff: diffs.joined(separator: "\n"),
+                    recent: recent.components(separatedBy: "\n"),
+                    config: config,
+                    appChinese: Localization.isChinese
+                )
                 try Task.checkCancellation()
-                guard let message = AICommand.message(from: output) else {
-                    throw AICommand.Failure(message: L("“\(AICommand.name(of: command))” printed nothing.", "“\(AICommand.name(of: command))”没有输出任何内容。"))
-                }
-                self?.messageGenerated(message, for: target)
+                self?.messageGenerated(message, for: target, modelName: config.displayName)
             } catch is CancellationError {
                 return
             } catch {
                 guard let self, self.messageGeneration?.target == target else { return }
                 self.messageGeneration = nil
-                self.aiFailed(error, command: command)
+                self.aiCommitFailed(error, config: config)
             }
         }
         messageGeneration = MessageGeneration(target: target, task: task)
     }
 
-    private func messageGenerated(_ message: String, for target: MessageGeneration.Target) {
+    private func messageGenerated(_ message: String, for target: MessageGeneration.Target, modelName: String) {
         guard messageGeneration?.target == target else { return }
         messageGeneration = nil
         let previous = commitMessage(for: target)
         setCommitMessage(message, for: target)
-        let name = aiName
         if previous.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || previous == message {
-            showToast(L("Commit message written by \(name)", "\(name) 写好了提交说明"))
+            showToast(L("Commit message written by \(modelName)", "\(modelName) 已生成提交说明"))
         } else {
-            showToast(L("Commit message written by \(name)", "\(name) 写好了提交说明"),
+            showToast(L("Commit message written by \(modelName)", "\(modelName) 已生成提交说明"),
                       action: ToastAction(title: L("Undo", "撤销")) { [weak self] in
                           guard let self, self.commitMessage(for: target) == message else { return }
                           self.setCommitMessage(previous, for: target)
@@ -134,6 +144,23 @@ extension AppStore {
         case .group(let folder): groupMessages[folder] = text
         case .project(let id): project(id)?.commitMessage = text
         }
+    }
+
+    /// The AI API call failed: show what went wrong and offer a button to open AI Settings.
+    private func aiCommitFailed(_ error: Error, config: AICommitConfig) {
+        var request = DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
+                                    title: L("\(config.displayName) could not generate a commit message",
+                                             "\(config.displayName) 没能生成提交说明"),
+                                    message: error.localizedDescription,
+                                    confirmTitle: L("AI Settings…", "AI 设置…"))
+        if let failure = error as? AICommitClient.Failure, !failure.detail.isEmpty {
+            request.output = String(failure.detail.suffix(4000))
+        } else if let failure = error as? AICommand.Failure, !failure.output.isEmpty {
+            request.output = String(failure.output.suffix(4000))
+        }
+        request.cancelTitle = L("Close", "关闭")
+        request.onConfirm = { [weak self] in self?.openAISettings() }
+        ask(request)
     }
 
     /// The command failed or printed nothing useful: what it said, and a way to change it.

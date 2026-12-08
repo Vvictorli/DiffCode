@@ -75,6 +75,15 @@ struct QuickOpenView: View {
             .padding(.horizontal, 16)
             .frame(height: UI.s(52))
 
+            if model.scope == .files || model.scope == .all {
+                HStack {
+                    FileMaskControl(text: $model.fileMask, isEnabled: $model.fileMaskEnabled)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
+
             Rectangle().fill(Color.difHairline).frame(height: 1)
 
             if model.items.isEmpty {
@@ -132,6 +141,8 @@ struct QuickOpenView: View {
             .frame(height: UI.s(30))
         }
         .onChange(of: model.query) { _, _ in model.update() }
+        .onChange(of: model.fileMask) { _, _ in model.update() }
+        .onChange(of: model.fileMaskEnabled) { _, _ in model.update() }
     }
 
     private func placeholder(_ scope: QuickOpenModel.Scope) -> String {
@@ -153,7 +164,7 @@ struct QuickOpenView: View {
             if model.isIndexing { return L("Reading stashes…", "正在读取 stash…") }
             return model.query.isEmpty ? L("No stashes", "没有 stash") : L("Nothing found", "没有找到")
         }
-        if model.isIndexing { return L("Indexing files…", "正在索引文件…") }
+        if model.isIndexing { return L("Searching files…", "正在搜索文件…") }
         return model.query.isEmpty ? L("Type to search", "输入以搜索") : L("Nothing found", "没有找到")
     }
 }
@@ -366,17 +377,7 @@ struct FindInPathView: View {
             .frame(height: UI.s(52))
 
             HStack(spacing: 10) {
-                HStack(spacing: 5) {
-                    Image(systemName: "doc").font(.ui(size: 10.5)).foregroundStyle(Color.difText3)
-                    TextField(L("File mask, e.g. *.kt", "文件过滤，例如 *.kt"), text: $model.options.fileMask)
-                        .textFieldStyle(.plain)
-                        .font(.ui(size: 12))
-                        .frame(width: UI.s(170))
-                        .onSubmit { model.search() }
-                }
-                .padding(.horizontal, 8)
-                .frame(height: UI.s(24))
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.difChip))
+                FileMaskControl(text: $model.options.fileMask, isEnabled: $model.fileMaskEnabled)
                 if store.projects.count > 1 {
                     HStack(spacing: 2) {
                         ScopeTab(title: L("This Project", "当前项目"), isSelected: !model.allProjects) {
@@ -453,6 +454,8 @@ struct FindInPathView: View {
             .frame(height: UI.s(30))
         }
         .onChange(of: model.query) { _, _ in model.queryChanged() }
+        .onChange(of: model.options.fileMask) { _, _ in model.queryChanged() }
+        .onChange(of: model.fileMaskEnabled) { _, _ in model.search() }
     }
 
     private func summary(_ model: FindInPathModel) -> String {
@@ -698,7 +701,11 @@ struct KeymapView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("Keymap", "快捷键")).font(.ui(size: 15, weight: .semibold)).foregroundStyle(Color.difText)
-                Text(L("Aligned with Android Studio's macOS keymap", "与 Android Studio 的 macOS 键位保持一致"))
+                Button(L("Edit in Settings…", "在设置中修改…")) {
+                    store.settingsPage = .shortcuts
+                    store.present(.settings)
+                }
+                    .buttonStyle(.plain)
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                 Spacer()
@@ -739,15 +746,14 @@ struct KeymapView: View {
     private var extras: some View {
         VStack(alignment: .leading, spacing: 7) {
             SectionLabel(text: L("In the viewer", "查看器内"))
-            shortcutRow(L("Next / Previous Change", "下一处 / 上一处变更"), "⌃⌥⇧↓ / ⌃⌥⇧↑")
-            shortcutRow(L("Find in File", "在文件中查找"), "⌘F")
-            shortcutRow(L("Next / Previous Occurrence", "下一个 / 上一个匹配"), "⌘G / ⇧⌘G")
             shortcutRow(L("Top / Bottom of File", "文件开头 / 末尾"), "⌘↑ / ⌘↓")
             shortcutRow(L("Back to the File List", "回到文件列表"), "Esc")
             shortcutRow(L("Zoom Text", "缩放文字"), L("Pinch", "双指捏合"))
             if AppEnvironment.hasTerminal {
                 shortcutRow(L("Close Terminal (when focused)", "关闭终端（聚焦时）"), "⌘W")
-                shortcutRow(L("Next / Previous Terminal (when focused)", "下一个 / 上一个终端（聚焦时）"), "⇧⌘] / ⇧⌘[")
+                let next = store.commands.first { $0.id == "nav.nextFile" }?.shortcut ?? ""
+                let previous = store.commands.first { $0.id == "nav.prevFile" }?.shortcut ?? ""
+                shortcutRow(L("Next / Previous Terminal (when focused)", "下一个 / 上一个终端（聚焦时）"), "\(next) / \(previous)")
             }
         }
     }
@@ -778,6 +784,13 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("Settings", "设置")).font(.ui(size: 15, weight: .semibold)).foregroundStyle(Color.difText)
+                HStack(spacing: 4) {
+                    ForEach(SettingsPage.allCases, id: \.self) { page in
+                        ScopeTab(title: page.title, isSelected: store.settingsPage == page) { store.settingsPage = page }
+                    }
+                }
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.difChip.opacity(0.4)))
                 Spacer()
                 KeyCaps(shortcut: "Esc")
             }
@@ -785,9 +798,16 @@ struct SettingsView: View {
             .frame(height: UI.s(48))
             Rectangle().fill(Color.difHairline).frame(height: 1)
             // A short window or a large interface font: the rows scroll rather than run off the bottom.
-            ViewThatFits(in: .vertical) {
-                rows
-                ScrollView { rows }
+            switch store.settingsPage {
+            case .shortcuts:
+                ShortcutSettingsView()
+            case .ai:
+                AISettingsView()
+            case .general:
+                ViewThatFits(in: .vertical) {
+                    rows
+                    ScrollView { rows }
+                }
             }
         }
         .onAppear { store.settings.reloadLanguage() }

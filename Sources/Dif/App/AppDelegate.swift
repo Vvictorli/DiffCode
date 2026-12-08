@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         mainStore.settings.applyAppearance()
         buildMenu()
+        NotificationCenter.default.addObserver(self, selector: #selector(shortcutsChanged), name: .difShortcutsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
         window = makeWindow(for: mainStore)
         window.center()
@@ -493,6 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func installEventMonitor() {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown]) { [weak self] event in
             guard let self else { return event }
+            if ShortcutRecorder.isRecording { return event }
             let store = self.store(for: event.window) ?? self.store
             switch event.type {
             case .flagsChanged:
@@ -505,7 +507,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.shiftDownAt = nil
                     if let last = self.lastShiftTap, event.timestamp - last < 0.45 {
                         self.lastShiftTap = nil
-                        store.showQuickOpen(.all)
+                        if let command = store.commands.first(where: { store.shortcuts.binding(for: $0) == .doubleShift }) {
+                            command.action()
+                        }
                     } else {
                         self.lastShiftTap = event.timestamp
                     }
@@ -531,6 +535,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     // MARK: Menu
+
+    @objc private func shortcutsChanged() { buildMenu() }
 
     private func buildMenu() {
         let main = NSMenu()
@@ -569,16 +575,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         edit.addItem(withTitle: L("Paste", "粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: L("Select All", "全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(.separator())
-        edit.addItem(ClosureMenuItem(L("Find…", "查找…"), key: "f", modifiers: .command) { [weak self] in self?.store.viewer.showFind() })
-        edit.addItem(ClosureMenuItem(L("Find Next", "查找下一个"), key: "g", modifiers: .command) { [weak self] in self?.store.viewer.stepFind(1) })
-        edit.addItem(ClosureMenuItem(L("Find Previous", "查找上一个"), key: "g", modifiers: [.command, .shift]) { [weak self] in self?.store.viewer.stepFind(-1) })
+        for command in commands where command.id.hasPrefix("edit.") {
+            edit.addItem(commandMenuItem(command))
+        }
         add(edit, title: L("Edit", "编辑"), to: main)
 
         add(menu(for: .view, commands), title: AppCommand.Group.view.title, to: main)
         let navigate = menu(for: .navigate, commands)
         // F7 needs Fn on most Mac keyboards, so the IDE's "Next/Previous Change" chord works too.
-        for (title, key, delta) in [("Next Change", "\u{F701}", 1), ("Previous Change", "\u{F700}", -1)] {
-            let item = ClosureMenuItem(title, key: key, modifiers: [.control, .option, .shift]) { [weak self] in self?.store.viewer.stepDifference(delta) }
+        for command in commands where ["nav.nextChange", "nav.prevChange"].contains(command.id) {
+            let item = commandMenuItem(command)
             item.isHidden = true
             item.allowsKeyEquivalentWhenHidden = true
             navigate.addItem(item)
@@ -616,28 +622,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// Shifted punctuation must be given as the shifted character for AppKit to match it reliably.
-    private static let shifted: [String: String] = ["]": "}", "[": "{", ".": ">", ",": "<", "/": "?"]
-
     private func menu(for group: AppCommand.Group, _ commands: [AppCommand]) -> NSMenu {
         let menu = NSMenu()
-        for command in commands where command.group == group {
+        for command in commands where command.group == group && !command.id.hasPrefix("edit.") && !["nav.nextChange", "nav.prevChange"].contains(command.id) {
             if command.separatorBefore { menu.addItem(.separator()) }
-            var key = command.key
-            var modifiers = command.modifiers
-            if modifiers.contains(.shift), let replacement = Self.shifted[key] {
-                key = replacement
-                modifiers.remove(.shift)
-            }
-            let title = command.shortcutLabel.map { "\(command.title)    \($0)" } ?? command.title
-            // The command of the window in front, whichever window that is when it runs.
-            let id = command.id
-            let item = ClosureMenuItem(title, key: key, modifiers: modifiers) { [weak self] in self?.command(id)?.action() }
-            if command.isEnabled != nil {
-                item.enabledWhen = { [weak self] in self?.command(id)?.isEnabled?() ?? false }
-            }
-            menu.addItem(item)
+            menu.addItem(commandMenuItem(command))
         }
         return menu
+    }
+
+    private func commandMenuItem(_ command: AppCommand) -> NSMenuItem {
+        var key = command.key
+        var modifiers = command.modifiers
+        if modifiers.contains(.shift), let replacement = KeyboardBinding.shifted[key] {
+            key = replacement
+            modifiers.remove(.shift)
+        }
+        let title = command.shortcutLabel.map { "\(command.title)    \($0)" } ?? command.title
+        let id = command.id
+        let item = ClosureMenuItem(title, key: key, modifiers: modifiers) { [weak self] in self?.command(id)?.action() }
+        if command.isEnabled != nil {
+            item.enabledWhen = { [weak self] in self?.command(id)?.isEnabled?() ?? false }
+        }
+        return item
     }
 
     /// The window in front's command `id`.

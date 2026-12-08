@@ -253,7 +253,8 @@ struct GenerateMessageButton: View {
 
     var body: some View {
         let running = store.isGeneratingMessage(for: target)
-        let name = store.aiName
+        let name = store.aiCommitName
+        let configured = store.settings.aiCommit.isConfigured
         Button { store.generateCommitMessage() } label: {
             ZStack {
                 if running && !hovering {
@@ -270,9 +271,9 @@ struct GenerateMessageButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(running ? L("Stop \(name)", "停止 \(name)")
-                      : store.settings.aiCommand == nil ? L("Generate the commit message with AI: set up the command first", "用 AI 生成提交说明：先设置命令")
-                      : L("Generate the commit message with \(name)", "用 \(name) 生成提交说明"))
+        .help(running ? L("Stop generating", "停止生成")
+                      : !configured ? L("Generate commit message with AI: configure API first", "用 AI 生成提交说明：先配置 API")
+                      : L("Generate commit message with \(name)", "用 \(name) 生成提交说明"))
     }
 }
 

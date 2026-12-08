@@ -36,6 +36,8 @@ final class QuickOpenModel {
 
     var scope: Scope = .all
     var query = ""
+    var fileMask = ""
+    var fileMaskEnabled = true
     var items: [Item] = []
     var selected = 0
     var focusToken = 0
@@ -82,6 +84,9 @@ final class QuickOpenModel {
 
     func update() {
         searchTask?.cancel()
+        items = []
+        selected = 0
+        isIndexing = false
         guard let store else { return }
         let (text, _) = parse(query)
         let project = store.currentProject
@@ -93,7 +98,6 @@ final class QuickOpenModel {
             updateStashes(query.trimmingCharacters(in: .whitespaces), in: project)
             return
         }
-        let changeKinds = Dictionary(uniqueKeysWithValues: (project?.changedFiles ?? []).map { ($0.path, $0.kind) })
 
         var actions: [Item] = []
         if scope == .actions || scope == .all {
@@ -114,35 +118,58 @@ final class QuickOpenModel {
             return
         }
 
-        if text.isEmpty {
-            // No query: recently viewed files first, then everything with local changes.
-            var seen = Set<String>()
-            var list: [Item] = []
-            for entry in store.recent {
-                guard let owner = store.project(entry.projectID), scope == .recent || owner.id == project.id else { continue }
-                if seen.insert(owner.id.uuidString + entry.path).inserted {
-                    let kind = owner.changedFiles.first { $0.path == entry.path }?.kind
-                    list.append(.file(projectID: owner.id, path: entry.path, positions: [], kind: kind))
-                }
-            }
-            for change in project.changedFiles where seen.insert(project.id.uuidString + change.path).inserted {
-                list.append(.file(projectID: project.id, path: change.path, positions: [], kind: change.kind))
-            }
-            items = Array(list.prefix(60))
-            selected = min(selected, max(0, items.count - 1))
-            if scope == .recent, items.count > 1 { selected = 1 } // ⌘E then ↩ flips to the previous file
-            return
+        if text.isEmpty && effectiveMask.isEmpty {
+            showRecentFiles(in: project)
+        } else {
+            searchFiles(in: project, text: text, actions: actions)
         }
+    }
 
+    private var effectiveMask: FileMask {
+        FileMask(fileMaskEnabled && (scope == .files || scope == .all) ? fileMask : "")
+    }
+
+    private func showRecentFiles(in project: Project) {
+        guard let store else { return }
+        // No query: recently viewed files first, then everything with local changes.
+        var seen = Set<String>()
+        var list: [Item] = []
+        for entry in store.recent {
+            guard let owner = store.project(entry.projectID), scope == .recent || owner.id == project.id else { continue }
+            if seen.insert(owner.id.uuidString + entry.path).inserted {
+                let kind = owner.changedFiles.first { $0.path == entry.path }?.kind
+                list.append(.file(projectID: owner.id, path: entry.path, positions: [], kind: kind))
+            }
+        }
+        for change in project.changedFiles where seen.insert(project.id.uuidString + change.path).inserted {
+            list.append(.file(projectID: project.id, path: change.path, positions: [], kind: change.kind))
+        }
+        items = Array(list.prefix(60))
+        selected = min(selected, max(0, items.count - 1))
+        if scope == .recent, items.count > 1 { selected = 1 } // ⌘E then ↩ flips to the previous file
+    }
+
+    private func searchFiles(in project: Project, text: String, actions: [Item]) {
+        guard let store else { return }
+        let rawQuery = query
+        let rawMask = fileMask
+        let maskEnabled = fileMaskEnabled
+        let searchScope = scope
+        let mask = effectiveMask
+        let changeKinds = Dictionary(uniqueKeysWithValues: project.changedFiles.map { ($0.path, $0.kind) })
         let projectID = project.id
-        isIndexing = project.cachedFiles == nil
+        isIndexing = true
         searchTask = Task { @MainActor [weak self] in
             let files = await project.files()
             if Task.isCancelled { return }
-            let ranked = await Task.detached(priority: .userInitiated) {
-                Fuzzy.rank(query: text, in: files, limit: 80, isCancelled: { Task.isCancelled })
-            }.value
-            guard let self, !Task.isCancelled else { return }
+            let ranking = Task.detached(priority: .userInitiated) {
+                let filtered = files.filter { mask.matches($0) }
+                if text.isEmpty { return filtered.prefix(80).map { Fuzzy.Ranked(path: $0, score: 0, positions: []) } }
+                return Fuzzy.rank(query: text, in: filtered, limit: 80, isCancelled: { Task.isCancelled })
+            }
+            let ranked = await withTaskCancellationHandler { await ranking.value } onCancel: { ranking.cancel() }
+            guard let self, !Task.isCancelled, self.query == rawQuery, self.scope == searchScope,
+                  self.fileMask == rawMask, self.fileMaskEnabled == maskEnabled, store.currentProject?.id == projectID else { return }
             self.isIndexing = false
             var list: [Item] = ranked.map { .file(projectID: projectID, path: $0.path, positions: $0.positions, kind: changeKinds[$0.path]) }
             if self.scope == .all { list += actions }
@@ -277,6 +304,7 @@ final class FindInPathModel {
 
     var query = ""
     var options = GrepOptions()
+    var fileMaskEnabled = true
     var allProjects = false
     var hits: [Hit] = []
     var fileCount = 0
@@ -306,6 +334,7 @@ final class FindInPathModel {
 
     func queryChanged() {
         debounce?.cancel()
+        resetSearch()
         let work = DispatchWorkItem { [weak self] in self?.search() }
         debounce = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
@@ -313,15 +342,9 @@ final class FindInPathModel {
 
     func search() {
         debounce?.cancel()
-        searchTask?.cancel()
-        generation += 1
+        resetSearch()
         let token = generation
         let pattern = query
-        hits = []
-        fileCount = 0
-        selected = 0
-        truncated = false
-        errorText = nil
         guard let store, pattern.count >= 2 || (pattern.count == 1 && !pattern.unicodeScalars.allSatisfy { $0.isASCII }) else {
             isSearching = false
             setPreview(nil)
@@ -333,7 +356,7 @@ final class FindInPathModel {
             return
         }
         let targets = allProjects ? store.projects : [store.currentProject].compactMap { $0 }
-        let options = self.options
+        let options = fileMaskEnabled ? self.options : optionsWithoutMask
         let highlighter = Self.matcher(pattern: pattern, options: options)
         isSearching = true
 
@@ -350,7 +373,8 @@ final class FindInPathModel {
                     let converted = batch.map { hit -> (GrepHit, Range<Int>?) in (hit, highlighter(hit.text, hit.column)) }
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
-                            guard self.generation == token else { return }
+                            guard self.generation == token, self.query == pattern,
+                                  self.fileMaskEnabled ? self.options == options : self.optionsWithoutMask == options else { return }
                             self.append(converted, projectID: projectID)
                         }
                     }
@@ -363,6 +387,25 @@ final class FindInPathModel {
             truncated = hits.count >= Self.limit
             if hits.isEmpty { setPreview(nil) }
         }
+    }
+
+    private var optionsWithoutMask: GrepOptions {
+        var options = self.options
+        options.fileMask = ""
+        return options
+    }
+
+    private func resetSearch() {
+        searchTask?.cancel()
+        previewTask?.cancel()
+        generation += 1
+        hits = []
+        fileCount = 0
+        selected = 0
+        truncated = false
+        errorText = nil
+        isSearching = false
+        setPreview(nil)
     }
 
     /// Adds a batch of results as it arrives.

@@ -47,6 +47,7 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored private var armed: (delta: Int, at: Date)?
     @ObservationIgnored var signature: String?
     @ObservationIgnored private var magnification: CGFloat = 0
+    @ObservationIgnored var definitionNavigation = DefinitionNavigation()
 
     // Editing the file on screen (see ViewerEditing.swift). Observed only where the header shows it.
     /// The text on screen has changes that are not in the file yet.
@@ -130,6 +131,11 @@ final class ViewerModel: CodeCanvasDelegate {
     func attach(_ container: CodeScrollContainer) {
         self.container = container
         container.canvas.delegate = self
+        container.canvas.onDefinition = { [weak self] side, position in self?.goToDefinition(side: side, position: position) }
+        container.canvas.onDefinitionBack = { [weak self] in self?.goBackFromDefinition() }
+        container.canvas.definitionBackShortcut = {
+            ShortcutPreferences.shared.resolve("nav.definitionBack", fallback: KeyboardBinding(key: "\u{F702}", modifiers: [.command, .option]))
+        }
         container.canvas.codeFont = CodeFont.current(settings)
         container.canvas.wrapsLines = settings.wrapLines
         container.canvas.foldContext = settings.foldContext
@@ -152,6 +158,7 @@ final class ViewerModel: CodeCanvasDelegate {
     func open(_ request: DiffRequest, line: Int? = nil, preserveScroll: Bool = false) {
         if request == self.request {
             if let line, document != nil, !isLoading { reveal(line: line) } else if line != nil { pendingLine = line }
+            finishDefinitionNavigation()
             return
         }
         if let current = self.request, let editor, editor.hasEdits, !isLoading,
@@ -232,6 +239,11 @@ final class ViewerModel: CodeCanvasDelegate {
     }
 
     func clear() {
+        definitionNavigation.cancel()
+        definitionNavigation.service.stop()
+        definitionNavigation.history.removeAll()
+        definitionNavigation.external = nil
+        definitionNavigation.pending = nil
         saveEdits()
         loadTask?.cancel()
         blameTask?.cancel()
@@ -255,6 +267,7 @@ final class ViewerModel: CodeCanvasDelegate {
     func setBaseStamp(_ stamp: String?) { baseStamp = stamp }
 
     private func load(_ request: DiffRequest, line: Int?, preserveScroll: Bool) {
+        definitionWillLoad(request)
         // Leaving the text, or reading it again: what was typed goes to the file first.
         saveEdits()
         self.request = request
@@ -288,6 +301,9 @@ final class ViewerModel: CodeCanvasDelegate {
         }
         endEditing()
         document = doc
+        if definitionNavigation.external != nil {
+            doc.editing?.readOnlyReason = L("Dependency source · read-only", "依赖源码 · 只读")
+        }
         isLoading = false
         hunkCount = doc.hunks.count
         loadMilliseconds = doc.loadMilliseconds
@@ -336,6 +352,7 @@ final class ViewerModel: CodeCanvasDelegate {
                 container.canvas.placeCaret(line: 0)
             }
             self.landOnLastHunk = false
+            self.finishDefinitionNavigation()
         }
     }
 

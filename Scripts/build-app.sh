@@ -8,6 +8,7 @@
 #   UNIVERSAL=1 Scripts/build-app.sh         an arm64 + x86_64 binary
 #   STRIP=0 Scripts/build-app.sh             keep the symbols in the binary (otherwise they go to DiffCode.app.dSYM)
 #   LIQUID_GLASS=0 Scripts/build-app.sh      keep the pre-macOS 26 design (otherwise macOS 26 and later show Liquid Glass)
+#   JAVA_ANALYZER_BIN=path Scripts/build-app.sh  bundle java-analyzer into Contents/Helpers/java-analyzer (direct only)
 #
 # The release scripts (release/macos, release/appstore) call it with:
 #   SIGN_IDENTITY="Developer ID Application: …"   sign with that certificate, inside out, never with --deep
@@ -116,6 +117,12 @@ fi
 if [ "$EDITION" = direct ]; then
     mkdir -p "$APP/Contents/Frameworks"
     ditto "$BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+    if [ -n "${JAVA_ANALYZER_BIN:-}" ]; then
+        [ -x "$JAVA_ANALYZER_BIN" ] || { echo "error: JAVA_ANALYZER_BIN is not executable: $JAVA_ANALYZER_BIN" >&2; exit 1; }
+        mkdir -p "$APP/Contents/Helpers"
+        cp "$JAVA_ANALYZER_BIN" "$APP/Contents/Helpers/java-analyzer"
+        chmod 755 "$APP/Contents/Helpers/java-analyzer"
+    fi
 fi
 # Third-party notices: the MIT licenses of SwiftTerm and Sparkle ask for their text to go with every copy. Taken from
 # the resolved packages, so they always match the versions linked in; the About panel shows them (Acknowledgements).
@@ -129,6 +136,11 @@ copy_license() {
 copy_license SwiftTerm "$ROOT/.build/checkouts/SwiftTerm/LICENSE"
 if [ "$EDITION" = direct ]; then
     copy_license Sparkle "$ROOT/.build/artifacts/sparkle/Sparkle/LICENSE"
+    if [ -n "${JAVA_ANALYZER_LICENSES_DIR:-}" ] && [ -d "$JAVA_ANALYZER_LICENSES_DIR" ]; then
+        for f in "$JAVA_ANALYZER_LICENSES_DIR"/java-analyzer-*.txt; do
+            [ -s "$f" ] && cp "$f" "$LICENSES/$(basename "$f")"
+        done
+    fi
 fi
 # The `dif` and `diffcode` commands link into /usr/local/bin, which the App Store edition can neither do nor offer.
 if [ "$EDITION" = direct ]; then
@@ -262,6 +274,9 @@ if [ "$EDITION" = direct ]; then
     codesign "${SIGN_ARGS[@]}" "$SPARKLE/Autoupdate"
     codesign "${SIGN_ARGS[@]}" "$SPARKLE/Updater.app"
     codesign "${SIGN_ARGS[@]}" "$APP/Contents/Frameworks/Sparkle.framework"
+    if [ -x "$APP/Contents/Helpers/java-analyzer" ]; then
+        codesign "${SIGN_ARGS[@]}" "$APP/Contents/Helpers/java-analyzer"
+    fi
 fi
 APP_SIGN_ARGS=("${SIGN_ARGS[@]}")
 if [ -n "$ENTITLEMENTS" ]; then

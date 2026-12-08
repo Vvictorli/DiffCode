@@ -29,6 +29,8 @@ final class AppStore {
     /// The folder this window lists the repositories of; nil for the main window.
     let single: SingleRepository?
     let settings = Settings.shared
+    let shortcuts = ShortcutPreferences.shared
+    var settingsPage = SettingsPage.general
     let viewer = ViewerModel()
     let quickOpen = QuickOpenModel()
     let finder = FindInPathModel()
@@ -110,6 +112,7 @@ final class AppStore {
     init(single: SingleRepository? = nil) {
         self.single = single
         viewer.settings = settings
+        configureDefinitionNavigation()
         viewer.onExit = { [weak self] in
             guard let self else { return }
             // Escape returns to wherever the file was picked: the tree, the commit's file list in Log, else the changes list.

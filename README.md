@@ -53,12 +53,12 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 - The top of the Changes list says when your branch is ahead of or behind its upstream (`↑2 to push  ↓1 to pull`, as of the last fetch), with *Pull* and *Push* right there.
 - Amend the last commit, undo a commit you just made, *Commit and Push* with `⌥⌘K`. Git hooks run as usual, and their output is shown when they fail.
 - Roll back a file or a single hunk, delete new files to the Trash — everything can be undone with `⌘Z`.
-- Let an AI tool of your own write the message: the ✨ button by *Commit* hands it exactly what you are about to commit and puts its answer in the box. *Review with …* in a commit's menu opens a terminal where the same tool reviews the commit. Any command that reads a prompt and prints an answer works — `claude -p`, `codex exec -`, `gemini`, `llm`; pick it in Settings. DiffCode stores no keys and talks to no service itself.
+- **AI commit message generation**: click ✨ beside *Commit* to generate a commit message from the ticked or staged diff via an LLM API. Configure provider (OpenAI, Anthropic / Claude, Google Gemini, DeepSeek, OpenRouter, local Ollama, or any custom OpenAI-compatible endpoint), Base URL, API Key, model, language, format (Conventional Commits or concise), optional custom prompt, and test the connection in **Settings → AI**. Commit review in the terminal continues to work with your configured CLI tool.
 
 **All your repositories in one window**
 - A sidebar with every project, its branch, ahead/behind counts and number of changes. Drag folders in, or run `dif ~/work/app ~/work/lib`. A folder that holds several repositories stays in the list as a group of them, with their changes counted together. Click the group to see the changes of all of them in one list, each repository under its own header: view the diffs, roll back, and commit them with one message (a commit in each repository). Its arrow folds them away.
 - Repositories on other computers: right-click the **+** above the projects (or run *Add Repository over SSH…*) and type `me@server:/srv/app`. DiffCode logs in with your own `ssh`, keys, agent and `~/.ssh/config` — it stores no passwords — and runs git there: changes, diffs, the file tree, the Log and branches work as for a local repository, and so do commit, pull and push; the terminal opens a shell in that folder. You can edit in the diff, roll back files and changes, delete new files and *Add to .gitignore* there too, each undone with Ctrl+Z / ⌘Z; a save never overwrites a file someone changed there meanwhile.
-- Search across projects: *Search Everywhere* (`⇧⇧`), *Go to File* with camel-case matching (`⇧⌘O`, `cvm` → `CartViewModel.kt`), and *Find in Files* (`⇧⌘F`) powered by `git grep`, with a live preview.
+- Search across projects: *Search Everywhere* (`⇧⇧`), *Go to File* with camel-case matching (`⇧⌘O`, `cvm` → `CartViewModel.kt`), and *Find in Files* (`⇧⌘F`) powered by `git grep`, with a live preview, file-type mask filtering (e.g. `*.java, *.xml`), and live IME composition updates.
 - A file tree designed for a narrow sidebar (it can also show git-ignored files such as `.env`, in a color of their own, and you can edit them; right-click a file or folder git does not track to add it to `.gitignore` or `.git/info/exclude`), a built-in terminal per project (under the diff, across the bottom of the window, or in a full-height column of its own on the right), and `⌥⌘T` to type the current file path — with the selected line range — into the terminal for your agent.
 - Lay the window out your way: six layouts — the terminal under the diff, across the bottom or in a column on the right, the changes beside or above the diff, or everything on the left in one column. The layout button at the right of the top bar also holds a switch for each part (sidebar, changes, diff, terminal); ⌥-click one to see that part alone, and `⇧⌘F12` shows only the diff.
 
@@ -71,7 +71,8 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 
 **Everything else**
 - Dark, light or system appearance, in DiffCode's own colors, Solarized, Dracula or [a theme of your own](themes/README.md): export one, change the colors, import it. English or Simplified Chinese interface. Your choice of font for code and for the terminal (say, the Nerd Font your prompt draws its icons with), and separate font sizes for code, interface and terminal.
-- A shortcut for everything. Press `⌘/` in the app to see them all.
+- **Java Go to Definition (macOS)**: `⌘`-click symbols in local Java files and working-tree diffs to jump to definitions, and press `⌥⌘←` to navigate back. Powered by [java-analyzer](https://github.com/l0ng-ai/java-analyzer) over stdio LSP, supporting multi-module Maven/Gradle projects and read-only JDK/dependency sources (see [docs/JAVA-NAVIGATION.zh-CN.md](docs/JAVA-NAVIGATION.zh-CN.md)).
+- A shortcut for everything. Press `⌘/` in the app to see them all, or customize, search, record and reset shortcuts in **Settings → Shortcuts** (see [docs/SEARCH-AND-SHORTCUTS.zh-CN.md](docs/SEARCH-AND-SHORTCUTS.zh-CN.md)).
 
 ## Screenshots
 
@@ -139,9 +140,11 @@ To build it yourself: Rust 1.85 or later, pkg-config and the GTK 3 development h
 It takes a couple of minutes:
 
 ```bash
-git clone https://github.com/ihou/DiffCode.git
+git clone https://github.com/Vvictorli/DiffCode.git
 cd DiffCode
 Scripts/build-app.sh --install   # builds DiffCode.app, copies it to /Applications, links the `dif` command
+# Optionally bundle java-analyzer inside Contents/Helpers/java-analyzer:
+JAVA_ANALYZER_BIN=/path/to/java-analyzer Scripts/build-app.sh --install
 ```
 
 You need:
@@ -185,6 +188,8 @@ Editing is in place — plain text for code, the rendered page for Markdown — 
 ## Documentation
 
 - [User guide (简体中文)](docs/GUIDE.zh-CN.md) — every feature in detail, plus measurements and the code layout.
+- [Java Go to Definition (简体中文)](docs/JAVA-NAVIGATION.zh-CN.md) — `java-analyzer` setup, scope, and verification.
+- [Search filtering & custom shortcuts (简体中文)](docs/SEARCH-AND-SHORTCUTS.zh-CN.md) — file mask filters, live IME search, and shortcut customization.
 - [Windows and Linux ports](windows/PORTING.md) — how those versions are built, tested and released.
 - Building the release editions: [`release/macos`](release/macos/README.md) (notarized download with Sparkle) and [`release/appstore`](release/appstore/README.md) (sandboxed Mac App Store edition, not published).
 

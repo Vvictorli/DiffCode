@@ -78,6 +78,7 @@ enum DebugHooks {
     }
 
     private static func perform(_ action: String, store: AppStore) {
+        if DebugSearchHooks.perform(action, store: store) { return }
         let parts = action.split(separator: ":", maxSplits: 1).map(String.init)
         let argument = parts.count > 1 ? parts[1] : ""
         switch parts[0] {
@@ -254,6 +255,21 @@ enum DebugHooks {
             store.viewer.showFind()
         case "scroll": store.viewer.container?.scroll(toY: CGFloat(Double(argument) ?? 0), animated: false)
         case "line": store.viewer.reveal(line: Int(argument) ?? 1)
+        case "cmddefinition":
+            // "cmddefinition:1,32": 按源码行列（从 1 开始）发出真实的 ⌘ 点击事件。
+            let place = argument.split(separator: ",").compactMap { Int($0) }
+            guard place.count == 2, let canvas = store.viewer.container?.canvas, let window = canvas.window else { break }
+            let rect = canvas.viewRect(line: place[0] - 1, from: place[1] - 1, to: place[1])
+            let point = canvas.convert(CGPoint(x: rect.minX + 1, y: rect.midY), to: nil)
+            if let event = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: .command,
+                                              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                window.sendEvent(event)
+            }
+        case "definitionstate":
+            let viewer = store.viewer
+            let place = viewer.container?.canvas.editorLocation() ?? (line: 0, column: 0)
+            FileHandle.standardError.write(Data("definition: path=\(viewer.request?.path ?? "nil") line=\(place.line) column=\(place.column) readonly=\(viewer.editor == nil) history=\(viewer.definitionNavigation.history.count)\n".utf8))
         case "selectlines":
             // "selectlines:3-9" selects whole rows in the right pane.
             let bounds = argument.split(separator: "-").compactMap { Int($0) }
@@ -1114,7 +1130,7 @@ enum DebugHooks {
             backdrop.backgroundColor = NSColor(hex: hex)
             backdrop.isReleasedWhenClosed = false
             backdrop.order(.below, relativeTo: window.windowNumber)
-        case "click", "doubleclick", "altclick", "popclick":
+        case "click", "doubleclick", "altclick", "cmdclick", "popclick":
             // "click:x,y" in window points from the top-left: a real left click, queued as the mouse would queue it.
             // Only reaches a window that is key, which a launched test run is. "doubleclick:x,y" clicks twice;
             // "altclick:x,y" holds ⌥ (a layout switch then shows its part alone, #43); "popclick:x,y" clicks in the
@@ -1129,7 +1145,7 @@ enum DebugHooks {
             // A popover's points count from the top of its whole window, arrow included, as `popshot` draws it.
             let height = parts[0] == "popclick" ? window.frame.height : content.bounds.height
             let location = NSPoint(x: xy[0], y: height - xy[1])
-            let flags: NSEvent.ModifierFlags = parts[0] == "altclick" ? .option : []
+            let flags: NSEvent.ModifierFlags = parts[0] == "altclick" ? .option : (parts[0] == "cmdclick" ? .command : [])
             for count in parts[0] == "doubleclick" ? [1, 2] : [1] {
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     if let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,

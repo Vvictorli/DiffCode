@@ -170,6 +170,8 @@ final class Settings {
     /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; nil
     /// until one is chosen.
     var aiCommand: String?
+    /// API-based AI commit message configuration (provider, endpoint, API key, model, language, style).
+    var aiCommit: AICommitConfig
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -227,6 +229,12 @@ final class Settings {
             editor = ExternalEditor(name: defaults.string(forKey: "editorName") ?? "", command: command)
         }
         aiCommand = defaults.string(forKey: "aiCommand").flatMap { $0.isEmpty ? nil : $0 }
+        if let data = defaults.data(forKey: "aiCommitConfig"),
+           let decoded = try? JSONDecoder().decode(AICommitConfig.self, from: data) {
+            aiCommit = decoded
+        } else {
+            aiCommit = AICommitConfig()
+        }
     }
 
     func save() {
@@ -276,6 +284,9 @@ final class Settings {
         defaults.set(editor?.name, forKey: "editorName")
         defaults.set(editor?.command, forKey: "editorCommand")
         defaults.set(aiCommand, forKey: "aiCommand")  // nil removes the key
+        if let encoded = try? JSONEncoder().encode(aiCommit) {
+            defaults.set(encoded, forKey: "aiCommitConfig")
+        }
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a
         // choice made since in System Settings.
     }

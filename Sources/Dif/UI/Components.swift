@@ -63,17 +63,21 @@ struct SearchField: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String
     var font: NSFont = .systemFont(ofSize: 15)
-    var focusToken: Int
+    var focusToken: Int?
     var onMove: (Int) -> Void = { _ in }
     var onSubmit: () -> Void = {}
     var onCancel: () -> Void = {}
     var onTab: ((Bool) -> Void)?
 
+    @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: SearchField
         var lastToken = Int.min
         /// The field was asked to take the keyboard and has not yet, because it was not in a window then.
         var wantsFocus = false
+        private lazy var composition = SearchCompositionObserver { [weak self] text in
+            if self?.parent.text != text { self?.parent.text = text }
+        }
 
         init(_ parent: SearchField) { self.parent = parent }
 
@@ -83,12 +87,23 @@ struct SearchField: NSViewRepresentable {
             wantsFocus = false
             window.makeFirstResponder(field)
             field.currentEditor()?.selectAll(nil)
+            watchComposition(in: field)
+        }
+
+        func watchComposition(in field: NSTextField) { composition.attach(to: field) }
+
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            if let field = notification.object as? NSTextField { watchComposition(in: field) }
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            controlTextDidChange(notification)
+            composition.detach()
         }
 
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
-            // Letters an input method is still composing (pinyin before a candidate is picked) are not the text yet.
-            if SearchField.isComposing(field) { return }
+            // 搜索可以预览组词文字；updateNSView 仍禁止回写 marked text，避免打断输入法。
             if parent.text != field.stringValue { parent.text = field.stringValue }
         }
 
@@ -118,6 +133,13 @@ struct SearchField: NSViewRepresentable {
     /// it is in one (clicking the search button of the projects did that, and the typing went nowhere).
     final class Field: NSTextField {
         var onWindow: (() -> Void)?
+        var onEditing: (() -> Void)?
+
+        override func becomeFirstResponder() -> Bool {
+            let accepted = super.becomeFirstResponder()
+            DispatchQueue.main.async { [weak self] in self?.onEditing?() }
+            return accepted
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -131,6 +153,9 @@ struct SearchField: NSViewRepresentable {
         field.onWindow = { [weak field, weak coordinator] in
             guard let field, let coordinator else { return }
             DispatchQueue.main.async { coordinator.focusIfWanted(field) }
+        }
+        field.onEditing = { [weak field, weak coordinator] in
+            if let field { coordinator?.watchComposition(in: field) }
         }
         field.isBordered = false
         field.drawsBackground = false
@@ -159,7 +184,7 @@ struct SearchField: NSViewRepresentable {
             if field.stringValue != text { field.stringValue = text }
             if field.font != font { field.font = font }
         }
-        if context.coordinator.lastToken != focusToken {
+        if let focusToken, context.coordinator.lastToken != focusToken {
             context.coordinator.lastToken = focusToken
             context.coordinator.wantsFocus = true
             // Once this update is done; a field not in a window by then takes the keyboard when it gets there.

@@ -70,6 +70,12 @@ enum KeyLabel {
             label += "F\(value - NSF1FunctionKey + 1)"
         } else {
             switch key {
+            case "\u{F702}": label += "←"
+            case "\u{F703}": label += "→"
+            case "\u{F700}": label += "↑"
+            case "\u{F701}": label += "↓"
+            case "\u{7F}": label += "⌫"
+            case "\t": label += "⇥"
             case "\r": label += "↩"
             case " ": label += "Space"
             default: label += key.uppercased()
@@ -81,7 +87,9 @@ enum KeyLabel {
 
 extension AppStore {
     /// Shortcuts mirror Android Studio's default macOS keymap wherever an equivalent action exists.
-    var commands: [AppCommand] {
+    var commands: [AppCommand] { defaultCommands.map { shortcuts.apply($0) } }
+
+    var defaultCommands: [AppCommand] {
         let viewer = self.viewer
         return [
             // File
@@ -180,6 +188,14 @@ extension AppStore {
             },
 
             // Navigate
+            AppCommand(id: "nav.definitionBack", title: L("Back from Definition", "返回定义跳转前的位置"), symbol: "arrow.backward", group: .navigate,
+                       key: "\u{F702}", modifiers: [.command, .option], isEnabled: { !viewer.definitionNavigation.history.isEmpty }) { viewer.goBackFromDefinition() },
+            AppCommand(id: "edit.find", title: L("Find in File", "在当前文件中查找"), symbol: "magnifyingglass", group: .navigate,
+                       key: "f", modifiers: .command) { viewer.showFind() },
+            AppCommand(id: "edit.findNext", title: L("Find Next", "查找下一个"), symbol: "arrow.down", group: .navigate,
+                       key: "g", modifiers: .command) { viewer.stepFind(1) },
+            AppCommand(id: "edit.findPrevious", title: L("Find Previous", "查找上一个"), symbol: "arrow.up", group: .navigate,
+                       key: "g", modifiers: [.command, .shift]) { viewer.stepFind(-1) },
             AppCommand(id: "nav.everywhere", title: L("Search Everywhere", "随处搜索"), symbol: "magnifyingglass", group: .navigate,
                        shortcutLabel: "⇧⇧") { [weak self] in self?.showQuickOpen(.all) },
             AppCommand(id: "nav.file", title: L("Go to File…", "查找文件…"), symbol: "doc.text.magnifyingglass", group: .navigate,
@@ -204,6 +220,10 @@ extension AppStore {
                        key: KeyLabel.function(7), separatorBefore: true) { viewer.stepDifference(1) },
             AppCommand(id: "nav.prevDiff", title: L("Previous Difference", "上一处差异"), symbol: "arrow.up", group: .navigate,
                        key: KeyLabel.function(7), modifiers: .shift) { viewer.stepDifference(-1) },
+            AppCommand(id: "nav.nextChange", title: L("Next Change (Alternate)", "下一处变更（备用）"), symbol: "arrow.down", group: .navigate,
+                       key: "\u{F701}", modifiers: [.control, .option, .shift]) { viewer.stepDifference(1) },
+            AppCommand(id: "nav.prevChange", title: L("Previous Change (Alternate)", "上一处变更（备用）"), symbol: "arrow.up", group: .navigate,
+                       key: "\u{F700}", modifiers: [.control, .option, .shift]) { viewer.stepDifference(-1) },
             // In the IDE these keys mean "next tab" wherever you are; with a terminal focused they walk the terminals.
             AppCommand(id: "nav.nextFile", title: L("Compare Next File", "下一个文件"), symbol: "arrow.right.doc.on.clipboard", group: .navigate,
                        key: "]", modifiers: [.command, .shift]) { [weak self] in
@@ -307,7 +327,8 @@ extension AppStore {
                        key: "t", modifiers: [.command, .option]) { [weak self] in self?.insertReferenceInTerminal() },
             // ⌘K belongs to Commit; with a terminal focused, Commit hands it to the terminal.
             AppCommand(id: "term.clear", title: L("Clear Terminal", "清空终端"), symbol: "clear", group: .terminal,
-                       shortcutLabel: "⌘K", separatorBefore: true) { [weak self] in self?.terminals.clearFocused() },
+                       key: "k", modifiers: .command, separatorBefore: true,
+                       isEnabled: { [weak self] in self?.terminals.focusedID != nil }) { [weak self] in self?.terminals.clearFocused() },
             AppCommand(id: "term.close", title: L("Close Terminal", "关闭终端"), symbol: "xmark.rectangle", group: .terminal) { [weak self] in
                 _ = self?.terminals.closeFocused()
             },

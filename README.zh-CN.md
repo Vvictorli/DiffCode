@@ -51,13 +51,13 @@ AI 写的代码越来越多，同事也在不停地推提交，每天花在看 d
 - 习惯用 git 的暂存区？把「设置 → 提交的内容」选成「暂存区」：列表分成「已暂存」和「未暂存」，勾选就是 `git add`（取消勾选就移出暂存区），diff 里的勾选框可以暂存单处改动或选中的几行，「提交」提交的正是暂存区里的内容——和命令行用的是同一个暂存区。每一步都能 `⌘Z` 撤销。
 - 分支领先或落后于上游时，「本地变更」列表顶部直接写出来（`↑2 待推送  ↓1 待拉取`，以上次获取为准），旁边就是「拉取」和「推送」按钮。
 - 修改上次提交（Amend）、撤销刚才的提交、`⌥⌘K` 提交并推送；Git 钩子照常运行，失败时显示原始输出。
-- 让你自己的 AI 工具写提交说明：点「提交」旁边的 ✨，把这次要提交的内容原样交给它，它的回答填进说明框。提交的右键菜单里「用 … 审查」打开一个终端，让同一个工具审查这次提交。任何从标准输入读提示词、输出回答的命令都行——`claude -p`、`codex exec -`、`gemini`、`llm`，在「设置」里选。DiffCode 本身不保存密钥，也不连接任何服务。
+- **AI 一键生成提交说明**：点「提交」旁边的 ✨，按当前勾选或暂存的改动自动调用大模型 API 生成 Commit Message；在「设置 → AI」中可配置厂商（OpenAI、Anthropic / Claude、Google Gemini、DeepSeek、OpenRouter、Ollama 本地、自定义 OpenAI 兼容接口）、API 地址、API Key、模型、生成语言、提交格式（Conventional Commits / 简洁描述）、自定义提示词，并支持一键测试连接。提交的右键菜单里仍可通过本地 AI 命令在终端审查提交。
 - 回滚整个文件或单处改动、把新文件移到废纸篓，都能 `⌘Z` 撤销。
 
 **所有仓库在一个窗口里**
 - 侧边栏列出所有项目，带分支、领先 / 落后数和变更数；把文件夹拖进来，或者 `dif ~/work/app ~/work/lib`。包含多个仓库的文件夹会作为一个分组留在列表里，组里的改动数合在一起显示。点分组可以在一个列表里看到所有仓库的改动，按仓库分开：看 diff、回滚，写一条提交说明就能提交到各个仓库（每个仓库各一个提交）。点左边的箭头收起。
 - 另一台电脑上的仓库：右键项目列表上方的 **+**（或运行「通过 SSH 添加仓库…」），输入 `me@server:/srv/app`。DiffCode 用你自己的 `ssh`、密钥、agent 和 `~/.ssh/config` 登录（不保存密码），在那台电脑上运行 git：改动、diff、文件树、提交历史和分支都和本地仓库一样，提交、拉取、推送也照常；终端直接打开那个文件夹里的 shell。在 diff 里编辑、回滚文件和单处改动、删除新文件、「添加到 .gitignore」也都可以用，都能用 Ctrl+Z / ⌘Z 撤销；保存前会确认文件没被别人改过，不会覆盖那边刚改的内容。
-- 跨项目搜索：随处搜索（`⇧⇧`）、驼峰模糊匹配的查找文件（`⇧⌘O`，`cvm` → `CartViewModel.kt`）、基于 `git grep` 的在文件中查找（`⇧⌘F`，带预览）。
+- 跨项目搜索：随处搜索（`⇧⇧`）、驼峰模糊匹配的查找文件（`⇧⌘O`，`cvm` → `CartViewModel.kt`）、基于 `git grep` 的在文件中查找（`⇧⌘F`，带预览）；「查找文件」与「在文件中查找」均支持按文件类型过滤（如 `*.java, *.xml`），并支持中文输入法组词实时更新。
 - 为窄栏设计的文件树（也能列出被 Git 忽略的文件，比如 `.env`，用单独的颜色显示，照样能改；未跟踪的文件或文件夹右键就能添加到 `.gitignore` 或 `.git/info/exclude`）、每个项目自己的终端（放在 diff 下方、横跨整个窗口底部，或在右边单独占一整栏）；`⌥⌘T` 把当前文件路径（连同选中的行号）输入终端，直接指给 agent 看。
 - 窗口布局自己挑：六种布局——终端在 diff 下方、横跨底部或单独占右边一栏，变更列表在 diff 右边或上方，或者全部收进左边一栏。顶栏右端的布局按钮里，侧边栏、变更、diff、终端每块都有自己的开关；⌥ 单击只看那一块，`⇧⌘F12` 只看 diff。
 
@@ -70,7 +70,8 @@ AI 写的代码越来越多，同事也在不停地推提交，每天花在看 d
 
 **其他**
 - 深色 / 浅色 / 跟随系统，配色有 DiffCode 默认、Solarized、Dracula，也可以用[自己的主题](themes/README.zh-CN.md)：导出一份，改好颜色再导入；界面语言 跟随系统 / English / 简体中文；代码和终端的字体可以自选（比如提示符画图标用的 Nerd Font），代码、界面、终端字号分别可调。
-- 所有操作都有快捷键，应用内按 `⌘/`（Windows 上是 `Ctrl+/`）查看全部。
+- **Java 定义跳转（macOS）**：在本地 Java 文件与工作区 Diff 中按 `⌘ + 左键` 跳转定义，按 `⌥⌘←` 返回上一位置；基于 [java-analyzer](https://github.com/l0ng-ai/java-analyzer) LSP，支持跨文件、Maven / Gradle 多模块及 JDK / 依赖源码只读查看（详见 [Java 定义跳转说明](docs/JAVA-NAVIGATION.zh-CN.md)）。
+- 所有操作都有快捷键，应用内按 `⌘/`（Windows 上是 `Ctrl+/`）查看全部；macOS 版可在「设置 → 快捷键」中搜索、录制、检测冲突并自定义快捷键，或一键恢复默认（详见 [搜索与快捷键说明](docs/SEARCH-AND-SHORTCUTS.zh-CN.md)）。
 
 ## 截图
 
@@ -138,9 +139,11 @@ DiffCode/install.sh        # 装到当前用户，不需要 root：~/.local/bin 
 大约几分钟：
 
 ```bash
-git clone https://github.com/ihou/DiffCode.git
+git clone https://github.com/Vvictorli/DiffCode.git
 cd DiffCode
 Scripts/build-app.sh --install   # 构建 DiffCode.app，复制到 /Applications，并链接 dif 命令
+# 如需在应用包内附带 java-analyzer：
+JAVA_ANALYZER_BIN=/path/to/java-analyzer Scripts/build-app.sh --install
 ```
 
 需要：
@@ -159,6 +162,8 @@ Scripts/build-app.sh --install   # 构建 DiffCode.app，复制到 /Applications
 ## 文档
 
 - [使用说明](docs/GUIDE.zh-CN.md)：每个功能的细节、全部快捷键、实测数据和代码结构。
+- [Java 定义跳转](docs/JAVA-NAVIGATION.zh-CN.md)：`java-analyzer` 配置、跳转范围与验证方法。
+- [搜索过滤与自定义快捷键](docs/SEARCH-AND-SHORTCUTS.zh-CN.md)：文件类型过滤、输入法实时搜索与快捷键设置说明。
 - [Windows / Linux 移植](windows/PORTING.md)：这两个版本怎么构建、测试和发布。
 - 发布渠道的构建：[`release/macos`](release/macos/README.md)（公证版，Sparkle 自动更新）和 [`release/appstore`](release/appstore/README.md)（沙盒化的 App Store 版，未上架）。
 

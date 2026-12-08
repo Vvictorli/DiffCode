@@ -944,10 +944,10 @@ extension Git {
         if !options.caseSensitive { args.append("-i") }
         if options.wholeWord { args.append("-w") }
         args += ["-e", pattern]
-        let masks = options.fileMask.split(whereSeparator: { $0 == "," || $0 == " " || $0 == ";" }).map(String.init)
+        let masks = FileMask(options.fileMask).gitPatterns
         if !masks.isEmpty {
             args.append("--")
-            args += masks.map { $0.contains("*") || $0.contains("/") ? $0 : "*\($0)*" }
+            args += masks
         }
 
         let state = GrepState()

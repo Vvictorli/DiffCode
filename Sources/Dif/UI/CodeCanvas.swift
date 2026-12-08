@@ -240,6 +240,9 @@ private final class Pane {
 /// height — each pane's offset is derived from one virtual scroll position, which is what
 /// makes the IntelliJ-style curved connectors possible.
 final class CodeCanvasView: NSView {
+    var onDefinition: ((Side, TextPosition) -> Void)?
+    var onDefinitionBack: (() -> Void)?
+    var definitionBackShortcut: (() -> KeyboardBinding)?
     enum Mode { case sideBySide, unified, single }
 
     private struct Dirty: OptionSet {
@@ -2873,6 +2876,23 @@ final class CodeCanvasView: NSView {
         return TextPosition(row: row, column: column(src.side, src.line, sub: sub, x: x))
     }
 
+    /// 返回源文件位置，不能将 unified 的显示行号交给语言服务。
+    func definitionTarget(at point: CGPoint) -> (side: Side, position: TextPosition)? {
+        let pane = pane(at: point)
+        guard textRect(pane).contains(point), foldHit(at: point) == nil,
+              let pos = position(at: point, pane: pane), let src = source(pane: pane, row: pos.row) else { return nil }
+        let scroll = resolveScroll()
+        let y = point.y + (pane == .left ? scroll.left : scroll.right)
+        guard rowAt(pane, y: y) < paneRowCount(pane) else { return nil }
+        let text = rowText(pane: pane, row: pos.row)
+        guard pos.column < text.length else { return nil }
+        let character = text.character(at: pos.column)
+        guard character == 95 || character == 36 || UnicodeScalar(character).map({ CharacterSet.alphanumerics.contains($0) }) == true else {
+            return nil
+        }
+        return (src.side, TextPosition(row: src.line, column: pos.column))
+    }
+
     private func rowText(pane: Side, row: Int) -> NSString {
         guard let doc = document, let src = source(pane: pane, row: row) else { return "" }
         return doc.buffer(src.side).lines[src.line] as NSString
@@ -2943,6 +2963,10 @@ final class CodeCanvasView: NSView {
         }
         let side = pane(at: point)
         guard let pos = position(at: point, pane: side) else { selection = nil; return }
+        if event.modifierFlags.contains(.command), let target = definitionTarget(at: point) {
+            onDefinition?(target.side, target.position)
+            return
+        }
         switch event.clickCount {
         case 2:
             let range = wordRange(in: rowText(pane: side, row: pos.row), at: pos.column)
@@ -3172,6 +3196,11 @@ final class CodeCanvasView: NSView {
     // MARK: Keyboard
 
     override func keyDown(with event: NSEvent) {
+        let back = definitionBackShortcut?() ?? KeyboardBinding(key: "\u{F702}", modifiers: [.command, .option])
+        if back.matches(event) {
+            onDefinitionBack?()
+            return
+        }
         if editor != nil, handleEditingKey(event) { return }
         guard let container else { super.keyDown(with: event); return }
         let lh = codeFont.lineHeight
