@@ -204,6 +204,14 @@ final class LogLayoutTests: XCTestCase {
         // In details too short to leave two files, the message keeps its two lines.
         XCTAssertEqual(LogPanel.messageRoom(panel: 100, fileRows: 40, chosen: 80), LogPanel.leastMessageRoom)
     }
+
+    @MainActor
+    func testHugeCommitMessagesUseTheLazyMessageView() {
+        XCTAssertFalse(LogPanel.usesLazyMessageView("Fix bug\n\nSmall change"))
+        XCTAssertFalse(LogPanel.usesLazyMessageView((1...80).map { "line \($0)" }.joined(separator: "\n")))
+        XCTAssertTrue(LogPanel.usesLazyMessageView((1...81).map { "line \($0)" }.joined(separator: "\n")))
+        XCTAssertTrue(LogPanel.usesLazyMessageView(String(repeating: "a", count: 4_001)))
+    }
 }
 
 final class ShellTests: XCTestCase {
