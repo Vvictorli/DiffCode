@@ -889,7 +889,7 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
             }
-            row(L("Scroll past the end to open the next file", "滚过文件末尾时打开下一个文件")) {
+            row(L("Scroll into the next file", "滚到底时打开下一个文件")) {
                 Picker("", selection: Binding(get: { settings.scrollIntoNextFile }, set: { store.viewer.setScrollIntoNextFile($0) })) {
                     Text(L("Off", "关")).tag(false)
                     Text(L("On", "开")).tag(true)
