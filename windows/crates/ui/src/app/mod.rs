@@ -273,6 +273,8 @@ pub struct App {
     pub is_group_committing: bool,
     /// The AI command writing a commit message (#35), while it runs.
     pub message_generation: Option<ai_actions::MessageGeneration>,
+    /// Commits' messages after their first paragraph, for their cards (#55); None while one is read.
+    pub commit_details: HashMap<String, Option<String>>,
     next_project_id: ProjectId,
     /// The work tree that was selected when DiffCode last quit, until git lists it again.
     awaited_selection: Option<PathBuf>,
@@ -398,6 +400,7 @@ impl App {
             next_project_id: 1,
             awaited_selection: None,
             jobs: Jobs::default(),
+            commit_details: HashMap::new(),
             auto_fetch: Default::default(),
             popup: None,
             sidebar_visible,
@@ -1893,6 +1896,32 @@ impl App {
     }
 
     /// Whether turning the wheel on past the end of a diff moves to the next or previous file (PR #50).
+    /// The card for `commit` of the repository at `root` (#55). The message's body is read in the background the first
+    /// time; until then the card shows the rest.
+    pub fn commit_card(&mut self, root: &Path, commit: &git::Commit) -> crate::widgets::CommitCard {
+        let details = match self.commit_details.get(&commit.hash) {
+            Some(known) => known.clone().unwrap_or_default(),
+            None => {
+                if self.commit_details.len() > 500 {
+                    self.commit_details.clear();
+                }
+                self.commit_details.insert(commit.hash.clone(), None);
+                let (root, hash) = (root.to_path_buf(), commit.hash.clone());
+                let key = hash.clone();
+                self.jobs.spawn(
+                    move || git::message_details(&git::commit_body(&hash, &root)),
+                    move |app: &mut App, details| {
+                        app.commit_details.insert(key, Some(details));
+                    },
+                );
+                String::new()
+            }
+        };
+        let author = if commit.email.is_empty() { commit.author.clone() } else { format!("{} <{}>", commit.author, commit.email) };
+        let when = format!("{} ({})", crate::core::util::date_time_text(commit.date), crate::core::util::relative_text(commit.date));
+        crate::widgets::CommitCard { subject: commit.subject.clone(), details, author, when, hash: commit.hash.clone() }
+    }
+
     pub fn set_scroll_into_next_file(&mut self, on: bool) {
         self.settings.scroll_into_next_file = on;
         self.settings.save();

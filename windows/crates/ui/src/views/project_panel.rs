@@ -10,14 +10,14 @@ use crate::app::edits::{can_delete, can_rollback};
 use crate::app::project::{CompareCounts, Comparison, ProjectId, ProjectTab};
 use crate::app::{ids, App, MenuItem, PlatformRequest};
 use crate::canvas::Inclusion;
-use crate::core::git::{ChangeKind, Commit, FileChange};
+use crate::core::git::{ChangeKind, Commit, FileChange, IndexShare, LogAuthor};
 use crate::core::history::{RefLabel, RefLabelKind};
 use crate::core::history_edits::StashEntry;
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::core::remote::{PullMode, RepoOperation};
 use crate::core::util::{date_time_text, relative_text};
-use crate::geom::{Color, Rect, Size};
+use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
 use crate::input::Key;
 use crate::paint::{Overflow, Weight};
@@ -186,6 +186,8 @@ pub(super) fn draw_change_row(
     clicks: &mut RowClicks,
 ) {
     let t = ui.theme;
+    // Ticking files to commit, not staging them.
+    let ticking = matches!(tick, Some((_, false)));
     let cy = rect.center().y;
     let gap = t.s(5.0);
     let mut x = rect.x + row.depth as f32 * t.s(12.0) + t.s(6.0) + gap;
@@ -285,6 +287,22 @@ pub(super) fn draw_change_row(
                 ui.hline(x, cy, layout.size().w, t.status(Some(ChangeKind::Deleted)).alpha(0.7));
             }
             x += w + gap;
+            // Ticking files to commit: what `git add` put in the index already shows beside the name (#57).
+            if let Some(share) = change.index_share().filter(|_| ticking) {
+                let d = t.s(7.0);
+                if end - x >= d {
+                    let dot = Rect::new(x + t.s(1.0), cy - d / 2.0, d, d);
+                    match share {
+                        IndexShare::All => {
+                            ui.round(dot, d / 2.0, t.added);
+                        }
+                        IndexShare::Part => {
+                            ui.painter.stroke_round_rect(dot.inset(0.75 * t.scale), d / 2.0, 1.5 * t.scale, t.added);
+                        }
+                    }
+                    x += d + t.s(1.0) + gap;
+                }
+            }
             let directory = change.directory();
             if show_directory && !directory.is_empty() && end - x > t.s(16.0) {
                 ui.label_with(Rect::new(x, rect.y, end - x, rect.h), directory, t.font(11.0), t.text3, Align::Left, Overflow::EllipsisMiddle);
@@ -293,13 +311,62 @@ pub(super) fn draw_change_row(
     }
 }
 
-fn row_tip(row: &ChangeRow) -> String {
-    match row.file() {
-        Some(c) => match &c.old_path {
-            Some(old) => format!("{old} → {}", c.path),
-            None => c.path.clone(),
-        },
-        None => String::new(),
+/// How many authors the Log's author menu names (#58); the search field finds the rest.
+const AUTHORS_SHOWN: usize = 30;
+
+/// The Log's author menu (#58): everyone, me, then those who wrote the most of what it lists.
+fn log_author_menu(app: &App, id: ProjectId) -> Vec<MenuItem> {
+    let Some(p) = app.project(id) else { return Vec::new() };
+    let picked = |author: Option<&LogAuthor>| match (author, &p.log_author) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.is_same(b),
+        _ => false,
+    };
+    let pick = |author: Option<LogAuthor>| {
+        move |app: &mut App| {
+            if let Some(p) = app.project_mut(id) {
+                p.filter_log(author);
+            }
+        }
+    };
+    let mut items = vec![MenuItem::new(l("All Authors", "所有作者"), pick(None)).checked(picked(None))];
+    if let Some(me) = &p.me {
+        let label = me.label();
+        items.push(MenuItem::separator());
+        items.push(MenuItem::new(lf!("Me ({label})", "我（{label}）"), pick(Some(me.clone()))).checked(picked(Some(me))));
+    }
+    items.push(MenuItem::separator());
+    if p.log_authors.is_empty() {
+        items.push(MenuItem::new(l("Reading the authors…", "正在读取作者…"), |_| {}).disabled(true));
+    }
+    for author in p.log_authors.iter().take(AUTHORS_SHOWN) {
+        let (label, count) = (author.label(), author.commits);
+        items.push(MenuItem::new(format!("{label}  ·  {count}"), pick(Some(author.clone()))).checked(picked(Some(author))));
+    }
+    if p.log_authors.len() > AUTHORS_SHOWN {
+        let rest = p.log_authors.len() - AUTHORS_SHOWN;
+        items.push(MenuItem::new(lf!("{rest} more: type a name in the search field", "还有 {rest} 位：在搜索框里输入名字"), |_| {}).disabled(true));
+    }
+    items
+}
+
+/// The file's path (or where it was renamed from); ticking files to commit, also how much of it is staged (#57).
+fn row_tip(row: &ChangeRow, ticking: bool) -> String {
+    let Some(c) = row.file() else { return String::new() };
+    let path = match &c.old_path {
+        Some(old) => format!("{old} → {}", c.path),
+        None => c.path.clone(),
+    };
+    match c.index_share().filter(|_| ticking) {
+        Some(share) => format!("{path}\n{}", index_share_tip(share)),
+        None => path,
+    }
+}
+
+pub(super) fn index_share_tip(share: IndexShare) -> String {
+    match share {
+        IndexShare::All => l("Staged", "已暂存（Staged）"),
+        IndexShare::Part => l("Partly staged: the working tree has changed since", "部分已暂存（工作区仍有未暂存的新修改）"),
     }
 }
 
@@ -449,7 +516,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     let result = components::list(ui, vs.list(list_id.with(("changes", id))), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((ticks[i], staging)), &mut clicks);
     });
-    hover_tip(ui, vs, area, row_h, &rows, list_id.with(("changes", id)));
+    hover_tip(ui, vs, area, row_h, &rows, list_id.with(("changes", id)), !staging);
 
     let mut selection_changed = false;
     if let Some(p) = app.project_mut(id) {
@@ -540,7 +607,8 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
 }
 
 /// A tooltip for the row under the pointer (the file's path, or where it was renamed from).
-pub(super) fn hover_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, row_h: f32, rows: &[ChangeRow], memory: Id) {
+/// `ticking`: the list ticks files to commit, so a staged file says so.
+pub(super) fn hover_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, row_h: f32, rows: &[ChangeRow], memory: Id, ticking: bool) {
     let m = ui.mouse();
     if !area.contains(m) {
         return;
@@ -552,7 +620,7 @@ pub(super) fn hover_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, row_h: f32,
         return;
     }
     let Some(row) = rows.get(i as usize) else { return };
-    let tip = row_tip(row);
+    let tip = row_tip(row, ticking);
     if tip.is_empty() {
         return;
     }
@@ -1059,7 +1127,7 @@ fn comparison_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, flat, None, &mut clicks);
     });
-    hover_tip(ui, vs, area, row_h, &rows, memory);
+    hover_tip(ui, vs, area, row_h, &rows, memory, false);
     let mut changed = false;
     if let Some(p) = app.project_mut(id) {
         if let Some(sel) = result.select.clone() {
@@ -1172,10 +1240,19 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
         }
     }
 
-    // The search field and the all-branches toggle.
+    // The search field, the author menu (#58) and the all-branches toggle.
     let top = area.take_top(t.s(36.0));
     let b = Rect::new(top.right() - t.s(6.0) - t.s(26.0), top.y + t.s(9.0), t.s(26.0), t.s(24.0));
-    let field = Rect::new(top.x + t.s(8.0), top.y + t.s(8.0), b.x - t.s(4.0) - top.x - t.s(8.0), t.s(26.0));
+    let who = Rect::new(b.x - t.s(2.0) - t.s(26.0), b.y, t.s(26.0), t.s(24.0));
+    let field = Rect::new(top.x + t.s(8.0), top.y + t.s(8.0), who.x - t.s(4.0) - top.x - t.s(8.0), t.s(26.0));
+    if let Some(p) = app.project_mut(id) {
+        p.load_log_authors();
+    }
+    let picked = app.project(id).is_some_and(|p| p.log_author.is_some());
+    if icon_button(ui, Id::new("log-author"), who, Icon::Person, &l("Filter by author", "按作者筛选"), true, picked).clicked {
+        let items = log_author_menu(app, id);
+        app.open_menu(Point::new(who.x, who.bottom() + t.s(2.0)), items);
+    }
     let all = app.project(id).is_some_and(|p| p.log_all_branches);
     if icon_button(ui, Id::new("log-all"), b, Icon::Branch, &l("Show all branches", "显示所有分支"), true, all).clicked {
         if let Some(p) = app.project_mut(id) {
@@ -1247,6 +1324,20 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
         }
     }
     let Some(p) = app.project(id) else { return };
+    if let Some(author) = p.log_author.clone() {
+        // The Log lists one author's commits (#58); ✕ lists everyone's again.
+        let chip = area.take_top(t.s(28.0));
+        let label = author.label().to_string();
+        let text = if p.me.as_ref().is_some_and(|me| me.is_same(&author)) { l("Author: me", "作者：我") } else { lf!("Author: {label}", "作者：{label}") };
+        let tip = if author.email.is_empty() { author.name.clone() } else { format!("{} <{}>", author.name, author.email) };
+        if filter_chip(ui, Id::new("author-chip"), chip, Icon::Person, &text, &tip, &l("All authors", "所有作者")) {
+            if let Some(p) = app.project_mut(id) {
+                p.filter_log(None);
+            }
+            return;
+        }
+    }
+    let Some(p) = app.project(id) else { return };
     if let Some(label) = p.log_ref_label() {
         // The Log lists a branch picked in the Git graph; ✕ goes back to the current branch.
         let chip = area.take_top(t.s(28.0));
@@ -1306,6 +1397,14 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
     let result = components::list(ui, vs.list(list_id.with(("log", id))), view, |ui, i, r, _, _| {
         commit_row(ui, &commits[i], r);
     });
+    // The whole message, who and when, on a card (#55).
+    if let Some((i, rect)) = super::git_graph::hovered_row(ui, vs, area, list_id.with(("log", id)), commits.len(), row_h) {
+        let row = list_id.with(("row", &commits[i].hash));
+        let response = crate::ui::Response { id: row, rect, hovered: ui.is_hovered(row), ..Default::default() };
+        if let Some(root) = app.project(id).map(|p| p.url.clone()) {
+            ui.commit_card(&response, || app.commit_card(&root, &commits[i]));
+        }
+    }
     let mut changed = false;
     if let Some(p) = app.project_mut(id) {
         if let Some(set) = result.multi.clone() {

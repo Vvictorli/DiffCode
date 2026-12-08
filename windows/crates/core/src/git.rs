@@ -739,6 +739,15 @@ pub enum Stage {
     Unstaged,
 }
 
+/// How much of a change in the usual list the index holds already (#57).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IndexShare {
+    /// All of it: `git add` took the file as it is.
+    All,
+    /// Some: staged, then changed again in the working tree.
+    Part,
+}
+
 impl FileChange {
     pub fn new(path: impl Into<String>, old_path: Option<String>, kind: ChangeKind) -> Self {
         FileChange {
@@ -757,6 +766,15 @@ impl FileChange {
 
     pub fn is_staged(&self) -> bool {
         self.stage == Some(Stage::Staged)
+    }
+
+    /// None when nothing of it is staged, and for new and conflicted files, which the index cannot hold in part.
+    pub fn index_share(&self) -> Option<IndexShare> {
+        let unstageable = matches!(self.kind, ChangeKind::Untracked | ChangeKind::Conflicted);
+        if self.stage.is_some() || unstageable || self.index_state == ' ' || self.index_state == '?' {
+            return None;
+        }
+        Some(if self.worktree_state == ' ' { IndexShare::All } else { IndexShare::Part })
     }
 
     /// The two columns of a status entry, "." standing for no change, and the index's blob of it.
@@ -1117,6 +1135,89 @@ impl Commit {
     }
 }
 
+/// Someone whose commits the Log can list on their own (#58).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LogAuthor {
+    pub name: String,
+    pub email: String,
+    /// How many of the commits the Log lists are theirs, for the order of the menu.
+    pub commits: usize,
+}
+
+impl LogAuthor {
+    /// What `git log --author` matches with `--fixed-strings`: the address in its brackets, or, without one, the name
+    /// and the bracket after it.
+    pub fn pattern(&self) -> String {
+        if self.email.is_empty() {
+            format!("{} <", self.name)
+        } else {
+            format!("<{}>", self.email)
+        }
+    }
+
+    /// The arguments that list only their commits.
+    pub fn log_arguments(&self) -> Vec<String> {
+        vec!["--fixed-strings".into(), format!("--author={}", self.pattern())]
+    }
+
+    /// The same person: the same address, or the same name where one has no address.
+    pub fn is_same(&self, other: &LogAuthor) -> bool {
+        if self.email.is_empty() || other.email.is_empty() {
+            self.name == other.name
+        } else {
+            self.email.eq_ignore_ascii_case(&other.email)
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        if self.name.is_empty() {
+            &self.email
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// Who wrote the commits `scope` lists (HEAD's when it is empty), most commits first.
+pub fn log_authors(dir: &Path, scope: &[String]) -> Vec<LogAuthor> {
+    let mut args: Vec<String> = vec!["shortlog".into(), "-sne".into()];
+    // Without a revision, `git shortlog` would read a log from its input.
+    if scope.is_empty() {
+        args.push("HEAD".into());
+    } else {
+        args.extend(scope.iter().cloned());
+    }
+    args.push("--".into());
+    run_string(dir, args).map(|text| parse_shortlog(&text)).unwrap_or_default()
+}
+
+/// Parses `git shortlog -sne`: "   12\tName <address>" per author.
+pub fn parse_shortlog(text: &str) -> Vec<LogAuthor> {
+    let mut authors: Vec<LogAuthor> = text
+        .lines()
+        .filter_map(|line| {
+            let (count, who) = line.split_once('\t')?;
+            let commits = count.trim().parse().ok()?;
+            let who = who.trim();
+            match who.strip_suffix('>').and_then(|w| w.rsplit_once('<')) {
+                Some((name, email)) => Some(LogAuthor { name: name.trim().to_string(), email: email.to_string(), commits }),
+                None => Some(LogAuthor { name: who.to_string(), email: String::new(), commits }),
+            }
+        })
+        .collect();
+    authors.sort_by_key(|a| std::cmp::Reverse(a.commits));
+    authors
+}
+
+/// Whom commits here are made as (`user.name`, `user.email`); None when neither is set.
+pub fn identity(dir: &Path) -> Option<LogAuthor> {
+    let read = |key: &str| {
+        cmd(dir, ["config", key]).ok(&[0, 1]).run().map(|out| String::from_utf8_lossy(&out).trim().to_string()).unwrap_or_default()
+    };
+    let (name, email) = (read("user.name"), read("user.email"));
+    (!name.is_empty() || !email.is_empty()).then_some(LogAuthor { name, email, commits: 0 })
+}
+
 /// One commit's fields, separated by 0x1f; `LOG_FORMAT` ends each record with 0x1e.
 pub const LOG_FIELDS: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s";
 pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1e";
@@ -1135,12 +1236,13 @@ pub fn log(
     } else {
         reference.map(|r| vec![r.to_string()]).unwrap_or_default()
     };
-    log_scope(dir, skip, limit, query, &scope)
+    log_scope(dir, skip, limit, query, &scope, None)
 }
 
 /// The Log of `scope`: nothing for HEAD, `--all`, a full ref name, or a range such as `["HEAD", "^refs/heads/main"]`
-/// (#37). None of these can be read as another option.
-pub fn log_scope(dir: &Path, skip: usize, limit: usize, query: &str, scope: &[String]) -> Result<Vec<Commit>> {
+/// (#37). None of these can be read as another option. `author` lists only their commits (#58).
+pub fn log_scope(dir: &Path, skip: usize, limit: usize, query: &str, scope: &[String], author: Option<&LogAuthor>) -> Result<Vec<Commit>> {
+    let by_whom = author.map(LogAuthor::log_arguments).unwrap_or_default();
     let mut args: Vec<String> = vec![
         "log".into(),
         format!("--format={LOG_FORMAT}"),
@@ -1149,6 +1251,7 @@ pub fn log_scope(dir: &Path, skip: usize, limit: usize, query: &str, scope: &[St
         format!("--max-count={limit}"),
         "--date-order".into(),
     ];
+    args.extend(by_whom.iter().cloned());
     args.extend(scope.iter().cloned());
     let q = query.trim();
     if !q.is_empty() {
@@ -1160,7 +1263,10 @@ pub fn log_scope(dir: &Path, skip: usize, limit: usize, query: &str, scope: &[St
     if !q.is_empty() && skip == 0 {
         // A query that looks like a hash should also find that commit; author matches are merged in too.
         if q.len() >= 4 && q.chars().all(|c| c.is_ascii_hexdigit()) {
-            if let Ok(hit) = run(dir, ["log", "-1", &format!("--format={LOG_FORMAT}"), "--decorate=full", q]) {
+            let mut lookup: Vec<String> = vec!["log".into(), "-1".into(), format!("--format={LOG_FORMAT}"), "--decorate=full".into()];
+            lookup.extend(by_whom.iter().cloned());
+            lookup.push(q.to_string());
+            if let Ok(hit) = run(dir, lookup) {
                 let direct = parse_log(&hit);
                 commits.retain(|c| !direct.iter().any(|d| d.hash == c.hash));
                 let mut merged = direct;
@@ -1177,7 +1283,8 @@ pub fn log_scope(dir: &Path, skip: usize, limit: usize, query: &str, scope: &[St
             format!("--author={q}"),
         ];
         author_args.extend(scope.iter().cloned());
-        if let Ok(by_author) = run(dir, author_args) {
+        // With an author picked, the query looks in their messages only.
+        if let Some(Ok(by_author)) = author.is_none().then(|| run(dir, author_args)) {
             let seen: HashSet<String> = commits.iter().map(|c| c.hash.clone()).collect();
             commits.extend(parse_log(&by_author).into_iter().filter(|c| !seen.contains(&c.hash)));
             commits.sort_by_key(|c| std::cmp::Reverse(c.date));
@@ -1223,6 +1330,16 @@ pub fn parse_commit(record: &[u8]) -> Option<Commit> {
 
 pub fn commit_body(hash: &str, dir: &Path) -> String {
     run_string(dir, ["log", "-1", "--format=%B", hash]).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+/// What follows a message's first paragraph, which the subject already is (#55).
+pub fn message_details(message: &str) -> String {
+    let text = message.replace("\r\n", "\n");
+    let text = text.trim();
+    match text.find("\n\n") {
+        Some(gap) => text[gap + 2..].trim().to_string(),
+        None => String::new(),
+    }
 }
 
 /// Files touched by a commit, compared against its first parent (or the empty tree for a root commit).
@@ -1465,7 +1582,7 @@ mod tests {
         let dir = forked();
         let subjects = |scope: &[&str], query: &str| -> Vec<String> {
             let scope: Vec<String> = scope.iter().map(|s| s.to_string()).collect();
-            log_scope(dir.path(), 0, 50, query, &scope).unwrap().into_iter().map(|c| c.subject).collect()
+            log_scope(dir.path(), 0, 50, query, &scope, None).unwrap().into_iter().map(|c| c.subject).collect()
         };
         assert_eq!(subjects(&["HEAD", "^refs/heads/main"], ""), ["Polish login", "Add login"]);
         assert_eq!(subjects(&["refs/heads/main", "^HEAD"], ""), ["Fix crash", "Add billing"]);
@@ -1624,5 +1741,93 @@ u UU N... 100644 100644 100644 100644 a b c conflict.txt\0\
         assert_eq!(line_count_of(b"a\nb"), 2);
         assert_eq!(line_count_of(b"a\nb\n"), 2);
         assert_eq!(line_count_of(b""), 0);
+    }
+
+    #[test]
+    fn shortlog_is_read_most_commits_first() {
+        let authors = parse_shortlog("     3\tAda Lovelace <ada@example.com>\n     5\tTest Author <test@example.com>\n     1\tNo Address\n");
+        let names: Vec<&str> = authors.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Test Author", "Ada Lovelace", "No Address"]);
+        assert_eq!(authors.iter().map(|a| a.commits).collect::<Vec<_>>(), [5, 3, 1]);
+        assert_eq!(authors[1].email, "ada@example.com");
+        assert_eq!(authors[2].email, "");
+    }
+
+    #[test]
+    fn an_author_is_matched_by_address_or_by_name() {
+        let ada = LogAuthor { name: "Ada Lovelace".into(), email: "ada@example.com".into(), commits: 0 };
+        assert_eq!(ada.pattern(), "<ada@example.com>");
+        assert_eq!(ada.log_arguments(), ["--fixed-strings", "--author=<ada@example.com>"]);
+        assert_eq!(LogAuthor { name: "No Address".into(), ..Default::default() }.pattern(), "No Address <");
+        assert!(ada.is_same(&LogAuthor { name: "Ada L.".into(), email: "ADA@example.com".into(), commits: 0 }));
+        assert!(!ada.is_same(&LogAuthor { name: "Ada Lovelace".into(), email: "ada@example.org".into(), commits: 0 }));
+    }
+
+    #[test]
+    fn the_log_lists_one_authors_commits_and_searches_only_those() {
+        if !is_available() {
+            return;
+        }
+        use crate::working_tree::tests::{repo, sh};
+        let dir = repo();
+        let root = dir.path();
+        let mut text = String::new();
+        let mut commit = |message: &str, author: Option<&str>| {
+            text.push_str(message);
+            text.push('\n');
+            std::fs::write(root.join("notes.txt"), &text).unwrap();
+            sh(root, &["add", "-A"]);
+            let by = author.map(|a| format!("--author={a}"));
+            let mut args = vec!["commit", "-q", "-m", message];
+            if let Some(by) = &by {
+                args.push(by);
+            }
+            sh(root, &args);
+        };
+        commit("Start the notes", None);
+        commit("Add a reading list", Some("Ada Lovelace <ada@example.com>"));
+        commit("Fix the reading list", Some("Ada Lovelace <ada@example.com>"));
+        commit("Fix the sync", Some("Grace Hopper <grace@example.com>"));
+
+        let authors = log_authors(root, &[]);
+        let names: Vec<&str> = authors.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Ada Lovelace", "Grace Hopper", "t"]);
+        let me = identity(root).unwrap();
+        assert_eq!(me.email, "t@example.com");
+        let subjects = |query: &str, author: &LogAuthor| -> Vec<String> {
+            log_scope(root, 0, 50, query, &[], Some(author)).unwrap().into_iter().map(|c| c.subject).collect()
+        };
+        assert_eq!(subjects("", &authors[0]), ["Fix the reading list", "Add a reading list"]);
+        // A search with an author picked looks in their commits only, and no longer adds other authors' by name.
+        assert_eq!(subjects("fix", &authors[0]), ["Fix the reading list"]);
+        assert!(subjects("Grace", &authors[0]).is_empty());
+        assert_eq!(subjects("", &me), ["Start the notes"]);
+    }
+
+    #[test]
+    fn a_cards_details_are_the_message_after_its_first_paragraph() {
+        assert_eq!(message_details("Subject only\n"), "");
+        assert_eq!(message_details("Subject\n\nFirst line\n\n- a point\n"), "First line\n\n- a point");
+        assert_eq!(message_details("Subject\r\n\r\nWindows lines\r\n"), "Windows lines");
+    }
+
+    #[test]
+    fn only_what_the_index_holds_is_marked() {
+        let change = |kind: ChangeKind, x: char, y: char| {
+            let mut c = FileChange::new("a.txt", None, kind);
+            c.index_state = x;
+            c.worktree_state = y;
+            c
+        };
+        assert_eq!(change(ChangeKind::Modified, 'M', ' ').index_share(), Some(IndexShare::All));
+        assert_eq!(change(ChangeKind::Added, 'A', ' ').index_share(), Some(IndexShare::All));
+        assert_eq!(change(ChangeKind::Modified, 'M', 'M').index_share(), Some(IndexShare::Part));
+        assert_eq!(change(ChangeKind::Modified, ' ', 'M').index_share(), None);
+        assert_eq!(change(ChangeKind::Untracked, '?', '?').index_share(), None);
+        assert_eq!(change(ChangeKind::Conflicted, 'U', 'U').index_share(), None);
+        // The staging-area mode's halves have a list of their own.
+        let mut staged = change(ChangeKind::Modified, 'M', ' ');
+        staged.stage = Some(Stage::Staged);
+        assert_eq!(staged.index_share(), None);
     }
 }

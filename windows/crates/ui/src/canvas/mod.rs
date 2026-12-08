@@ -2183,7 +2183,7 @@ impl CodeCanvas {
             if ui.theme.strong_scrollbars {
                 ui.round(thumb.offset(o.x, o.y), 2.0, Theme::strong_thumb(c.ruler_thumb, hot));
             } else {
-                ui.round(thumb.offset(o.x, o.y), 3.0, c.ruler_thumb.alpha(if hot { 1.6 } else { 0.8 }));
+                ui.round(thumb.offset(o.x, o.y), 3.0, c.ruler_thumb.with_alpha((c.ruler_thumb.a * if hot { 2.2 } else { 1.4 }).min(1.0)));
             }
         }
     }

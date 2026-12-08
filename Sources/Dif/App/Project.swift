@@ -171,6 +171,13 @@ final class Project: Identifiable {
     var logRef: String?
     /// The commits one side of a comparison has and the other does not (#37), listed instead of HEAD's history.
     var logRange: LogRange?
+    /// The author whose commits alone the Log lists (#58); nil for everyone's.
+    var logAuthor: LogAuthor?
+    /// Who wrote what the Log lists, most commits first, for the author menu, and whom commits here are made as.
+    var logAuthors: [LogAuthor] = []
+    var me: LogAuthor?
+    /// What `logAuthors` was read for: the Log's scope at a HEAD.
+    @ObservationIgnored private var logAuthorsKey: String?
     /// Commits only on each side of the comparison (#37): the newer side (HEAD, or the later commit) and the side
     /// compared with. nil until counted, and for a stash.
     var compareCounts: CompareCounts?
@@ -482,7 +489,7 @@ final class Project: Identifiable {
         logTask?.cancel()
         isLoadingLog = true
         let skip = reset ? 0 : commits.count
-        let query = logQuery, scope = logScope, history = self.history
+        let query = logQuery, scope = logScope, history = self.history, author = logAuthor
         let limit = max(Self.logPageSize, atLeast)
         let knowsPaths = !historyPaths.isEmpty
         logTask = Task { @MainActor [weak self] in
@@ -492,7 +499,7 @@ final class Project: Identifiable {
             if let history {
                 if let lines = history.lines {
                     async let commits = Git.lineHistory(history.path, lines: lines, rev: history.rev, in: self.url,
-                                                        skip: skip, limit: limit, query: query)
+                                                        skip: skip, limit: limit, query: query, author: author)
                     // `git log -L` cannot name the file in each commit; the file's own history can.
                     if reset || !knowsPaths {
                         paths = (try? await Git.fileHistory(history.path, in: self.url, skip: 0, limit: 5000, scope: [history.rev]))?.paths ?? [:]
@@ -501,12 +508,12 @@ final class Project: Identifiable {
                 } else {
                     // From the commit asked for (a file deleted since, say), otherwise from what the Log lists.
                     let result = try? await Git.fileHistory(history.path, in: self.url, skip: skip, limit: limit, query: query,
-                                                            scope: history.rev != "HEAD" ? [history.rev] : scope)
+                                                            scope: (author?.logArguments ?? []) + (history.rev != "HEAD" ? [history.rev] : scope))
                     page = result?.commits ?? []
                     paths = result?.paths ?? [:]
                 }
             } else {
-                page = (try? await Git.log(in: self.url, skip: skip, limit: limit, query: query, scope: scope)) ?? []
+                page = (try? await Git.log(in: self.url, skip: skip, limit: limit, query: query, scope: scope, author: author)) ?? []
             }
             if Task.isCancelled { return }
             if reset { self.historyPaths = paths } else { self.historyPaths.merge(paths) { old, _ in old } }
@@ -523,6 +530,29 @@ final class Project: Identifiable {
             }
             completion?()
         }
+    }
+
+    /// Reads who wrote what the Log lists, for its author menu (#58), unless that is known for this scope and HEAD.
+    func loadLogAuthors() {
+        let scope = logScope
+        let key = scope.joined(separator: " ") + "@" + (status.headOID ?? "-")
+        guard key != logAuthorsKey else { return }
+        logAuthorsKey = key
+        Task { @MainActor [weak self, url] in
+            async let authors = Git.logAuthors(in: url, scope: scope)
+            async let identity = Git.identity(in: url)
+            let (list, me) = await (authors, identity)
+            guard let self, self.logAuthorsKey == key else { return }
+            self.logAuthors = list
+            self.me = me
+        }
+    }
+
+    /// Lists only `author`'s commits in the Log (#58), or everyone's.
+    func filterLog(by author: LogAuthor?) {
+        guard author != logAuthor else { return }
+        logAuthor = author
+        loadLog(reset: true)
     }
 
     /// Loads the file list of the selected commit. `completion` runs once the list is in place.

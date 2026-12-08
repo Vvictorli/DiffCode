@@ -160,10 +160,11 @@ extension Git {
     /// - Parameters:
     ///   - lines: 1-based, in the file as `rev` has it; `path` is its path there.
     static func lineHistory(_ path: String, lines: ClosedRange<Int>, rev: String, in dir: URL, skip: Int, limit: Int,
-                            query: String = "") async throws -> [Commit] {
+                            query: String = "", author: LogAuthor? = nil) async throws -> [Commit] {
         var args = ["log", "--format=\(logFormat)", "--decorate=full", "--skip=\(skip)", "--max-count=\(limit)", "-s",
                     "-L\(lines.lowerBound),\(lines.upperBound):\(path)"]
         args += grepArguments(query)
+        args += author?.logArguments ?? []
         // A hash or HEAD, never something that reads as an option.
         args.append(rev)
         return parseLog(try await run(args, in: dir, okStatuses: [0, 128]))

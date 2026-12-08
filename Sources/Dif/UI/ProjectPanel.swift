@@ -859,6 +859,10 @@ struct ChangeRowView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .layoutPriority(1)
+                // Ticking files to commit: what `git add` put in the index already shows beside the name (#57).
+                if inclusion != nil, !staging, let share = change.indexShare {
+                    IndexShareDot(share: share)
+                }
                 if showDirectory, !change.directory.isEmpty {
                     Text(change.directory).font(.ui(size: 11)).foregroundStyle(Color.difText3).lineLimit(1).truncationMode(.head)
                 }
@@ -876,8 +880,9 @@ struct ChangeRowView: View {
 
     private var helpText: String {
         guard let change = row.file else { return "" }
-        if let old = change.oldPath { return "\(old) → \(change.path)" }
-        return change.path
+        let path = change.oldPath.map { "\($0) → \(change.path)" } ?? change.path
+        guard inclusion != nil, !staging, let share = change.indexShare else { return path }
+        return path + "\n" + IndexShareDot.help(share)
     }
 
     @ViewBuilder
@@ -895,6 +900,83 @@ struct ChangeRowView: View {
             .frame(width: UI.s(12), height: UI.s(16))
             .contentShape(Rectangle())
             .onTapGesture(perform: onToggle)
+    }
+}
+
+/// The Log's author menu (#58): everyone, me, then those who wrote the most of what it lists.
+enum LogAuthorMenu {
+    /// How many authors the menu names; the search field finds the rest.
+    static let shown = 30
+
+    @MainActor static func menu(for project: Project) -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ author: LogAuthor?) {
+            let item = ClosureMenuItem(title) { project.filterLog(by: author) }
+            let picked = switch (author, project.logAuthor) {
+            case (nil, nil): true
+            case let (a?, b?): a.isSame(as: b)
+            default: false
+            }
+            item.state = picked ? .on : .off
+            menu.addItem(item)
+        }
+        add(L("All Authors", "所有作者"), nil)
+        if let me = project.me {
+            menu.addItem(.separator())
+            add(L("Me (\(me.label))", "我（\(me.label)）"), me)
+        }
+        let authors = project.logAuthors
+        if !authors.isEmpty {
+            menu.addItem(.separator())
+            for author in authors.prefix(shown) {
+                add("\(author.label)  ·  \(author.commits)", author)
+            }
+            if authors.count > shown {
+                let rest = authors.count - shown
+                let more = NSMenuItem(title: L("\(rest) more: type a name in the search field", "还有 \(rest) 位：在搜索框里输入名字"), action: nil, keyEquivalent: "")
+                more.isEnabled = false
+                menu.addItem(more)
+            }
+        } else {
+            let wait = NSMenuItem(title: L("Reading the authors…", "正在读取作者…"), action: nil, keyEquivalent: "")
+            wait.isEnabled = false
+            menu.addItem(.separator())
+            menu.addItem(wait)
+        }
+        return menu
+    }
+}
+
+/// Opens `menu` at the pointer, for a button that offers a choice.
+@MainActor func popUpAtPointer(_ menu: NSMenu) {
+    guard let window = NSApp.keyWindow ?? NSApp.mainWindow, let view = window.contentView else { return }
+    let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+    menu.popUp(positioning: nil, at: point, in: view)
+}
+
+/// Beside a file's name in the commit list: filled when the index holds all of its change, a ring when only some (#57).
+struct IndexShareDot: View {
+    var share: FileChange.IndexShare
+
+    static func help(_ share: FileChange.IndexShare) -> String {
+        switch share {
+        case .all: L("Staged", "已暂存（Staged）")
+        case .part: L("Partly staged: the working tree has changed since", "部分已暂存（工作区仍有未暂存的新修改）")
+        }
+    }
+
+    var body: some View {
+        let size = UI.s(7)
+        Group {
+            switch share {
+            case .all: Circle().fill(Color.difAdded)
+            case .part: Circle().strokeBorder(Color.difAdded, lineWidth: 1.5 * UI.scale)
+            }
+        }
+        .frame(width: size, height: size)
+        .padding(.leading, 1)
+        .help(Self.help(share))
+        .accessibilityLabel(Self.help(share))
     }
 }
 
@@ -932,6 +1014,14 @@ struct LogPanel: View {
                     project.logQuery = value
                     scheduleSearch()
                 }), placeholder: L("Search message, author or hash", "搜索提交信息、作者或哈希"))
+                IconButton(symbol: project.logAuthor == nil ? "person" : "person.fill", help: L("Filter by author", "按作者筛选"),
+                           isActive: project.logAuthor != nil, size: 11.5) {
+                    popUpAtPointer(LogAuthorMenu.menu(for: project))
+                }
+                .padding(.top, 6)
+                .onAppear { project.loadLogAuthors() }
+                .onChange(of: project.logScope) { project.loadLogAuthors() }
+                .onChange(of: project.status.headOID) { project.loadLogAuthors() }
                 IconButton(symbol: "arrow.triangle.branch", help: L("Show all branches", "显示所有分支"),
                            isActive: project.logAllBranches, size: 11.5) {
                     project.logAllBranches.toggle()
@@ -950,6 +1040,13 @@ struct LogPanel: View {
             }
             if let range = project.logRange {
                 ComparisonCommitsBar(range: range, project: project)
+            }
+            if let author = project.logAuthor {
+                // The Log lists one author's commits (#58); ✕ lists everyone's again.
+                let isMe = project.me.map(author.isSame) ?? false
+                FilterChip(symbol: "person", text: isMe ? L("Author: me", "作者：我") : L("Author: \(author.label)", "作者：\(author.label)"),
+                           help: author.email.isEmpty ? author.name : "\(author.name) <\(author.email)>",
+                           clearHelp: L("All authors", "所有作者")) { project.filterLog(by: nil) }
             }
             if let label = project.logRefLabel {
                 // The Log lists a branch picked in the Git graph; ✕ goes back to the current branch.
@@ -1092,6 +1189,7 @@ struct LogPanel: View {
                      onLastRowAppear: { if project.hasMoreCommits { project.loadLog(reset: false) } },
                      menu: { commit in store.logCommitMenu(commit, in: project) }) { commit, _, _ in
             CommitRowView(commit: commit)
+                .onHover { CommitHoverCard.shared.hover(commit, in: project.url, inside: $0) }
         }
     }
 

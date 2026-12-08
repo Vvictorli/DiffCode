@@ -378,7 +378,8 @@ private struct GraphRowView: View {
                 }
             }
         }
-        .help("\(commit.subject)\n\(commit.author) · \(commit.date.formatted(date: .abbreviated, time: .shortened)) · \(commit.shortHash)")
+        // The whole message, who and when, on a card (#55).
+        .onHover { CommitHoverCard.shared.hover(commit, in: model.repositoryURL, inside: $0) }
     }
 }
 

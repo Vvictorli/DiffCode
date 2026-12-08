@@ -104,6 +104,8 @@ pub struct UiState {
     clip: Vec<Rect>,
     layer: u8,
     tooltip: Option<(String, Rect)>,
+    /// A commit's card (#55), and the row it is for.
+    card: Option<(crate::widgets::CommitCard, Rect)>,
     // Output for the shell.
     pub cursor: CursorIcon,
     pub ime_area: Option<Rect>,
@@ -139,6 +141,7 @@ impl Default for UiState {
             clip: Vec::new(),
             layer: layer::BASE,
             tooltip: None,
+            card: None,
             cursor: CursorIcon::Arrow,
             ime_area: None,
             ime_reset: false,
@@ -245,6 +248,7 @@ impl<'a> Ui<'a> {
         st.repaint_after = None;
         st.repaint_now = false;
         st.tooltip = None;
+        st.card = None;
         st.clip.clear();
         st.layer = layer::BASE;
         st.text_input_prev = st.text_input.take();
@@ -253,7 +257,9 @@ impl<'a> Ui<'a> {
 
     /// Ends the frame: tooltips on top, and the bookkeeping for the next one.
     pub fn finish(mut self) {
-        if let Some((text, anchor)) = self.st.tooltip.take() {
+        if let Some((card, anchor)) = self.st.card.take() {
+            crate::widgets::draw_commit_card(&mut self, &card, anchor);
+        } else if let Some((text, anchor)) = self.st.tooltip.take() {
             crate::widgets::draw_tooltip(&mut self, &text, anchor);
         }
         if matches!(self.event, Some(Event::MouseUp { button: MouseButton::Left, .. })) || !self.st.buttons[0] {
@@ -465,6 +471,27 @@ impl<'a> Ui<'a> {
             Some(t) if t >= DELAY => self.st.tooltip = Some((text.to_string(), response.rect)),
             Some(t) => self.repaint_after(DELAY - t),
             None => {}
+        }
+    }
+
+    /// Shows a commit's card (#55) for a row the mouse has rested on, below the row at the pointer. True once it shows,
+    /// so the caller knows to read what the card needs.
+    pub fn commit_card(&mut self, response: &Response, card: impl FnOnce() -> crate::widgets::CommitCard) -> bool {
+        const DELAY: Duration = Duration::from_millis(500);
+        if !response.hovered || self.st.buttons[0] {
+            return false;
+        }
+        match self.hover_time(response.id) {
+            Some(t) if t >= DELAY => {
+                let at = Rect::new(self.mouse().x, response.rect.y, 0.0, response.rect.h);
+                self.st.card = Some((card(), at));
+                true
+            }
+            Some(t) => {
+                self.repaint_after(DELAY - t);
+                false
+            }
+            None => false,
         }
     }
 

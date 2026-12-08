@@ -195,7 +195,9 @@ pub fn parse_file_history(data: &[u8]) -> (Vec<Commit>, HashMap<String, String>)
 }
 
 /// Commits that changed some lines of a file (`git log -L`), newest first.
-/// `lines` are 1-based, inclusive, in the file as `rev` has it; `path` is its path there.
+/// `lines` are 1-based, inclusive, in the file as `rev` has it; `path` is its path there. `author` lists only their
+/// commits (#58).
+#[allow(clippy::too_many_arguments)]
 pub fn line_history(
     path: &str,
     lines: (usize, usize),
@@ -204,6 +206,7 @@ pub fn line_history(
     skip: usize,
     limit: usize,
     query: &str,
+    author: Option<&git::LogAuthor>,
 ) -> git::Result<Vec<Commit>> {
     let mut args: Vec<String> = vec![
         "log".into(),
@@ -215,6 +218,7 @@ pub fn line_history(
         format!("-L{},{}:{}", lines.0, lines.1, path),
     ];
     args.extend(grep_arguments(query));
+    args.extend(author.map(git::LogAuthor::log_arguments).unwrap_or_default());
     // A hash or HEAD, never something that reads as an option.
     args.push(rev.to_string());
     Ok(parse_log(&git::cmd(dir, args).ok(&[0, 128]).run()?))

@@ -209,6 +209,13 @@ pub struct Project {
     pub log_ref: Option<String>,
     /// The commits one side of a comparison has and the other does not (#37), listed instead of HEAD's history.
     pub log_range: Option<LogRange>,
+    /// The author whose commits alone the Log lists (#58); None for everyone's.
+    pub log_author: Option<git::LogAuthor>,
+    /// Who wrote what the Log lists, most commits first, for the author menu, and whom commits here are made as.
+    pub log_authors: Vec<git::LogAuthor>,
+    pub me: Option<git::LogAuthor>,
+    /// What `log_authors` was read for: the Log's scope at a HEAD.
+    log_authors_key: Option<String>,
     pub has_more_commits: bool,
     pub is_loading_log: bool,
     pub selected_commit_id: Option<String>,
@@ -318,6 +325,10 @@ impl Project {
             log_all_branches: false,
             log_ref: None,
             log_range: None,
+            log_author: None,
+            log_authors: Vec::new(),
+            me: None,
+            log_authors_key: None,
             has_more_commits: true,
             is_loading_log: false,
             selected_commit_id: None,
@@ -713,6 +724,34 @@ impl Project {
 
     /// `at_least`: load this many commits in one go, so a commit picked further down (in the Git graph) is in the list.
     /// `completion` runs once the page is in place, unless a newer load replaced this one.
+    /// Reads who wrote what the Log lists, for its author menu (#58), unless that is known for this scope and HEAD.
+    pub fn load_log_authors(&mut self) {
+        let scope = self.log_scope();
+        let key = format!("{}@{}", scope.join(" "), self.status.head_oid.as_deref().unwrap_or("-"));
+        if self.log_authors_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.log_authors_key = Some(key.clone());
+        let url = self.url.clone();
+        self.jobs.spawn(
+            move || (git::log_authors(&url, &scope), git::identity(&url)),
+            move |p: &mut Project, (authors, me): (Vec<git::LogAuthor>, Option<git::LogAuthor>)| {
+                if p.log_authors_key.as_deref() == Some(key.as_str()) {
+                    p.log_authors = authors;
+                    p.me = me;
+                }
+            },
+        );
+    }
+
+    /// Lists only `author`'s commits in the Log (#58), or everyone's.
+    pub fn filter_log(&mut self, author: Option<git::LogAuthor>) {
+        if author != self.log_author {
+            self.log_author = author;
+            self.load_log(true, 0, None);
+        }
+    }
+
     pub fn load_log(&mut self, reset: bool, at_least: usize, completion: Option<AppCallback>) {
         if self.is_loading_log && !reset {
             return;
@@ -723,6 +762,7 @@ impl Project {
         let skip = if reset { 0 } else { self.commits.len() };
         let query = self.log_query.text.clone();
         let log_scope = self.log_scope();
+        let author = self.log_author.clone();
         let filter = self.history.clone();
         let limit = LOG_PAGE_SIZE.max(at_least);
         let knows_paths = !self.history_paths.is_empty();
@@ -739,10 +779,11 @@ impl Project {
                                 paths = p;
                             }
                         }
-                        history::line_history(&filter.path, lines, &filter.rev, &url, skip, limit, &query).unwrap_or_default()
+                        history::line_history(&filter.path, lines, &filter.rev, &url, skip, limit, &query, author.as_ref()).unwrap_or_default()
                     } else {
                         // From the commit asked for (a file deleted since, say), otherwise from what the Log lists.
-                        let scope: Vec<String> = if filter.rev != "HEAD" { vec![filter.rev.clone()] } else { log_scope.clone() };
+                        let mut scope: Vec<String> = author.as_ref().map(git::LogAuthor::log_arguments).unwrap_or_default();
+                        scope.extend(if filter.rev != "HEAD" { vec![filter.rev.clone()] } else { log_scope.clone() });
                         match history::file_history(&filter.path, &url, skip, limit, &query, &scope) {
                             Ok((commits, p)) => {
                                 paths = p;
@@ -752,7 +793,7 @@ impl Project {
                         }
                     }
                 } else {
-                    git::log_scope(&url, skip, limit, &query, &log_scope).unwrap_or_default()
+                    git::log_scope(&url, skip, limit, &query, &log_scope, author.as_ref()).unwrap_or_default()
                 };
                 (page, paths)
             },

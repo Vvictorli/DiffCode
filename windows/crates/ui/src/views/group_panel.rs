@@ -132,7 +132,7 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, rows: Vec
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((ticks[i], staging)), &mut clicks);
     });
-    hover_tip(ui, vs, area, row_h, &rows, memory);
+    hover_tip(ui, vs, area, row_h, &rows, memory, !staging);
 
     if let Some(set) = result.multi.clone() {
         app.group_selected_ids = set;

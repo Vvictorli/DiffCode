@@ -11,7 +11,7 @@ use crate::app::{ids, App};
 use crate::core::history::{GitRef, GraphRow, RefKind, RefLabel, Span};
 use crate::core::lang::l;
 use crate::core::lf;
-use crate::core::util::{date_time_text, relative_text};
+use crate::core::util::relative_text;
 use crate::geom::{Color, Point, Rect};
 use crate::icons::Icon;
 use crate::input::Key;
@@ -252,7 +252,7 @@ fn branch_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, rows: &[BranchRow]) {
 }
 
 /// The row under the pointer in a list drawn by `components::list`, and where it is.
-fn hovered_row(ui: &mut Ui, vs: &mut ViewState, area: Rect, memory: Id, count: usize, row_h: f32) -> Option<(usize, Rect)> {
+pub(super) fn hovered_row(ui: &mut Ui, vs: &mut ViewState, area: Rect, memory: Id, count: usize, row_h: f32) -> Option<(usize, Rect)> {
     let m = ui.mouse();
     if !area.contains(m) {
         return None;
@@ -308,12 +308,14 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
     let chip_at = |at: Point| chips.iter().find(|(r, _)| r.inset_xy(-2.0, -3.0).contains(at)).map(|(_, labels)| labels.clone());
     let mem = vs.list(memory);
     app.git_graph.graph_scroll = mem.scroll;
+    // The whole message, who and when, on a card (#55).
     if let Some((i, rect)) = hovered_row(ui, vs, area, memory, rows.len(), row_h) {
-        let c = &rows[i].commit;
-        let id = list_id.with(("row", &c.hash));
+        let commit = rows[i].commit.clone();
+        let id = list_id.with(("row", &commit.hash));
         let response = Response { id, rect, hovered: ui.is_hovered(id), ..Default::default() };
-        let tip = format!("{}\n{} · {} · {}", c.subject, c.author, date_time_text(c.date), c.short_hash());
-        ui.tooltip(&response, &tip);
+        if let Some(root) = app.git_graph.project.and_then(|p| app.project(p)).map(|p| p.url.clone()) {
+            ui.commit_card(&response, || app.commit_card(&root, &commit));
+        }
     }
 
     let g = &mut app.git_graph;

@@ -611,6 +611,76 @@ enum DebugHooks {
                     scrollView.scrollWheel(with: event)
                 }
             }
+        case "hovermove":
+            // "hovermove:x,y" in window points from the top-left: a pointer move handed straight to the views under
+            // it that track the pointer (SwiftUI's hover listens to the real cursor only, which tests never move).
+            guard let window = store.window, let content = window.contentView else { break }
+            let xy = argument.split(separator: ",").compactMap { Double($0) }
+            guard xy.count == 2 else { break }
+            let location = NSPoint(x: xy[0], y: content.bounds.height - xy[1])
+            guard let event = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { break }
+            var view = content.hitTest(content.convert(location, from: nil))
+            var names: [String] = []
+            while let current = view {
+                if !current.trackingAreas.isEmpty {
+                    names.append(String(describing: type(of: current)).prefix(40).description)
+                    for area in current.trackingAreas where area.options.contains(.mouseEnteredAndExited) {
+                        if let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: location, modifierFlags: [],
+                                                              timestamp: event.timestamp, windowNumber: window.windowNumber, context: nil,
+                                                              eventNumber: 0, trackingNumber: 0, userData: nil) {
+                            _ = area
+                            current.mouseEntered(with: enter)
+                        }
+                        break
+                    }
+                    current.mouseMoved(with: event)
+                }
+                if current === content { break }
+                view = current.superview
+            }
+            FileHandle.standardError.write(Data("hovermove \(names.joined(separator: ","))\n".utf8))
+        case "cardhover":
+            // "cardhover:<i>" the pointer rests on the Log's i-th commit (what its row's hover does); "cardhover:-1" leaves.
+            guard let project = store.currentProject else { break }
+            let index = Int(argument) ?? 0
+            if index < 0 {
+                CommitHoverCard.shared.hide()
+            } else if index < project.commits.count {
+                CommitHoverCard.shared.hover(project.commits[index], in: project.url, inside: true)
+            }
+        case "authormenu":
+            // The Log's author menu (#58), its items with ✓ on the picked one.
+            guard let project = store.currentProject else { break }
+            let items = LogAuthorMenu.menu(for: project).items.map { $0.isSeparatorItem ? "—" : ($0.state == .on ? "✓" : "") + $0.title }
+            FileHandle.standardError.write(Data("authormenu \(items.joined(separator: " | "))\n".utf8))
+        case "author":
+            // "author:all", "author:me" or "author:<i>" (the i-th of the menu's authors): what the menu's item does.
+            guard let project = store.currentProject else { break }
+            switch argument {
+            case "all": project.filterLog(by: nil)
+            case "me": project.filterLog(by: project.me)
+            default: if let i = Int(argument), i < project.logAuthors.count { project.filterLog(by: project.logAuthors[i]) }
+            }
+        case "cardstate":
+            let card = CommitHoverCard.shared
+            FileHandle.standardError.write(Data("cardstate shown=\(card.isShown) current=\(card.current.map { String($0.prefix(7)) } ?? "-") size=\(card.shownSize)\n".utf8))
+        case "cardsnap":
+            if let data = CommitHoverCard.shared.snapshotPNG() { try? data.write(to: URL(fileURLWithPath: argument)) }
+        case "hwheel":
+            // "hwheel:<points>" a trackpad's sideways scroll on the diff, right positive; then where it stands.
+            guard let scrollView = store.viewer.container?.scrollView else { break }
+            if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                wheel1: 0, wheel2: Int32(-(Double(argument) ?? 40)), wheel3: 0),
+               let event = NSEvent(cgEvent: cg) {
+                scrollView.scrollWheel(with: event)
+            }
+            FileHandle.standardError.write(Data("hwheel x=\(scrollView.contentView.bounds.origin.x)\n".utf8))
+        case "viewerorigin":
+            if let scrollView = store.viewer.container?.scrollView {
+                FileHandle.standardError.write(Data("viewerorigin \(scrollView.contentView.bounds.origin)\n".utf8))
+            }
         case "drag":
             // "drag:x1,y1,x2,y2" in points from the top-left of the diff canvas.
             let v = argument.split(separator: ",").compactMap { Double($0) }
@@ -785,7 +855,7 @@ enum DebugHooks {
             if let project = store.currentProject {
                 let history = project.history.map { "\($0.label)@\($0.rev.prefix(7))" } ?? "-"
                 let subjects = project.commits.prefix(8).map(\.subject)
-                FileHandle.standardError.write(Data("log: tab=\(project.tab.rawValue) commits=\(project.commits.count) selected=\(project.selectedCommitID?.prefix(7) ?? "-") ref=\(project.logRef ?? "-") all=\(project.logAllBranches) files=\(project.commitFiles.count) file=\(project.selectedCommitFileID ?? "-") history=\(history) subjects=\(subjects) viewer=\(describeViewer(store))\n".utf8))
+                FileHandle.standardError.write(Data("log: tab=\(project.tab.rawValue) commits=\(project.commits.count) selected=\(project.selectedCommitID?.prefix(7) ?? "-") ref=\(project.logRef ?? "-") all=\(project.logAllBranches) author=\(project.logAuthor?.label ?? "-") files=\(project.commitFiles.count) file=\(project.selectedCommitFileID ?? "-") history=\(history) subjects=\(subjects) viewer=\(describeViewer(store))\n".utf8))
             }
         // History, Annotate, comparing
         case "annotate": store.viewer.toggleAnnotate()

@@ -41,6 +41,8 @@ final class GitGraphModel {
     @ObservationIgnored weak var store: AppStore?
 
     private(set) var projectID: UUID?
+    /// The repository the graph shows, to read a commit's whole message from.
+    var repositoryURL: URL? { projectID.flatMap { store?.project($0) }?.url }
     var scope: Scope = .all
     var refs: [GitRef] = []
     /// The branches checked out in the repository's work trees ("refs/heads/x"), read with `refs`.
