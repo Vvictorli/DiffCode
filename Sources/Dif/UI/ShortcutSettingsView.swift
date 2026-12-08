@@ -1,12 +1,27 @@
 import SwiftUI
 
 enum SettingsPage: String, CaseIterable {
-    case general, ai, shortcuts
+    case general, fonts, viewer, git, ai, shortcuts
+
     var title: String {
         switch self {
         case .general: L("General", "通用")
+        case .fonts: L("Fonts", "字体")
+        case .viewer: L("Code View", "代码视图")
+        case .git: L("Git & Tools", "Git 与工具")
         case .ai: "AI"
         case .shortcuts: L("Shortcuts", "快捷键")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .fonts: "textformat.size"
+        case .viewer: "doc.text.magnifyingglass"
+        case .git: "arrow.triangle.branch"
+        case .ai: "sparkles"
+        case .shortcuts: "keyboard"
         }
     }
 }

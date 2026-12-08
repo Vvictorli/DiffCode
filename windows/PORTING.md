@@ -155,7 +155,10 @@ Both carry `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` (every crate compiled in,
 Publishing a GitHub release attaches them to it; so does running the workflow by hand with a tag. A release is one
 tag for both platforms: bump `release/version.env`, publish the Mac build as `release/macos/README.md` describes,
 then `gh release create v<version> dist/macos/… --notes-file release/github/<version>.md`; the Windows assets
-follow a few minutes later, and only then does the update check offer the release to Windows users. The version is
+follow a few minutes later. Then `release/publish_downloads_r2.sh <version>` copies the Windows and Linux packages to
+Cloudflare R2 and writes `diffcode/releases/latest.json` there: the update check reads that first and downloads from
+there (GitHub cannot be reached everywhere), and asks GitHub's API only when it cannot be read; either way it offers a
+release only once it carries the package for the system. The version is
 `MARKETING_VERSION` in `release/version.env`, which `windows/Cargo.toml` must match (the workflow checks), and the
 executable's fourth version number is `BUILD_NUMBER`. The file names carry no version, so
 `releases/latest/download/DiffCode-Setup-x64.exe` always fetches the newest, like `DiffCode.pkg` for the Mac.

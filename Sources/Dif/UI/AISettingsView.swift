@@ -15,15 +15,12 @@ struct AISettingsView: View {
     private var controlWidth: CGFloat { UI.s(250) }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            content
-            ScrollView { content }
-        }
-        .onDisappear {
-            testTask?.cancel()
-            testTask = nil
-            testing = false
-        }
+        content
+            .onDisappear {
+                testTask?.cancel()
+                testTask = nil
+                testing = false
+            }
     }
 
     private var content: some View {

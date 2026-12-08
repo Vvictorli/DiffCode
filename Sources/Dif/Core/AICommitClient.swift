@@ -176,7 +176,8 @@ enum AICommitClient {
         return url
     }
 
-    static func buildPrompt(diff: String, recent: [String], config: AICommitConfig, appChinese: Bool) -> String {
+    static func buildPrompt(diff: String, recent: [String], config: AICommitConfig, appChinese: Bool,
+                            limit: Int = AICommand.diffLimit) -> String {
         var lines: [String] = []
         if !config.trimmedCustomPrompt.isEmpty {
             lines.append(config.trimmedCustomPrompt)
@@ -207,7 +208,7 @@ enum AICommitClient {
             }
         }
 
-        return lines.joined(separator: "\n") + "\n\nThe changes:\n\n" + AICommand.truncated(diff)
+        return lines.joined(separator: "\n") + "\n\nThe changes:\n\n" + AICommand.truncated(diff, limit: limit)
     }
 
     static func makeRequest(config: AICommitConfig, systemPrompt: String, userPrompt: String,
@@ -310,8 +311,9 @@ enum AICommitClient {
     }
 
     static func generateCommitMessage(diff: String, recent: [String], config: AICommitConfig,
-                                      appChinese: Bool, session: URLSession = .shared) async throws -> String {
-        let prompt = buildPrompt(diff: diff, recent: recent, config: config, appChinese: appChinese)
+                                      appChinese: Bool, limit: Int = AICommand.diffLimit,
+                                      session: URLSession = .shared) async throws -> String {
+        let prompt = buildPrompt(diff: diff, recent: recent, config: config, appChinese: appChinese, limit: limit)
         let request = try makeRequest(
             config: config,
             systemPrompt: "You are a concise git commit message generator.",

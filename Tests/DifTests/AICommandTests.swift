@@ -12,6 +12,17 @@ final class AICommandTests: XCTestCase {
         XCTAssertTrue(AICommand.reviewPrompt(commit: "commit 1", chinese: false).hasSuffix("Reply in English.\n\ncommit 1"))
     }
 
+    /// #54: a large diff can go only in part, and its size reads as more than the threshold.
+    func testALargeDiffCanGoOnlyInPart() {
+        let diff = String(repeating: "+line of the change\n", count: 3_000)
+        let short = AICommand.messagePrompt(diff: diff, recent: [], chinese: false, limit: AICommand.askAbove)
+        XCTAssertLessThan(short.utf8.count, AICommand.askAbove + 1_000)
+        XCTAssertTrue(short.contains("more lines left out]"))
+        XCTAssertTrue(AICommand.messagePrompt(diff: diff, recent: [], chinese: false).contains(diff))
+        XCTAssertEqual(AICommand.kilobytes(30_001), "31 KB")
+        XCTAssertEqual(AICommand.kilobytes(120_000), "120 KB")
+    }
+
     func testALongDiffIsCutOnALineSayingHowMuchIsLeftOut() {
         let text = (1...10).map { "line \($0)" }.joined(separator: "\n") + "\n"
         XCTAssertEqual(AICommand.truncated(text, limit: 1000), text)
@@ -48,13 +59,13 @@ final class AICommandTests: XCTestCase {
         let folder = fm.temporaryDirectory.appendingPathComponent("dif-ai-path-\(UUID().uuidString)")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: folder) }
-        for (name, mode) in [("llm", 0o755), ("claude", 0o755), ("codex", 0o644)] {
+        for (name, mode) in [("llm", 0o755), ("claude", 0o755), ("codex", 0o644), ("dsh", 0o755)] {
             let file = folder.appendingPathComponent(name)
             try Data("#!/bin/sh\n".utf8).write(to: file)
             try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
         }
         // In the order they are listed; a file that cannot run is not a tool.
-        XCTAssertEqual(AICommand.installed(searching: "/nonexistent:" + folder.path), ["claude -p", "llm"])
+        XCTAssertEqual(AICommand.installed(searching: "/nonexistent:" + folder.path), ["claude -p", "dsh headless -", "llm"])
     }
 
     func testTheCommandReadsThePromptAndItsFailureIsTold() async throws {

@@ -83,6 +83,31 @@ impl Language {
     }
 }
 
+/// The intervals, in minutes, Settings offers for the automatic fetch (#51); 0 off.
+pub const AUTO_FETCH_CHOICES: [u32; 5] = [0, 5, 10, 30, 60];
+
+/// The groups Settings is in, listed down its left side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSection {
+    General,
+    Fonts,
+    Viewer,
+    Git,
+}
+
+impl SettingsSection {
+    pub const ALL: [SettingsSection; 4] = [SettingsSection::General, SettingsSection::Fonts, SettingsSection::Viewer, SettingsSection::Git];
+
+    pub fn title(self) -> String {
+        match self {
+            SettingsSection::General => l("General", "通用"),
+            SettingsSection::Fonts => l("Fonts", "字体"),
+            SettingsSection::Viewer => l("Code View", "代码视图"),
+            SettingsSection::Git => l("Git & Tools", "Git 与工具"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub appearance: Appearance,
@@ -167,6 +192,12 @@ pub struct Settings {
     /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; None
     /// until one is chosen.
     pub ai_command: Option<String>,
+    /// How often, in minutes, the remotes of every project are fetched (#51); 0 never.
+    pub auto_fetch_minutes: u32,
+    /// Scroll bars drawn wide and strong, as VS Code draws them, so they are easy to find and to grab.
+    pub prominent_scrollbars: bool,
+    /// Turning the wheel on past the end of a diff moves to the next or previous file (PR #50); off, it just stops.
+    pub scroll_into_next_file: bool,
     /// What was last typed to add a repository over SSH (#13): `me@server:/srv/app`.
     pub last_ssh_location: Option<String>,
     /// A window of one folder's repositories: what it saves leaves the project list, the selected and folded
@@ -260,6 +291,9 @@ impl Default for Settings {
             skipped_update: None,
             editor: None,
             ai_command: None,
+            auto_fetch_minutes: 10,
+            prominent_scrollbars: false,
+            scroll_into_next_file: false,
             last_ssh_location: None,
             single_repository: false,
             file: None,
@@ -356,6 +390,8 @@ impl Settings {
         s.follow_file = b("followFile").unwrap_or(false);
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
+        s.prominent_scrollbars = b("prominentScrollbars").unwrap_or(false);
+        s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
@@ -364,6 +400,11 @@ impl Settings {
             s.editor = Some(ExternalEditor { name, command });
         }
         s.ai_command = name("aiCommand");
+        s.auto_fetch_minutes = map
+            .get("autoFetchMinutes")
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|m| AUTO_FETCH_CHOICES.contains(m))
+            .unwrap_or(10);
         s.last_ssh_location = name("lastSSHLocation");
         s.selected_project = map.get("selectedProject").map(PathBuf::from);
         if let Some(v) = map.get("window") {
@@ -438,6 +479,8 @@ impl Settings {
         put("followFile", self.follow_file.to_string());
         put("showIgnoredFiles", self.show_ignored_files.to_string());
         put("useStagingArea", self.use_staging_area.to_string());
+        put("prominentScrollbars", self.prominent_scrollbars.to_string());
+        put("scrollIntoNextFile", self.scroll_into_next_file.to_string());
         put("terminalVisible", self.terminal_visible.to_string());
         put("checkUpdates", self.check_updates.to_string());
         if let Some(v) = &self.skipped_update {
@@ -450,6 +493,7 @@ impl Settings {
         if let Some(c) = &self.ai_command {
             put("aiCommand", c.clone());
         }
+        put("autoFetchMinutes", self.auto_fetch_minutes.to_string());
         if let Some(t) = &self.last_ssh_location {
             put("lastSSHLocation", t.clone());
         }
@@ -686,5 +730,23 @@ mod tests {
         std::fs::write(&file, "colorScheme=\n").unwrap();
         assert_eq!(Settings::load(&file).scheme, "default");
         assert_eq!(Settings::load(&file).themes_dir(), Some(dir.path().join("themes")));
+    }
+
+    #[test]
+    fn prominent_scroll_bars_are_off_by_default_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::new(Settings::load(&dir.path().join("settings.ini")));
+        assert!(!app.settings.prominent_scrollbars);
+        app.set_prominent_scrollbars(true);
+        assert!(Settings::load(&dir.path().join("settings.ini")).prominent_scrollbars);
+    }
+
+    #[test]
+    fn scrolling_into_the_next_file_is_off_by_default_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::new(Settings::load(&dir.path().join("settings.ini")));
+        assert!(!app.settings.scroll_into_next_file);
+        app.set_scroll_into_next_file(true);
+        assert!(Settings::load(&dir.path().join("settings.ini")).scroll_into_next_file);
     }
 }

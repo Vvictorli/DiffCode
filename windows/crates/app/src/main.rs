@@ -559,7 +559,9 @@ fn render_diff(args: &[String], out: &str, dark: bool) {
         })
         .unwrap_or(Size::new(1100.0, 700.0));
     let backend = mac::MacBackend::new();
-    let theme = Theme::new(scheme_flag(args), dark, 13.0, 13.0);
+    let mut theme = Theme::new(scheme_flag(args), dark, 13.0, 13.0);
+    // Settings → Scroll bars → Prominent.
+    theme.strong_scrollbars = args.iter().any(|a| a == "--strong-scrollbars");
     let mut st = UiState::default();
     let id = Id::new("canvas");
     st.focus = Some(id);
@@ -867,7 +869,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     // or put the keyboard where the keys go next; `--wait ms` lets work in the background (a fetch) finish.
     let steps: Vec<(String, String)> = args
         .windows(2)
-        .filter(|w| matches!(w[0].as_str(), "--type" | "--key" | "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" | "--drag" | "--wheel" | "--wait"))
+        .filter(|w| matches!(w[0].as_str(), "--type" | "--key" | "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" | "--drag" | "--wheel" | "--wheel-hold" | "--wait"))
         .map(|w| (w[0].clone(), w[1].clone()))
         .collect();
     for (kind, value) in steps {
@@ -949,6 +951,21 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                 run(&mut app, &mut st, Some(Event::MouseMove(at)), false);
                 run(&mut app, &mut st, Some(Event::Wheel { pos: at, delta: Point::new(0.0, dy), mods: Modifiers::NONE }), false);
                 settle(&mut app, &mut st, &mut run, 300);
+            }
+            // `--wheel-hold x,y:dy:ms`: the wheel turned every 50 ms for that long (PR #50), with no settling after,
+            // so the picture shows where that leaves things.
+            "--wheel-hold" => {
+                let mut parts = value.splitn(3, ':');
+                let (Some(at), Some(dy), Some(ms)) = (parts.next(), parts.next(), parts.next()) else { continue };
+                let (Some(at), Ok(dy), Ok(ms)) = (point(at.to_string()), dy.parse::<f32>(), ms.parse::<u64>()) else { continue };
+                run(&mut app, &mut st, Some(Event::MouseMove(at)), false);
+                let end = Instant::now() + Duration::from_millis(ms);
+                while Instant::now() < end {
+                    run(&mut app, &mut st, Some(Event::Wheel { pos: at, delta: Point::new(0.0, dy), mods: Modifiers::NONE }), false);
+                    std::thread::sleep(Duration::from_millis(25));
+                    run(&mut app, &mut st, None, false);
+                    std::thread::sleep(Duration::from_millis(25));
+                }
             }
             _ => settle(&mut app, &mut st, &mut run, value.parse().unwrap_or(0)),
         }

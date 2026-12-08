@@ -51,7 +51,7 @@ AI 写的代码越来越多，同事也在不停地推提交，每天花在看 d
 - 习惯用 git 的暂存区？把「设置 → 提交的内容」选成「暂存区」：列表分成「已暂存」和「未暂存」，勾选就是 `git add`（取消勾选就移出暂存区），diff 里的勾选框可以暂存单处改动或选中的几行，「提交」提交的正是暂存区里的内容——和命令行用的是同一个暂存区。每一步都能 `⌘Z` 撤销。
 - 分支领先或落后于上游时，「本地变更」列表顶部直接写出来（`↑2 待推送  ↓1 待拉取`，以上次获取为准），旁边就是「拉取」和「推送」按钮。
 - 修改上次提交（Amend）、撤销刚才的提交、`⌥⌘K` 提交并推送；Git 钩子照常运行，失败时显示原始输出。
-- **AI 一键生成提交说明**：点「提交」旁边的 ✨，按当前勾选或暂存的改动自动调用大模型 API 生成 Commit Message；在「设置 → AI」中可配置厂商（OpenAI、Anthropic / Claude、Google Gemini、DeepSeek、OpenRouter、Ollama 本地、自定义 OpenAI 兼容接口）、API 地址、API Key、模型、生成语言、提交格式（Conventional Commits / 简洁描述）、自定义提示词，并支持一键测试连接。提交的右键菜单里仍可通过本地 AI 命令在终端审查提交。
+- **AI 一键生成提交说明**：点「提交」旁边的 ✨，按当前勾选或暂存的改动自动调用大模型 API 生成 Commit Message；在「设置 → AI」中可配置厂商（OpenAI、Anthropic / Claude、Google Gemini、DeepSeek、OpenRouter、Ollama 本地、自定义 OpenAI 兼容接口）、API 地址、API Key、模型、生成语言、提交格式（Conventional Commits / 简洁描述）、自定义提示词，并支持一键测试连接。提交的右键菜单里仍可通过本地 AI 命令（`claude -p`、`codex exec -`、`dsh headless -`、`gemini`、`llm`）在终端审查提交。
 - 回滚整个文件或单处改动、把新文件移到废纸篓，都能 `⌘Z` 撤销。
 
 **所有仓库在一个窗口里**

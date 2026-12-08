@@ -33,7 +33,7 @@ struct PopupLayer: View {
                     case .goToLine: GoToLineView().frame(width: UI.s(320))
                     case .outline: OutlineView().frame(width: UI.s(480))
                     case .keymap: KeymapView().frame(width: UI.s(720))
-                    case .settings: SettingsView().frame(width: UI.s(460))
+                    case .settings: SettingsView().frame(width: UI.s(660))
                     case .gitGraph, .dialog: EmptyView()
                     }
                 }
@@ -780,35 +780,44 @@ struct SettingsView: View {
     /// The `diffcode` command leads to this app (#27).
     @State private var commandInstalled = CommandLineTool.isInstalled
 
+    /// The groups Settings is in, listed down its left side.
+    typealias Section = SettingsPage
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("Settings", "设置")).font(.ui(size: 15, weight: .semibold)).foregroundStyle(Color.difText)
-                HStack(spacing: 4) {
-                    ForEach(SettingsPage.allCases, id: \.self) { page in
-                        ScopeTab(title: page.title, isSelected: store.settingsPage == page) { store.settingsPage = page }
-                    }
-                }
-                .padding(4)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.difChip.opacity(0.4)))
                 Spacer()
                 KeyCaps(shortcut: "Esc")
             }
             .padding(.horizontal, 20)
             .frame(height: UI.s(48))
             Rectangle().fill(Color.difHairline).frame(height: 1)
-            // A short window or a large interface font: the rows scroll rather than run off the bottom.
-            switch store.settingsPage {
-            case .shortcuts:
-                ShortcutSettingsView()
-            case .ai:
-                AISettingsView()
-            case .general:
-                ViewThatFits(in: .vertical) {
-                    rows
-                    ScrollView { rows }
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Section.allCases, id: \.self) { item in
+                        SettingsSectionRow(section: item, isSelected: item == store.settingsPage) {
+                            store.settingsPage = item
+                        }
+                    }
                 }
+                .padding(10)
+                .frame(width: UI.s(Self.sidebarWidth), alignment: .topLeading)
+                // A short window or a large interface font: the rows scroll rather than run off the bottom.
+                Group {
+                    if store.settingsPage == .shortcuts {
+                        ShortcutSettingsView()
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    } else {
+                        ViewThatFits(in: .vertical) {
+                            pages
+                            ScrollView { pages }
+                        }
+                    }
+                }
+                .overlay(alignment: .leading) { Rectangle().fill(Color.difHairline).frame(width: 1) }
             }
+            .background(alignment: .leading) { Color.difSidebar.opacity(0.6).frame(width: UI.s(Self.sidebarWidth)) }
         }
         .onAppear { store.settings.reloadLanguage() }
         .task {
@@ -834,18 +843,32 @@ struct SettingsView: View {
         }
     }
 
-    private var rows: some View {
+    private static let sidebarWidth: CGFloat = 150
+
+    /// The group picked, over the others laid out unseen: the panel keeps the height of the tallest, whichever shows.
+    private var pages: some View {
+        let formSections: [Section] = [.general, .fonts, .viewer, .git, .ai]
+        return ZStack(alignment: .topLeading) {
+            ForEach(formSections, id: \.self) { item in
+                if item == store.settingsPage { page(item) } else { page(item).hidden() }
+            }
+        }
+    }
+
+    @ViewBuilder private func page(_ section: Section) -> some View {
+        switch section {
+        case .general: generalPage
+        case .fonts: fontsPage
+        case .viewer: viewerPage
+        case .git: gitPage
+        case .ai: AISettingsView()
+        case .shortcuts: ShortcutSettingsView()
+        }
+    }
+
+    private var generalPage: some View {
         @Bindable var settings = store.settings
         return VStack(alignment: .leading, spacing: 16) {
-            row(L("Appearance", "外观")) {
-                Picker("", selection: $settings.appearance) {
-                    ForEach(Settings.Appearance.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: UI.s(240), alignment: .trailing)
-            }
-            row(L("Color scheme", "配色方案")) { schemePicker(settings.scheme) }
             VStack(alignment: .trailing, spacing: 8) {
                 row(L("Language", "语言")) {
                     Picker("", selection: Binding(get: { settings.language }, set: { settings.chooseLanguage($0) })) {
@@ -864,6 +887,25 @@ struct SettingsView: View {
                     }
                 }
             }
+            row(L("Appearance", "外观")) {
+                Picker("", selection: $settings.appearance) {
+                    ForEach(Settings.Appearance.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
+            row(L("Color scheme", "配色方案")) { schemePicker(settings.scheme) }
+            row(L("Layout", "布局")) {
+                LayoutChoices()
+            }
+        }
+        .padding(20)
+    }
+
+    private var fontsPage: some View {
+        @Bindable var settings = store.settings
+        return VStack(alignment: .leading, spacing: 16) {
             row(L("Code font", "代码字体")) {
                 fontPicker(settings.codeFontFamily) { store.chooseCodeFont($0) }
             }
@@ -881,16 +923,13 @@ struct SettingsView: View {
                     stepper(settings.terminalFontSize, down: L("Smaller", "减小"), up: L("Larger", "增大")) { store.changeTerminalFontSize(by: $0) }
                 }
             }
-            row(L("Layout", "布局")) {
-                LayoutChoices()
-            }
-            row(L("Lines kept around changes when collapsed", "折叠时变更前后保留的行数")) {
-                HStack(spacing: 8) {
-                    IconButton(symbol: "minus", help: L("Fewer", "减少")) { store.viewer.changeFoldContext(by: -1) }
-                    Text("\(settings.foldContext)").font(.ui(size: 12.5, design: .rounded)).frame(width: UI.s(44))
-                    IconButton(symbol: "plus", help: L("More", "增加")) { store.viewer.changeFoldContext(by: 1) }
-                }
-            }
+        }
+        .padding(20)
+    }
+
+    private var viewerPage: some View {
+        @Bindable var settings = store.settings
+        return VStack(alignment: .leading, spacing: 16) {
             row(L("Default view", "默认视图")) {
                 Picker("", selection: $settings.unified) {
                     Text(L("Side-by-side", "并排")).tag(false)
@@ -900,8 +939,33 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
             }
+            row(L("Lines kept around changes when collapsed", "折叠时变更前后保留的行数")) {
+                HStack(spacing: 8) {
+                    IconButton(symbol: "minus", help: L("Fewer", "减少")) { store.viewer.changeFoldContext(by: -1) }
+                    Text("\(settings.foldContext)").font(.ui(size: 12.5, design: .rounded)).frame(width: UI.s(44))
+                    IconButton(symbol: "plus", help: L("More", "增加")) { store.viewer.changeFoldContext(by: 1) }
+                }
+            }
+            row(L("Scroll bars", "滚动条")) {
+                Picker("", selection: Binding(get: { settings.prominentScrollbars }, set: { store.viewer.setProminentScrollbars($0) })) {
+                    Text(L("Standard", "标准")).tag(false)
+                    Text(L("Prominent", "醒目")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
+            row(L("Scroll into the next file", "滚到底时打开下一个文件")) {
+                Picker("", selection: Binding(get: { settings.scrollIntoNextFile }, set: { store.viewer.setScrollIntoNextFile($0) })) {
+                    Text(L("Off", "关")).tag(false)
+                    Text(L("On", "开")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
             VStack(alignment: .trailing, spacing: 6) {
-                row(L("Pictures from the web in Markdown", "Markdown 里的网络图片")) {
+                row(L("Web pictures in Markdown", "Markdown 里的网络图片")) {
                     Picker("", selection: Binding(get: { settings.markdownWebPictures }, set: { store.viewer.setWebPictures($0) })) {
                         Text(L("Names only", "只显示名称")).tag(false)
                         Text(L("Load", "加载")).tag(true)
@@ -917,6 +981,13 @@ struct SettingsView: View {
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+        .padding(20)
+    }
+
+    private var gitPage: some View {
+        @Bindable var settings = store.settings
+        return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .trailing, spacing: 6) {
                 row(L("Commit takes", "提交的内容")) {
                     Picker("", selection: Binding(get: { settings.useStagingArea }, set: { store.setStagingArea($0) })) {
@@ -932,6 +1003,24 @@ struct SettingsView: View {
                          "已暂存和未暂存的改动分开列出；勾选即暂存，和 git add 一样")
                      : L("Ticks pick what to commit; git's staging area is left alone",
                          "勾选决定提交哪些内容，不动 git 的暂存区"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Fetch automatically", "自动获取")) {
+                    Picker("", selection: Binding(get: { settings.autoFetchMinutes }, set: { store.setAutoFetch($0) })) {
+                        ForEach(Settings.autoFetchChoices, id: \.self) { minutes in
+                            Text(Self.autoFetchTitle(minutes)).tag(minutes)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                Text(L("Fetches all projects so ↓ shows what to pull; never asks for a password",
+                       "定时获取各项目的远程分支，有待拉取的提交时显示 ↓，不会弹出密码框"))
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                     .multilineTextAlignment(.trailing)
@@ -1060,6 +1149,14 @@ struct SettingsView: View {
     }
 
     /// The AI tools found here, the command in use when it is none of them, and a way to type a command.
+    static func autoFetchTitle(_ minutes: Int) -> String {
+        switch minutes {
+        case 0: L("Off", "关闭")
+        case 60: L("Every hour", "每小时")
+        default: L("Every \(minutes) minutes", "每 \(minutes) 分钟")
+        }
+    }
+
     private func aiPicker(_ current: String?) -> some View {
         let custom = "\u{0}custom"
         let typed = current.flatMap { aiTools.contains($0) ? nil : $0 }
@@ -1088,5 +1185,38 @@ struct SettingsView: View {
             Text("\(Int(value)) pt").font(.ui(size: 12.5, design: .rounded)).frame(width: UI.s(44))
             IconButton(symbol: "plus", help: up) { change(1) }
         }
+    }
+}
+
+/// One group in Settings' list: its symbol and name, filled while it is the one shown.
+private struct SettingsSectionRow: View {
+    let section: SettingsView.Section
+    var isSelected: Bool
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: section.symbol)
+                    .font(.system(size: UI.s(13), weight: .medium))
+                    .foregroundStyle(isSelected ? Color.difAccent : Color.difText2)
+                    .frame(width: UI.s(18))
+                Text(section.title)
+                    .font(.ui(size: 13, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? Color.difText : Color.difText2)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: UI.s(30))
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSelected ? Color.difSelection : (hovering ? Color.difHover : Color.clear))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }

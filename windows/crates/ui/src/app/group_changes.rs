@@ -381,18 +381,22 @@ impl App {
         }
     }
 
-    /// Next or Previous File through every repository's files.
-    pub fn step_file_in_group(&mut self, folder: &Path, delta: i32) -> bool {
+    /// Where Next or Previous File goes through every repository's files; None at either end.
+    pub fn group_step_target(&self, folder: &Path, delta: i32) -> Option<(ProjectId, FileChange)> {
         let files = ordered_files(&self.group_members(folder), self.settings.flat_list, &self.group_filter.text);
         if files.is_empty() {
-            return false;
+            return None;
         }
         let current = files.iter().position(|(id, c)| Some(row_id(*id, &ChangeRow::change_id(c))) == self.group_selection);
         let index = current.map_or(if delta > 0 { 0 } else { files.len() as i64 - 1 }, |c| c as i64 + delta as i64);
         if index < 0 || index >= files.len() as i64 {
-            return false;
+            return None;
         }
-        let (id, change) = files[index as usize].clone();
+        Some(files[index as usize].clone())
+    }
+
+    /// Picks `change` of the repository `id` in the group's list, unfolding what hides it.
+    pub fn show_in_group(&mut self, id: ProjectId, change: &FileChange) {
         self.group_folded.remove(&header_id(id));
         if let Some(p) = self.project_mut(id) {
             for a in change_tree::ancestors(&change.path, &p.collapsed) {
@@ -401,10 +405,9 @@ impl App {
                 }
             }
         }
-        let composite = row_id(id, &ChangeRow::change_id(&change));
+        let composite = row_id(id, &ChangeRow::change_id(change));
         self.group_selected_ids = [composite.clone()].into_iter().collect();
         self.pick_in_group(Some(composite));
-        true
     }
 
     /// The list's Refresh: every repository of the group reads its changes again.

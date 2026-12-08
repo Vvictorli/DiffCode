@@ -61,8 +61,13 @@ impl App {
         p.activity = Some(title);
         p.activity_cancel = cancellable.then(|| token.clone());
         let url = p.url.clone();
+        // An automatic fetch of the same repository gives way first, so the two never contend for its refs.
+        let gate = self.auto_fetch_give_way(&url);
         self.jobs.spawn(
-            move || work(&url, &token),
+            move || {
+                let _waited = gate.as_ref().map(|g| g.lock());
+                work(&url, &token)
+            },
             move |app: &mut App, result: T| {
                 if let Some(p) = app.project_mut(id) {
                     p.activity = None;
@@ -343,6 +348,9 @@ impl App {
             },
             move |app, result: git::Result<usize>| match result {
                 Ok(behind) => {
+                    if let Some(url) = app.project(id).map(|p| p.url.clone()) {
+                        app.auto_fetch_done_by_hand(&url);
+                    }
                     app.after_branches_changed(id);
                     app.show_toast(if behind > 0 {
                         lf!("Fetched · ↓{behind} to pull", "已获取 · 有 {behind} 个提交可拉取")

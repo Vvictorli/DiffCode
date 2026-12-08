@@ -127,13 +127,10 @@ impl App {
         let staging = work.iter().any(|w| w.3);
         let Some(root) = work.first().map(|w| w.0.clone()) else { return };
         let cancel = CancelToken::new();
-        let token = cancel.clone();
-        let chinese = is_chinese();
-        let job_command = command.clone();
-        let done_target = target.clone();
         let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let job_root = root.clone();
         self.jobs.spawn(
-            move || -> Result<String, RunError> {
+            move || -> Result<(String, Vec<String>), RunError> {
                 let mut diffs = Vec::new();
                 for (number, (url, whole, partial, staged)) in work.iter().enumerate() {
                     // In the staging-area mode (#35), what the index has is what goes in.
@@ -157,9 +154,72 @@ impl App {
                         output: String::new(),
                     });
                 }
-                let recent = git::run_string(&root, ["log", "--no-merges", "-n", "10", "--format=%s"]).unwrap_or_default();
-                let recent: Vec<String> = recent.lines().map(str::to_string).collect();
-                let prompt = ai::message_prompt(&diffs.join("\n"), &recent, chinese);
+                let recent = git::run_string(&job_root, ["log", "--no-merges", "-n", "10", "--format=%s"]).unwrap_or_default();
+                Ok((diffs.join("\n"), recent.lines().map(str::to_string).collect()))
+            },
+            move |app: &mut App, result| {
+                if !app.message_generation.as_ref().is_some_and(|g| g.serial == serial) {
+                    return;
+                }
+                match result {
+                    Ok((diff, recent)) if diff.len() > ai::ASK_ABOVE => app.ask_to_send_diff(serial, command, root, diff, recent),
+                    Ok((diff, recent)) => app.write_message(serial, command, root, diff, recent, ai::DIFF_LIMIT),
+                    Err(RunError::Cancelled) => app.message_generation = None,
+                    Err(RunError::Failed { message, output }) => {
+                        app.message_generation = None;
+                        app.ai_failed(&command, message, output);
+                    }
+                }
+            },
+        );
+        self.message_generation = Some(MessageGeneration { target, cancel, serial });
+    }
+
+    /// A large diff (#54): asks whether to send all of it (up to `DIFF_LIMIT`) or only its start, which is quicker.
+    /// The commit box keeps waiting meanwhile; Cancel ends the run.
+    fn ask_to_send_diff(&mut self, serial: u64, command: String, root: PathBuf, diff: String, recent: Vec<String>) {
+        let tool = ai::name_of(&command);
+        let size = ai::kilobytes(diff.len());
+        let short = ai::kilobytes(ai::ASK_ABOVE);
+        let most = ai::kilobytes(ai::DIFF_LIMIT);
+        let whole = diff.len() <= ai::DIFF_LIMIT;
+        let mut request = DialogRequest::new(
+            DialogStyle::Info,
+            Icon::TextGrammarWand,
+            lf!("Send {size} of changes to {tool}?", "要把 {size} 的改动交给 {tool} 吗？"),
+            if whole { l("Send All", "全部发送") } else { lf!("Send the First {most}", "发送前 {most}") },
+        );
+        let mut message = lf!(
+            "The more it reads, the longer it takes. The first {short} is quicker, but the message may leave out what comes after it.",
+            "改动越多，生成越慢。只发前 {short} 会快一些，但提交说明可能漏掉后面的改动。"
+        );
+        if !whole {
+            message = lf!("At most the first {most} is ever sent. ", "最多只会发送前 {most}。") + &message;
+        }
+        request.message = message;
+        let (alt_command, alt_root, alt_diff, alt_recent) = (command.clone(), root.clone(), diff.clone(), recent.clone());
+        request.on_confirm = Some(Box::new(move |app: &mut App| app.write_message(serial, command, root, diff, recent, ai::DIFF_LIMIT)));
+        request.alternate_title = Some(lf!("First {short} Only", "只发前 {short}"));
+        request.on_alternate =
+            Some(Box::new(move |app: &mut App| app.write_message(serial, alt_command, alt_root, alt_diff, alt_recent, ai::ASK_ABOVE)));
+        request.on_cancel = Some(Box::new(move |app: &mut App| {
+            if app.message_generation.as_ref().is_some_and(|g| g.serial == serial) {
+                app.message_generation = None;
+            }
+        }));
+        self.ask(request);
+    }
+
+    /// Runs the AI command on the prompt for `diff`, cut past `limit`, and puts what it writes in the box.
+    fn write_message(&mut self, serial: u64, command: String, root: PathBuf, diff: String, recent: Vec<String>, limit: usize) {
+        let Some(generation) = self.message_generation.as_ref().filter(|g| g.serial == serial) else { return };
+        let token = generation.cancel.clone();
+        let done_target = generation.target.clone();
+        let chinese = is_chinese();
+        let job_command = command.clone();
+        self.jobs.spawn(
+            move || -> Result<String, RunError> {
+                let prompt = ai::message_prompt(&diff, &recent, chinese, limit);
                 let output = ai::run(&job_command, prompt.as_bytes(), &root, &token)?;
                 ai::message_from(&output).ok_or_else(|| {
                     let tool = ai::name_of(&job_command);
@@ -178,7 +238,6 @@ impl App {
                 }
             },
         );
-        self.message_generation = Some(MessageGeneration { target, cancel, serial });
     }
 
     fn message_generated(&mut self, message: String, target: MessageTarget) {

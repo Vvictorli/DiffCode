@@ -17,7 +17,10 @@ extension AppStore {
         }
         project.activity = title
         project.activityCancellable = cancellable
+        // An automatic fetch of the same repository gives way first, so the two never contend for its refs.
+        let fetching = AutoFetcher.giveWay(project)
         project.activityTask = Task { @MainActor [weak project] in
+            await fetching?.value
             await work()
             project?.activity = nil
             project?.activityTask = nil
@@ -217,6 +220,7 @@ extension AppStore {
         runActivity(L("Fetching…", "正在获取…"), cancellable: true, in: project) { [weak self] in
             do {
                 try await Git.fetch(in: project.url)
+                AutoFetcher.fetched(project)
                 let counts = try? await Git.runString(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], in: project.url)
                 guard let self else { return }
                 self.afterBranchesChanged(project)

@@ -33,6 +33,8 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored var settings: Settings!
     @ObservationIgnored var onExit: (() -> Void)?
     @ObservationIgnored var onStepFile: ((Int) -> Bool)?
+    /// The path of the file Next (1) or Previous (-1) File would show, nil at that end: named while pulling past an end.
+    @ObservationIgnored var onPeekFile: ((Int) -> String?)?
     @ObservationIgnored var onToast: ((String) -> Void)?
     @ObservationIgnored var contextMenuProvider: (() -> NSMenu?)?
     @ObservationIgnored var onRevertHunk: ((Int) -> Void)?
@@ -69,6 +71,8 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored var loadedStamp: String?
     @ObservationIgnored var onFileWritten: ((URL) -> Void)?
     @ObservationIgnored var observers: [NSObjectProtocol] = []
+    /// Removes itself from the notification center along with the viewer.
+    @ObservationIgnored private var scrollIntoNextFileObserver: NotificationToken?
     /// Writes to files on other computers (#13) sent and not yet answered, by file name.
     @ObservationIgnored var remoteWritesOnTheirWay: [String] = []
     /// Files whose writes there were answered no, since quitting started waiting for the answers.
@@ -130,6 +134,7 @@ final class ViewerModel: CodeCanvasDelegate {
 
     func attach(_ container: CodeScrollContainer) {
         self.container = container
+        observeScrollIntoNextFile()
         container.canvas.delegate = self
         container.canvas.onDefinition = { [weak self] side, position in self?.goToDefinition(side: side, position: position) }
         container.canvas.onDefinitionBack = { [weak self] in self?.goBackFromDefinition() }
@@ -139,9 +144,12 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.codeFont = CodeFont.current(settings)
         container.canvas.wrapsLines = settings.wrapLines
         container.canvas.foldContext = settings.foldContext
+        container.canvas.prominentScrollbar = settings.prominentScrollbars
         container.canvas.foldsUnchanged = settings.foldUnchanged
         container.canvas.splitFraction = settings.diffSplit ?? 0.5
         container.onUserScroll = { [weak self] in self?.detachedFromFocus = true }
+        container.neighbourFile = { [weak self] delta in self?.onPeekFile?(delta) }
+        applyScrollIntoNextFile()
         container.onDividerPlaced = { [weak self] x in
             if let self, self.dividerX != x { self.dividerX = x }
         }
@@ -428,6 +436,13 @@ final class ViewerModel: CodeCanvasDelegate {
         }
     }
 
+    /// Pulled past an end of the file: straight to the next or previous one, the previous at its last change.
+    private func stepFileByPulling(_ delta: Int) {
+        armed = nil
+        landOnLastHunk = delta < 0
+        if onStepFile?(delta) != true { landOnLastHunk = false }
+    }
+
     // MARK: View options
 
     func toggleUnified() {
@@ -461,6 +476,31 @@ final class ViewerModel: CodeCanvasDelegate {
         container.scroll(toRow: container.canvas.row(forLine: line, side: .right), fraction: 0.3, animated: false)
     }
 
+    /// Whether holding the scroll past the end of a diff moves to the next or previous file (a setting, off by default).
+    func setScrollIntoNextFile(_ on: Bool) {
+        guard settings.scrollIntoNextFile != on else { return }
+        settings.scrollIntoNextFile = on
+        settings.save()
+        NotificationCenter.default.post(name: .difScrollIntoNextFileChanged, object: nil)
+    }
+
+    /// Hears the setting change from the viewer of any window, this one included: the setting is shared, the viewers are not.
+    private func observeScrollIntoNextFile() {
+        guard scrollIntoNextFileObserver == nil else { return }
+        let token = NotificationCenter.default.addObserver(forName: .difScrollIntoNextFileChanged, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyScrollIntoNextFile() }
+        }
+        scrollIntoNextFileObserver = NotificationToken(token)
+    }
+
+    /// Hands the container the pull past an end only while the setting is on, so that off, scrolling is left alone.
+    /// A pull in progress ends with the change.
+    private func applyScrollIntoNextFile() {
+        guard let container else { return }
+        container.stopOverscroll()
+        container.onOverscroll = settings.scrollIntoNextFile ? { [weak self] delta in self?.stepFileByPulling(delta) } : nil
+    }
+
     /// Folds unchanged code away, or shows it all again (#22).
     func toggleFolding() {
         settings.foldUnchanged.toggle()
@@ -471,6 +511,13 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.foldsUnchanged = settings.foldUnchanged
         container.updateDocumentSize()
         container.scroll(toRow: container.canvas.row(forLine: line, side: .right), fraction: 0.3, animated: false)
+    }
+
+    /// Settings → Scroll bars: prominent, as VS Code draws them, or the standard thin ones.
+    func setProminentScrollbars(_ on: Bool) {
+        settings.prominentScrollbars = on
+        settings.save()
+        container?.canvas.prominentScrollbar = on
     }
 
     /// Changes how many unchanged lines stay around each change when folding.
@@ -653,4 +700,19 @@ final class ViewerModel: CodeCanvasDelegate {
             magnification = 0
         }
     }
+}
+
+
+extension Notification.Name {
+    /// The scroll-into-next-file setting was changed in one window; the viewers of the others follow.
+    static let difScrollIntoNextFileChanged = Notification.Name("DifScrollIntoNextFileChanged")
+}
+
+/// A notification observer that is removed when this goes.
+private final class NotificationToken: @unchecked Sendable {
+    private let token: NSObjectProtocol
+
+    init(_ token: NSObjectProtocol) { self.token = token }
+
+    deinit { NotificationCenter.default.removeObserver(token) }
 }
