@@ -1371,7 +1371,8 @@ private struct CommitMessageView: View {
     var body: some View {
         let fade = UI.s(14)
         if LogPanel.usesLazyMessageView(fullText) {
-            LongCommitMessageView(text: fullText, fontSize: UI.s(12), bottomInset: fade)
+            // The size `.ui(size: 12)` gives a short message, unrounded, so the two kinds read alike at any interface size.
+            LongCommitMessageView(text: fullText, fontSize: 12 * UI.scale, bottomInset: fade)
                 .mask {
                     VStack(spacing: 0) {
                         Color.black
