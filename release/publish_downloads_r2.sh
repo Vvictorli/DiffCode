@@ -112,7 +112,7 @@ fi
 
 echo "==> Write latest.json"
 python3 - "$VERSION" "$BASE" "$NOTES" "$WORK/latest.json" "${PACKAGES[@]}" <<'PY'
-import json, re, sys
+import json, os, re, sys
 version, base, notes_path, out, *packages = sys.argv[1:]
 
 def headline(text):
@@ -137,6 +137,8 @@ latest = {
     "version": version,
     "page": f"https://github.com/ihou/DiffCode/releases/tag/v{version}",
     "files": {name: f"{base}/{version}/{name}" for name in packages},
+    # How big each package is, for the app's download progress (#67).
+    "sizes": {name: os.path.getsize(os.path.join(os.path.dirname(out), name)) for name in packages},
     "notes_en": notes["en"],
     "notes_zh": notes["zh"],
 }

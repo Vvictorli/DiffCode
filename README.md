@@ -111,7 +111,7 @@ diffcode ~/work/app     # the same repository again brings its window forward
 
 ### Windows
 
-**[Download the installer](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Setup-x64.exe)** and run it. It installs for your account without administrator rights and tells you when a new version is out; prefer no installer? Unzip [`DiffCode-windows-x64.zip`](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-windows-x64.zip) and run `DiffCode.exe`. It needs 64-bit Windows 10 (1809) or Windows 11, and [Git for Windows](https://git-scm.com/download/win).
+**[Download the installer](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Setup-x64.exe)** and run it. It installs for your account without administrator rights and updates itself: when a new version is out, *Update* downloads it, checks it against the release's checksums, and DiffCode closes, installs it and opens again. Prefer no installer? Unzip [`DiffCode-windows-x64.zip`](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-windows-x64.zip) and run `DiffCode.exe` (that copy tells you about new versions but does not update itself). It needs 64-bit Windows 10 (1809) or Windows 11, and [Git for Windows](https://git-scm.com/download/win).
 
 The installer is not code-signed — certificates cost money every year — so the first time you run it, SmartScreen may say *Windows protected your PC*. Choose **More info → Run anyway**. Checksums are in `SHA256SUMS-windows.txt` on the [release page](https://github.com/ihou/DiffCode/releases/latest), and GitHub Actions builds every release from the tagged source.
 
@@ -128,7 +128,7 @@ tar -xzf DiffCode-linux-x86_64.tar.gz
 DiffCode/install.sh        # for your account, no root: ~/.local/bin and the applications menu
 ```
 
-It runs on a desktop with GTK 3 and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer), on X11 or Wayland, and needs Git. `install.sh --uninstall` removes it again. Settings live in `~/.config/DiffCode`, the built-in terminal runs your login shell, and shortcuts use `Ctrl` where the Mac uses `⌘`. There is no automatic update yet: run a newer download's `install.sh` to update. Checksums are in `SHA256SUMS-linux.txt`.
+It runs on a desktop with GTK 3 and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer), on X11 or Wayland, and needs Git. `install.sh --uninstall` removes it again. Settings live in `~/.config/DiffCode`, the built-in terminal runs your login shell, and shortcuts use `Ctrl` where the Mac uses `⌘`. When a new version is out, *Update* downloads it, checks it and installs it where DiffCode is (through the new `install.sh` for `~/.local/bin`); it is used once DiffCode restarts. A copy in a folder you cannot write to offers the download instead. Checksums are in `SHA256SUMS-linux.txt`.
 
 `DiffCode [folder]` in a terminal, or **Open With → DiffCode** on a folder in your file manager, opens that folder in a window of its own: its repositories alone, your project list untouched. Opening the same repository again brings its window forward. Without a folder, `DiffCode` opens the one the terminal is in (the main window from your home folder).
 

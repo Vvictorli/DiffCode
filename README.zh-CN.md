@@ -110,7 +110,7 @@ diffcode ~/work/app     # 同一个仓库再次打开，会切回它已有的窗
 
 ### Windows
 
-**[下载安装包](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Setup-x64.exe)** 并运行。安装到当前账户，不需要管理员权限；有新版本时应用会提示。不想用安装包，也可以解压 [`DiffCode-windows-x64.zip`](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-windows-x64.zip) 直接运行 `DiffCode.exe`。需要 64 位 Windows 10（1809）或 Windows 11，以及 [Git for Windows](https://git-scm.com/download/win)。
+**[下载安装包](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Setup-x64.exe)** 并运行。安装到当前账户，不需要管理员权限，并且会自己更新：有新版本时点「更新」，下载后按发布页的校验和核对，然后 DiffCode 关闭、安装、重新打开。不想用安装包，也可以解压 [`DiffCode-windows-x64.zip`](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-windows-x64.zip) 直接运行 `DiffCode.exe`（这样运行的只提示新版本，不会自己更新）。需要 64 位 Windows 10（1809）或 Windows 11，以及 [Git for Windows](https://git-scm.com/download/win)。
 
 安装包没有做代码签名（证书每年都要花钱），所以第一次运行时 SmartScreen 可能提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」即可。校验和在[发布页](https://github.com/ihou/DiffCode/releases/latest)的 `SHA256SUMS-windows.txt` 里，每个版本都由 GitHub Actions 从打了标签的源码构建。
 
@@ -127,7 +127,7 @@ tar -xzf DiffCode-linux-x86_64.tar.gz
 DiffCode/install.sh        # 装到当前用户，不需要 root：~/.local/bin 和应用菜单
 ```
 
-需要带 GTK 3、glibc 2.35 及以上的桌面（Ubuntu 22.04、Debian 12、Fedora 36 或更新），X11 和 Wayland 都可以，另外需要 Git。`install.sh --uninstall` 可以卸载。配置在 `~/.config/DiffCode`，内置终端运行你的登录 shell，快捷键里 Mac 的 `⌘` 换成 `Ctrl`。暂时没有自动更新：运行新下载的 `install.sh` 即可更新。校验和在 `SHA256SUMS-linux.txt` 里。
+需要带 GTK 3、glibc 2.35 及以上的桌面（Ubuntu 22.04、Debian 12、Fedora 36 或更新），X11 和 Wayland 都可以，另外需要 Git。`install.sh --uninstall` 可以卸载。配置在 `~/.config/DiffCode`，内置终端运行你的登录 shell，快捷键里 Mac 的 `⌘` 换成 `Ctrl`。有新版本时点「更新」，下载并核对后装到 DiffCode 所在的位置（装在 `~/.local/bin` 的通过新版的 `install.sh`），重启 DiffCode 后生效；装在你没有写权限的文件夹里时，改为提供下载。校验和在 `SHA256SUMS-linux.txt` 里。
 
 在终端里运行 `DiffCode [文件夹]`，或者在文件管理器里对文件夹选「打开方式 → DiffCode」，会把这个文件夹在单独的窗口里打开：只显示它里面的仓库，不动项目列表；同一个仓库再次打开，会切回它已有的窗口。不带文件夹时打开终端当前所在的文件夹（在用户主目录下则打开主窗口）。
 

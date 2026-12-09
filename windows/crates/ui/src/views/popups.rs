@@ -1048,27 +1048,42 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                     // Where things stand, and the one thing to do about it.
                     let current = crate::app::update::CURRENT;
                     // The version running always leads (#53): a failed check used to put its error in its place.
-                    let (note, button, enabled) = if app.update.checking {
-                        (lf!("DiffCode {current} · checking…", "当前版本 {current} · 正在检查…"), l("Check Now", "立即检查"), false)
+                    use crate::app::update::Install;
+                    // `offer`: the button opens the update's dialog (or, while it downloads, does nothing).
+                    let (note, button, enabled, offer) = if let Some(install) = &app.update.install {
+                        match install {
+                            Install::Downloading { version: v, .. } => {
+                                let p = install.progress_text();
+                                (lf!("Downloading DiffCode {v}… {p}", "正在下载 {v}… {p}"), l("Update…", "更新…"), false, true)
+                            }
+                            Install::Ready { version: v, installer: Some(_) } => {
+                                (lf!("DiffCode {v} is downloaded · installs when DiffCode restarts", "{v} 已下载 · 重启时安装"), l("Restart…", "重启…"), true, true)
+                            }
+                            Install::Ready { version: v, installer: None } => {
+                                (lf!("DiffCode {v} is installed · used once DiffCode restarts", "{v} 已安装 · 重启后生效"), l("Restart…", "重启…"), true, true)
+                            }
+                        }
+                    } else if app.update.checking {
+                        (lf!("DiffCode {current} · checking…", "当前版本 {current} · 正在检查…"), l("Check Now", "立即检查"), false, false)
                     } else if let Some(release) = &app.update.available {
                         let v = &release.version;
-                        (lf!("You have {current} · DiffCode {v} is available", "当前版本 {current} · {v} 已发布"), l("Download…", "下载…"), true)
+                        let button = if app.can_install(release) { l("Update…", "更新…") } else { l("Download…", "下载…") };
+                        (lf!("You have {current} · DiffCode {v} is available", "当前版本 {current} · {v} 已发布"), button, true, true)
                     } else {
                         let note = match &app.update.last {
                             Some(Err(e)) => lf!("DiffCode {current} · couldn't check: {e}", "当前版本 {current} · 检查失败：{e}"),
                             Some(Ok(())) => lf!("DiffCode {current} is up to date", "DiffCode {current} 已是最新版本"),
                             None => lf!("This is DiffCode {current}", "当前版本 {current}"),
                         };
-                        (note, l("Check Now", "立即检查"), true)
+                        (note, l("Check Now", "立即检查"), true, false)
                     };
                     let line = Rect::new(body.x, y - t.s(10.0), body.w, t.s(24.0));
                     let bf = t.font_w(11.0, Weight::Semibold);
                     let bw = ui.text_width(&button, bf).ceil() + t.s(18.0);
                     let b = Rect::new(line.right() - bw, line.center().y - t.s(11.0), bw, t.s(22.0));
                     let hit = ui.interact(Id::new("check-updates"), b);
-                    let offer = app.update.available.is_some() && !app.update.checking;
                     if offer {
-                        ui.round(b, t.s(6.0), t.accent.alpha(if hit.hovered { 0.85 } else { 1.0 }));
+                        ui.round(b, t.s(6.0), t.accent.alpha(if !enabled { 0.45 } else if hit.hovered { 0.85 } else { 1.0 }));
                         ui.label_with(b, &button, bf, t.on_accent, Align::Center, Overflow::Clip);
                     } else {
                         ui.round(b, t.s(6.0), if hit.hovered && enabled { t.hover } else { t.text.alpha(0.06) });

@@ -537,7 +537,7 @@ impl App {
         }
         // The main window looks for updates; one per folder would ask as often as there are windows.
         if self.single.is_none() {
-            self.start_updates(platform.http_get());
+            self.start_updates(platform.http_get(), platform.http_download(), platform.update_installer());
         }
         // The repositories inside a window's own: looking for them takes git a while, so they come a moment later.
         if self.single.is_some() {
@@ -2702,6 +2702,12 @@ impl App {
 
     /// Starts DiffCode again (to show another language), once what is unsaved is saved.
     pub fn restart(&mut self) {
+        // Not to finish an update, unless that is what it is for (`restart_to_update`).
+        self.update.restart_into = None;
+        self.restart_now();
+    }
+
+    pub(crate) fn restart_now(&mut self) {
         self.restarting = true;
         if self.quit_requested() {
             self.quit_agreed();
@@ -2711,7 +2717,10 @@ impl App {
     /// The quit (or restart) was agreed to: close without asking twice, and open again for a restart.
     pub fn quit_agreed(&mut self) {
         if std::mem::take(&mut self.restarting) {
-            if let Ok(exe) = std::env::current_exe() {
+            if let Some((program, arguments)) = self.update.restart_into.take() {
+                // The update's installer, once this copy has closed: it opens DiffCode again (#67).
+                update::run_once_closed(program, arguments);
+            } else if let Some(exe) = update::own_program() {
                 // Tells the new copy to wait for this one to close rather than hand over to it; a window of one
                 // folder comes back as one.
                 let mut command = std::process::Command::new(exe);

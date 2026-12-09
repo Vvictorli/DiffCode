@@ -50,6 +50,8 @@ mod mac;
 mod win;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod linux_update;
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -695,9 +697,11 @@ fn render_app(args: &[String], out: &str, dark: bool) {
             self.0 = Some(text.to_string());
         }
     }
-    /// The clipboard, the reply a fake GitHub gives to the update check (`--update-json <file>`), and what the
-    /// file dialogs answer (`--pick-file <file>`, `--save-file <file>`).
-    struct Harness(Clip, Option<String>, Option<PathBuf>, Option<PathBuf>);
+    /// The clipboard, the reply a fake GitHub gives to the update check (`--update-json <file>`), what the
+    /// file dialogs answer (`--pick-file <file>`, `--save-file <file>`), and the update's package (`--update-package
+    /// <file>`: downloaded slowly, checked against its own checksum, "installed" as on Windows by an installer that
+    /// prints its arguments once the harness ends; HARNESS_UPDATE_FAIL=1 makes installing fail).
+    struct Harness(Clip, Option<String>, Option<PathBuf>, Option<PathBuf>, Option<PathBuf>);
     impl Platform for Harness {
         fn clipboard(&mut self) -> &mut dyn Clipboard {
             &mut self.0
@@ -736,7 +740,36 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         }
         fn http_get(&self) -> Option<diffcode_ui::platform::HttpGet> {
             let json = self.1.clone()?;
-            Some(std::sync::Arc::new(move |_: &str| Ok(json.clone())))
+            let package = self.4.clone();
+            Some(std::sync::Arc::new(move |url: &str| match &package {
+                Some(p) if url.ends_with(".txt") => {
+                    let hash = diffcode_ui::core::util::sha256_file(p).map_err(|e| e.to_string())?;
+                    Ok(format!("{hash}  DiffCode-Setup-x64.exe\n"))
+                }
+                _ => Ok(json.clone()),
+            }))
+        }
+        fn http_download(&self) -> Option<diffcode_ui::platform::HttpDownload> {
+            let package = self.4.clone()?;
+            Some(std::sync::Arc::new(move |url: &str, path: &Path, progress: &dyn Fn(u64, Option<u64>)| {
+                eprintln!("download {url}");
+                let data = std::fs::read(&package).map_err(|e| e.to_string())?;
+                let total = data.len() as u64;
+                for i in 1..=10u64 {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    progress(total * i / 10, Some(total));
+                }
+                std::fs::write(path, data).map_err(|e| e.to_string())
+            }))
+        }
+        fn update_installer(&self) -> Option<diffcode_ui::platform::UpdateInstall> {
+            self.4.as_ref()?;
+            Some(std::sync::Arc::new(|setup: &Path| {
+                if std::env::var_os("HARNESS_UPDATE_FAIL").is_some() {
+                    return Err("there is no room on the disk".into());
+                }
+                Ok(Some((PathBuf::from("/bin/echo"), vec!["installer".into(), setup.display().to_string(), "/SILENT".into()])))
+            }))
         }
         fn app_icon(&self, pixels: u32) -> Option<std::sync::Arc<Vec<u8>>> {
             let ico = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/res/DiffCode.ico")).ok()?;
@@ -782,6 +815,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         flag("--update-json").and_then(|p| std::fs::read_to_string(p).ok()),
         flag("--pick-file").map(PathBuf::from),
         flag("--save-file").map(PathBuf::from),
+        flag("--update-package").map(PathBuf::from),
     );
 
     let mut run = |app: &mut App, st: &mut UiState, event: Option<Event>, write: bool| {
@@ -1001,6 +1035,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     if let Some(text) = &platform.0 .0 {
         eprintln!("clipboard: {text}");
     }
+    diffcode_ui::app::update::run_after_exit();
 }
 
 #[cfg(windows)]
@@ -1030,7 +1065,7 @@ fn main() {
         .collect();
     let launch = launch::decide(&args[1..], cwd.as_deref(), env_path("USERPROFILE").as_deref(), &inside);
     let (mut single, mut handed) = (None, None);
-    let _instance = match launch {
+    let instance = match launch {
         Launch::Single(repository) => {
             let Some(instance) = win::single_window(repository.key(), relaunch) else { return };
             single = Some(repository);
@@ -1058,6 +1093,9 @@ fn main() {
         app.open_folders(vec![folder]);
     }
     win::run(Box::new(app));
+    // An update's installer runs now that the window has gone, once the locks it looks for are let go (#67).
+    drop(instance);
+    diffcode_ui::app::update::run_after_exit();
 }
 
 #[cfg(target_os = "linux")]

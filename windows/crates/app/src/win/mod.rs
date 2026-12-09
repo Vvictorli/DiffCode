@@ -7,6 +7,7 @@
 
 mod print;
 mod render;
+mod update;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -37,7 +38,7 @@ use windows::Win32::Graphics::Imaging::{
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Networking::WinInet::{
     HttpQueryInfoW, InternetCloseHandle, InternetOpenUrlW, InternetOpenW, InternetReadFile, InternetSetOptionW,
-    HTTP_QUERY_FLAG_NUMBER, HTTP_QUERY_STATUS_CODE, INTERNET_FLAG_NO_CACHE_WRITE, INTERNET_FLAG_NO_COOKIES,
+    HTTP_QUERY_CONTENT_LENGTH, HTTP_QUERY_FLAG_NUMBER, HTTP_QUERY_STATUS_CODE, INTERNET_FLAG_NO_CACHE_WRITE, INTERNET_FLAG_NO_COOKIES,
     INTERNET_FLAG_NO_UI, INTERNET_FLAG_RELOAD, INTERNET_OPEN_TYPE_PRECONFIG, INTERNET_OPTION_CONNECT_TIMEOUT,
     INTERNET_OPTION_RECEIVE_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT,
 };
@@ -858,6 +859,22 @@ fn web_picture(url: &str) -> Result<Vec<u8>, String> {
 
 /// The body of `url`, which must answer 200, of `limit` bytes at most.
 fn web_fetch(url: &str, accept: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    web_stream(url, accept, &mut |piece, _| {
+        body.extend_from_slice(piece);
+        if body.len() > limit {
+            return Err("reply too large".into());
+        }
+        Ok(())
+    })?;
+    Ok(body)
+}
+
+/// Takes a reply's body a piece at a time, with its whole size when the server says it.
+type BodySink<'a> = dyn FnMut(&[u8], Option<u64>) -> Result<(), String> + 'a;
+
+/// Hands the body of `url`, which must answer 200, to `sink` piece by piece as it comes.
+fn web_stream(url: &str, accept: &str, sink: &mut BodySink) -> Result<(), String> {
     struct Handle(*mut core::ffi::c_void);
     impl Drop for Handle {
         fn drop(&mut self) {
@@ -898,8 +915,15 @@ fn web_fetch(url: &str, accept: &str, limit: usize) -> Result<Vec<u8>, String> {
         let mut status = 0u32;
         let mut len = 4u32;
         let _ = HttpQueryInfoW(request.0, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, Some(&mut status as *mut u32 as *mut _), &mut len, None);
-        let mut body = Vec::new();
-        let mut buf = vec![0u8; 16 * 1024];
+        if status != 200 {
+            return Err(format!("HTTP {status}"));
+        }
+        let mut size = 0u32;
+        let mut len = 4u32;
+        let total = HttpQueryInfoW(request.0, HTTP_QUERY_CONTENT_LENGTH | HTTP_QUERY_FLAG_NUMBER, Some(&mut size as *mut u32 as *mut _), &mut len, None)
+            .is_ok()
+            .then_some(size as u64);
+        let mut buf = vec![0u8; 64 * 1024];
         loop {
             let mut read = 0u32;
             if InternetReadFile(request.0, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut read).is_err() {
@@ -908,15 +932,9 @@ fn web_fetch(url: &str, accept: &str, limit: usize) -> Result<Vec<u8>, String> {
             if read == 0 {
                 break;
             }
-            body.extend_from_slice(&buf[..read as usize]);
-            if body.len() > limit {
-                return Err("reply too large".into());
-            }
+            sink(&buf[..read as usize], total)?;
         }
-        if status != 200 {
-            return Err(format!("HTTP {status}"));
-        }
-        Ok(body)
+        Ok(())
     }
 }
 
@@ -1799,6 +1817,14 @@ impl Platform for WinPlatform {
 
     fn http_bytes(&self) -> Option<HttpBytes> {
         Some(Arc::new(web_picture))
+    }
+
+    fn http_download(&self) -> Option<diffcode_ui::platform::HttpDownload> {
+        Some(update::download())
+    }
+
+    fn update_installer(&self) -> Option<diffcode_ui::platform::UpdateInstall> {
+        update::installer()
     }
 
     fn thumbnailer(&self) -> Option<Thumbnailer> {

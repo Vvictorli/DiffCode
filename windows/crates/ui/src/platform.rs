@@ -23,6 +23,15 @@ pub type HttpGet = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 /// proxy settings, without cookies, of 25 MB at most.
 pub type HttpBytes = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
 
+/// Saves a URL's body to a file, from any thread, telling `progress` the bytes so far and the whole size when the
+/// server says it: an update's package (#67).
+pub type HttpDownload = Arc<dyn Fn(&str, &Path, &dyn Fn(u64, Option<u64>)) -> Result<(), String> + Send + Sync>;
+
+/// Installs an update's package, downloaded and checked, from any thread (#67). `Ok(None)`: installed, and starting
+/// DiffCode again starts the new version (Linux). `Ok(Some((program, arguments)))`: what installs it once DiffCode
+/// has closed, and opens it again (the installer, on Windows).
+pub type UpdateInstall = Arc<dyn Fn(&Path) -> Result<Option<(PathBuf, Vec<String>)>, String> + Send + Sync>;
+
 /// Wakes the interface from another thread: the shell runs a frame soon after, on its own thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -121,6 +130,16 @@ pub trait Platform {
     }
     /// Fetching from the web, for the update check; None where DiffCode does not look for updates itself.
     fn http_get(&self) -> Option<HttpGet> {
+        None
+    }
+    /// Downloading an update's package; None where DiffCode does not update itself.
+    fn http_download(&self) -> Option<HttpDownload> {
+        None
+    }
+    /// Installing an update DiffCode downloaded; None where this copy cannot install one itself (one not put there by
+    /// DiffCode's installer, or in a folder it cannot write to): Download then saves the package for the user to
+    /// install.
+    fn update_installer(&self) -> Option<UpdateInstall> {
         None
     }
     /// Fetching pictures from the web, for Markdown pages; None where the system has no way to.

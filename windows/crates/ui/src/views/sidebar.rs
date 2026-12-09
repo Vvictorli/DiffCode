@@ -587,10 +587,20 @@ fn sidebar_footer(app: &mut App, ui: &mut Ui, rect: Rect) {
         app.present(Popup::Settings);
     }
 
-    // A newer release: a quiet pill until it is installed or skipped (just the arrow when the sidebar is narrow).
-    if let Some(release) = app.update_offered() {
-        let v = release.version.clone();
-        let text = l("Update", "更新");
+    // A newer release: a quiet pill until it is installed or skipped (just the arrow when the sidebar is narrow);
+    // while it downloads, how far it has got, then Restart to finish it (#67).
+    use crate::app::update::Install;
+    let pill = match &app.update.install {
+        Some(install @ Install::Downloading { version, .. }) => {
+            Some((install.progress_text(), lf!("Downloading DiffCode {version}…", "正在下载 DiffCode {version}…"), install.fraction().or(Some(0.0))))
+        }
+        Some(Install::Ready { version, .. }) => Some((l("Restart", "重启"), lf!("Restart to update to DiffCode {version}", "重启以更新到 DiffCode {version}"), None)),
+        None => app.update_offered().map(|release| {
+            let v = &release.version;
+            (l("Update", "更新"), lf!("DiffCode {v} is available", "DiffCode {v} 已发布"), None)
+        }),
+    };
+    if let Some((text, tip, fraction)) = pill {
         let font = t.font_w(11.0, Weight::Semibold);
         let glyph = t.s(12.0);
         let full = t.s(8.0) + glyph + t.s(4.0) + ui.text_width(&text, font).ceil() + t.s(9.0);
@@ -599,12 +609,17 @@ fn sidebar_footer(app: &mut App, ui: &mut Ui, rect: Rect) {
         let r = Rect::new(right - w, rect.center().y - t.s(11.0), w, t.s(22.0));
         let hit = ui.interact(Id::new("footer-update"), r);
         ui.round(r, t.s(11.0), t.accent.alpha(if hit.hovered { 0.24 } else { 0.14 }));
+        if let Some(f) = fraction {
+            ui.push_clip(Rect::new(r.x, r.y, r.w * f, r.h));
+            ui.round(r, t.s(11.0), t.accent.alpha(0.22));
+            ui.pop_clip();
+        }
         let gx = if w == full { r.x + t.s(8.0) } else { r.center().x - glyph / 2.0 };
         ui.icon(Icon::ArrowDownload, Rect::new(gx, r.center().y - glyph / 2.0, glyph, glyph), t.accent);
         if w == full {
             ui.label_with(Rect::new(gx + glyph + t.s(4.0), r.y, r.right() - gx - glyph - t.s(4.0), r.h), &text, font, t.accent, Align::Left, Overflow::Clip);
         }
-        ui.tooltip(&hit, &lf!("DiffCode {v} is available", "DiffCode {v} 已发布"));
+        ui.tooltip(&hit, &tip);
         if hit.clicked {
             app.show_update_dialog();
         }

@@ -997,6 +997,15 @@ impl Platform for LinuxPlatform {
         Some(Arc::new(move |url: &str| tool.picture(url)))
     }
 
+    fn http_download(&self) -> Option<diffcode_ui::platform::HttpDownload> {
+        let tool = web::WebTool::find()?;
+        Some(Arc::new(move |url: &str, path: &Path, progress: &dyn Fn(u64, Option<u64>)| tool.download(url, path, progress)))
+    }
+
+    fn update_installer(&self) -> Option<diffcode_ui::platform::UpdateInstall> {
+        crate::linux_update::installer()
+    }
+
     fn thumbnailer(&self) -> Option<Thumbnailer> {
         Some(Arc::new(thumbnail_png))
     }
