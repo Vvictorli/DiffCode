@@ -170,6 +170,8 @@ pub struct Settings {
     /// The Changes list is git's index, staged and unstaged, and Commit commits what is staged (#35); off, ticks pick
     /// what to commit and the index is left alone.
     pub use_staging_area: bool,
+    /// Commit and Push shows the push dialog before pushing (#62); off, it pushes to the upstream at once.
+    pub confirm_commit_push: bool,
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     pub terminal_visible: bool,
     /// Projects in the sidebar, in order, and the one selected.
@@ -280,6 +282,7 @@ impl Default for Settings {
             follow_file: false,
             show_ignored_files: false,
             use_staging_area: false,
+            confirm_commit_push: true,
             terminal_visible: false,
             projects: Vec::new(),
             selected_project: None,
@@ -390,6 +393,7 @@ impl Settings {
         s.follow_file = b("followFile").unwrap_or(false);
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
+        s.confirm_commit_push = b("confirmCommitPush").unwrap_or(true);
         s.prominent_scrollbars = b("prominentScrollbars").unwrap_or(false);
         s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
@@ -479,6 +483,7 @@ impl Settings {
         put("followFile", self.follow_file.to_string());
         put("showIgnoredFiles", self.show_ignored_files.to_string());
         put("useStagingArea", self.use_staging_area.to_string());
+        put("confirmCommitPush", self.confirm_commit_push.to_string());
         put("prominentScrollbars", self.prominent_scrollbars.to_string());
         put("scrollIntoNextFile", self.scroll_into_next_file.to_string());
         put("terminalVisible", self.terminal_visible.to_string());

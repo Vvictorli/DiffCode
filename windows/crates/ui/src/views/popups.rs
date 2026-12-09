@@ -1173,6 +1173,22 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
                 y += t.s(28.0);
 
+                let r = row(ui, &mut y, &l("Commit and Push", "提交并推送"));
+                let titles = vec![l("Confirm the push", "先确认推送"), l("Push at once", "直接推送")];
+                let current = usize::from(!app.settings.confirm_commit_push);
+                if let Some(i) = segmented(ui, Id::new("set-commit-push"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                    app.settings.confirm_commit_push = i == 0;
+                    app.settings.save();
+                }
+                let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+                let note = if app.settings.confirm_commit_push {
+                    l("After the commit, the commits to push are listed for a last look", "提交后先列出要推送的提交，确认后再推送")
+                } else {
+                    l("Pushes to the upstream right after the commit; a new branch still asks", "提交后直接推送到上游分支；新分支仍会先问你")
+                };
+                ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+                y += t.s(28.0);
+
                 let r = row(ui, &mut y, &l("Fetch automatically", "自动获取"));
                 let title = auto_fetch_title(app.settings.auto_fetch_minutes);
                 if let Some(at) = dropdown_button(ui, Id::new("set-auto-fetch"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
@@ -1245,8 +1261,8 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         SettingsSection::Fonts => (if app.has_terminal() { 5 } else { 3 }, 0, 0.0),
         // The web pictures' line.
         SettingsSection::Viewer => (5, 1, 0.0),
-        // The staging area's, the automatic fetch's (#51) and the AI command's (#35).
-        SettingsSection::Git => (4, 3, 0.0),
+        // The staging area's, Commit and Push's (#62), the automatic fetch's (#51) and the AI command's (#35).
+        SettingsSection::Git => (5, 4, 0.0),
     };
     let rows = rows as f32;
     t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0) + notes as f32 * t.s(28.0) + t.s(extra)

@@ -79,7 +79,8 @@ extension AppStore {
     }
 
     /// Commits the ticked files with the message typed below the list.
-    /// - Parameter thenPush: Commit and Push: the push dialog follows a commit that went through.
+    /// - Parameter thenPush: Commit and Push: a commit that went through is pushed, after the push dialog unless that
+    ///   is switched off in Settings (#62).
     func commitCurrent(thenPush: Bool = false) {
         if groupInView != nil {
             commitGroup()
@@ -137,7 +138,7 @@ extension AppStore {
                     self.showToast(L("Committed \(files)\(part) · \(result.shortHash)", "已提交 \(files)\(part) · \(result.shortHash)"),
                                    action: ToastAction(title: L("Undo Commit", "撤销提交")) { [weak self] in self?.undoLastCommit() })
                 }
-                if thenPush { self.push(in: project) }
+                if thenPush { self.push(in: project, asking: self.settings.confirmCommitPush) }
             } catch {
                 project.refresh()
                 self.showFailure(L("Commit failed", "提交失败"), error, note: self.sandboxNote(for: error))
@@ -207,7 +208,7 @@ extension AppStore {
                 if project.commitMessage == message { project.commitMessage = "" }
                 self.afterHistoryChanged(project)
                 self.showToast(L("Merge committed · \(result.shortHash)", "合并已提交 · \(result.shortHash)"))
-                if thenPush { self.push(in: project) }
+                if thenPush { self.push(in: project, asking: self.settings.confirmCommitPush) }
             } catch {
                 project.refresh()
                 self.showFailure(L("Commit failed", "提交失败"), error, note: self.sandboxNote(for: error))

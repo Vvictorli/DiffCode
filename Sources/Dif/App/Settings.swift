@@ -167,6 +167,8 @@ final class Settings {
     /// The Changes list is git's index, staged and unstaged, and Commit commits what is staged (#35); off, ticks
     /// pick what to commit and the index is left alone.
     var useStagingArea: Bool
+    /// Commit and Push shows the push dialog before pushing (#62); off, it pushes to the upstream at once.
+    var confirmCommitPush: Bool
     /// The code view's scroll bar drawn wide and strong, as VS Code draws it, so it is easy to find and to grab.
     var prominentScrollbars: Bool
     /// The editor F4 opens the file in, at the line; nil until one is chosen.
@@ -225,6 +227,7 @@ final class Settings {
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
         showIgnoredFiles = defaults.bool(forKey: "showIgnoredFiles")
         useStagingArea = defaults.bool(forKey: "useStagingArea")
+        confirmCommitPush = defaults.object(forKey: "confirmCommitPush") as? Bool ?? true
         prominentScrollbars = defaults.bool(forKey: "prominentScrollbars")
         let autoFetch = defaults.object(forKey: "autoFetchMinutes") as? Int ?? 10
         autoFetchMinutes = Self.autoFetchChoices.contains(autoFetch) ? autoFetch : 10
@@ -279,6 +282,7 @@ final class Settings {
         defaults.set(followFile, forKey: "followFile")
         defaults.set(showIgnoredFiles, forKey: "showIgnoredFiles")
         defaults.set(useStagingArea, forKey: "useStagingArea")
+        defaults.set(confirmCommitPush, forKey: "confirmCommitPush")
         defaults.set(prominentScrollbars, forKey: "prominentScrollbars")
         defaults.set(autoFetchMinutes, forKey: "autoFetchMinutes")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key

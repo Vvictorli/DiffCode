@@ -375,7 +375,9 @@ extension AppStore {
     }
 
     /// ⇧⌘K: lists the commits a push would send, and pushes them on ↩.
-    func push(in project: Project? = nil) {
+    /// - Parameter asking: false for Commit and Push with its dialog switched off (#62): the push goes at once. A branch
+    ///   with no upstream yet, or one that has to pull first, is always asked about.
+    func push(in project: Project? = nil, asking: Bool = true) {
         guard let project = project ?? currentProject else { return }
         guard let branch = project.status.branch else {
             showToast(L("No branch is checked out (detached HEAD) · nothing to push", "当前不在任何分支上（游离 HEAD）· 无法推送"))
@@ -411,6 +413,10 @@ extension AppStore {
             }
             guard !commits.isEmpty || upstream == nil else {
                 self.showToast(L("Nothing to push · \(branch) is level with \(target)", "没有要推送的提交 · \(branch) 与 \(target) 一致"))
+                return
+            }
+            if !asking && upstream != nil {
+                self.performPush(branch: branch, remote: remote, target: target, count: commits.count, in: project)
                 return
             }
             let title: String

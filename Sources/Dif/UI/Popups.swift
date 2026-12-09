@@ -1018,6 +1018,24 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .trailing, spacing: 6) {
+                row(L("Commit and Push", "提交并推送")) {
+                    Picker("", selection: Binding(get: { settings.confirmCommitPush }, set: { settings.confirmCommitPush = $0; settings.save() })) {
+                        Text(L("Confirm the push", "先确认推送")).tag(true)
+                        Text(L("Push at once", "直接推送")).tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                Text(settings.confirmCommitPush
+                     ? L("After the commit, the commits to push are listed for a last look", "提交后先列出要推送的提交，确认后再推送")
+                     : L("Pushes to the upstream right after the commit; a new branch still asks", "提交后直接推送到上游分支；新分支仍会先问你"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .trailing, spacing: 6) {
                 row(L("Fetch automatically", "自动获取")) {
                     Picker("", selection: Binding(get: { settings.autoFetchMinutes }, set: { store.setAutoFetch($0) })) {
                         ForEach(Settings.autoFetchChoices, id: \.self) { minutes in
