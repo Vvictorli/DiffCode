@@ -39,7 +39,11 @@ struct FileTreePanel: View {
                                 get: { store.settings.followFile },
                                 set: { store.settings.followFile = $0; store.settings.save() }))
                         }
-                    IconButton(symbol: "arrow.down.right.and.arrow.up.left", help: L("Collapse All", "全部折叠"), size: 11) {
+                    // Its own picture: the arrows pointing in were the one that takes a maximized terminal back. Dimmed
+                    // where a click would change nothing: every folder shown closed, or the filter's matches showing
+                    // (they leave out what is open).
+                    IconButton(symbol: "arrow.down.and.line.horizontal.and.arrow.up", help: L("Collapse All", "全部折叠"), size: 11,
+                               isEnabled: !filtering && rows.contains { $0.isDirectory && $0.isExpanded }) {
                         project.treeExpanded.removeAll()
                     }
                 }

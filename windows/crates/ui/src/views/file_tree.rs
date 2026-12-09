@@ -52,11 +52,6 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
             .checked(follow)],
         );
     }
-    if icon_button(ui, Id::new("tree-collapse"), collapse, Icon::ArrowCollapseAll, &l("Collapse All", "全部折叠"), true, false).clicked {
-        if let Some(p) = app.project_mut(id) {
-            p.tree_expanded.clear();
-        }
-    }
     let Some(p) = app.project_mut(id) else { return };
     let was_filtering = !p.tree_filter.text.is_empty();
     let outcome = components::filter_field(ui, platform, Id::new("tree-filter"), field_rect, &mut p.tree_filter, &l("Filter files", "筛选文件"));
@@ -78,14 +73,26 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         }
     }
     let Some(p) = app.project(id) else { return };
-    if p.tree_index().is_none() {
-        if p.is_loading_tree {
+    let loaded = p.tree_index().is_some();
+    let loading = p.is_loading_tree;
+    let filtering = !p.tree_filter.text.trim().is_empty();
+    let rows = if loaded { p.tree_rows() } else { Vec::new() };
+    // Collapse All, drawn once the rows are known: dimmed where a click would change nothing, every folder shown closed
+    // or the filter's matches showing (they leave out what is open).
+    let any_open = !filtering && rows.iter().any(|r| r.is_directory && r.expanded);
+    if icon_button(ui, Id::new("tree-collapse"), collapse, Icon::ArrowCollapseAll, &l("Collapse All", "全部折叠"), any_open, false).clicked {
+        if let Some(p) = app.project_mut(id) {
+            p.tree_expanded.clear();
+        }
+        ui.request_repaint();
+    }
+    if !loaded {
+        if loading {
             components::spinner(ui, area.center(), t.s(8.0), t.text3);
         }
         return;
     }
-    let filtering = !p.tree_filter.text.trim().is_empty();
-    let rows = p.tree_rows();
+    let Some(p) = app.project(id) else { return };
     if rows.is_empty() {
         let (icon, title) = if filtering { (Icon::Filter, l("No files match", "没有匹配的文件")) } else { (Icon::Folder, l("No files", "没有文件")) };
         components::empty_state(ui, area, icon, &title, "");

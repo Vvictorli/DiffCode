@@ -590,6 +590,8 @@ struct IconButton: View {
     var help: String
     var isActive = false
     var size: CGFloat = 13
+    /// Off: dimmed and deaf, for a button that would do nothing now.
+    var isEnabled = true
     var action: () -> Void
     @State private var hovering = false
 
@@ -597,15 +599,16 @@ struct IconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.ui(size: size, weight: .medium))
-                .foregroundStyle(isActive ? Color.difAccent : Color.difText2)
+                .foregroundStyle(!isEnabled ? Color.difText3.opacity(0.6) : (isActive ? Color.difAccent : Color.difText2))
                 .frame(width: UI.s(26), height: UI.s(24))
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isActive ? Color.difSelection : (hovering ? Color.difHover : Color.clear))
+                        .fill(isActive ? Color.difSelection : (hovering && isEnabled ? Color.difHover : Color.clear))
                 )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(!isEnabled)
         .onHover { hovering = $0 }
         .help(help)
     }
