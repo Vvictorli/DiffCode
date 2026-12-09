@@ -230,6 +230,8 @@ pub struct Project {
     pub selected_commit_id: Option<String>,
     pub commit_files: Vec<FileChange>,
     pub commit_body: String,
+    /// The selected commit's message as the Log shows it, to select and copy part of (#65).
+    pub commit_message_view: crate::text_field::TextField,
     pub selected_commit_file_id: Option<String>,
     pub commit_collapsed: HashSet<String>,
     pub log_stale: bool,
@@ -346,6 +348,7 @@ impl Project {
             selected_commit_id: None,
             commit_files: Vec::new(),
             commit_body: String::new(),
+            commit_message_view: crate::text_field::TextField::read_only(),
             selected_commit_file_id: None,
             commit_collapsed: HashSet::new(),
             log_stale: false,

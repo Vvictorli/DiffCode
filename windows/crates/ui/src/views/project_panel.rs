@@ -19,8 +19,9 @@ use crate::core::remote::{PullMode, RepoOperation};
 use crate::core::util::{date_time_text, relative_text};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
-use crate::input::Key;
-use crate::paint::{Overflow, Weight};
+use crate::input::{Event, Key};
+use crate::paint::{CursorIcon, Overflow, Weight};
+use crate::text_field::Clipboard;
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
 use crate::ui::{Align, Id, Ui};
@@ -1727,9 +1728,55 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         // Scrolled to the end, the last line comes clear of the fade.
         scroll_area(ui, scroll_id, text_rect, text_h + fade, scroll);
         let offset = scroll.offset;
+        // The message is text to select and copy from (#65): drawn by a read-only field, laid out as above, the whole
+        // of it at its scrolled place so that the field itself never scrolls.
+        let field_id = Id::new("commit-message-text").with(id);
+        let shown = message.trim_end().to_string();
+        let mut field = app.project_mut(id).map(|p| std::mem::take(&mut p.commit_message_view)).unwrap_or_default();
+        (field.multiline, field.read_only) = (true, true);
+        if field.text != shown {
+            field.set_text(&shown);
+        }
+        // The keys it knows while it has the keyboard: moving, selecting, Ctrl+A and Ctrl+C; Esc goes back to the list.
+        if ui.has_focus(field_id) && !ui.is_consumed() {
+            if let Some(event @ (Event::Key { .. } | Event::Text(_) | Event::Preedit { .. })) = ui.event.clone() {
+                let mut copied = CopiedText(None);
+                match field.handle(&event, &mut copied) {
+                    FieldOutcome::Ignored => {}
+                    FieldOutcome::Cancel => {
+                        ui.consume();
+                        app.focus_request = Some(ids::list());
+                    }
+                    _ => {
+                        ui.consume();
+                        ui.request_repaint();
+                    }
+                }
+                if let Some(text) = copied.0 {
+                    app.requests.push(PlatformRequest::Copy(text));
+                }
+            }
+        }
+        let hit = ui.interact(field_id, text_rect);
+        if hit.hovered || hit.dragging {
+            ui.set_cursor(CursorIcon::Text);
+        }
+        if hit.secondary {
+            let selected = field.text[field.selection()].to_string();
+            let all = field.text.clone();
+            let mut items = Vec::new();
+            if !selected.is_empty() {
+                items.push(MenuItem::new(l("Copy", "复制"), move |app| app.requests.push(PlatformRequest::Copy(selected.clone()))));
+            }
+            items.push(MenuItem::new(l("Copy Commit Message", "复制提交信息"), move |app| {
+                app.requests.push(PlatformRequest::Copy(all.clone()));
+                app.show_toast(l("Copied the commit message", "已复制提交信息"));
+            }));
+            app.open_menu(ui.mouse(), items);
+        }
         ui.clipped(text_rect, |ui| {
-            let r = Rect::new(head.x + t.s(14.0), text_rect.y - offset, layout.size().w, text_h);
-            ui.draw_layout(&layout, r, t.text, Align::Left);
+            let r = Rect::new(head.x + t.s(14.0), text_rect.y - offset, max_w, text_h);
+            field.draw_text(ui, field_id, r, "", t.font(12.0), ui.has_focus(field_id), &hit);
             if scrolls {
                 // Bands of the panel's colour, ever less clear, short of the scrollbar.
                 const BANDS: usize = 7;
@@ -1740,6 +1787,9 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
                 }
             }
         });
+        if let Some(p) = app.project_mut(id) {
+            p.commit_message_view = field;
+        }
         let info = Rect::new(head.x + t.s(14.0), text_rect.bottom() + t.s(4.0), head.w - t.s(28.0), t.s(16.0));
         // The hash at the right copies the full hash.
         let hash = commit.short_hash();
@@ -1857,6 +1907,18 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         if handled {
             ui.consume();
         }
+    }
+}
+
+/// A clipboard that only keeps what a read-only field copies, to hand to the platform.
+struct CopiedText(Option<String>);
+
+impl Clipboard for CopiedText {
+    fn get(&mut self) -> Option<String> {
+        None
+    }
+    fn set(&mut self, text: &str) {
+        self.0 = Some(text.to_string());
     }
 }
 
