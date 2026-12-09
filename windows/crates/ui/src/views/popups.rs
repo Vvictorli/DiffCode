@@ -1222,6 +1222,19 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
                 y += t.s(28.0);
 
+                let r = row(ui, &mut y, &l("Network proxy", "网络代理"));
+                let title = app.settings.network_proxy.clone().unwrap_or_else(|| l("Not set", "未设置"));
+                if dropdown_button(ui, Id::new("set-proxy"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title).is_some() {
+                    app.edit_network_proxy();
+                }
+                let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+                let note = l(
+                    "Fetch, pull and push of HTTPS and SSH remotes go through it",
+                    "HTTPS 和 SSH 远程的获取、拉取、推送都走这个代理",
+                );
+                ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+                y += t.s(28.0);
+
                 let r = row(ui, &mut y, &l("External editor (F4)", "外部编辑器（F4）"));
                 let title = app.settings.editor.as_ref().map_or_else(|| l("Not set", "未设置"), |e| e.name.clone());
                 if let Some(at) = dropdown_button(ui, Id::new("set-editor"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
@@ -1276,8 +1289,9 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         SettingsSection::Fonts => (if app.has_terminal() { 5 } else { 3 }, 0, 0.0),
         // The web pictures' line.
         SettingsSection::Viewer => (5, 1, 0.0),
-        // The staging area's, Commit and Push's (#62), the automatic fetch's (#51) and the AI command's (#35).
-        SettingsSection::Git => (5, 4, 0.0),
+        // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the proxy's (#66) and the AI
+        // command's (#35).
+        SettingsSection::Git => (6, 5, 0.0),
     };
     let rows = rows as f32;
     t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0) + notes as f32 * t.s(28.0) + t.s(extra)

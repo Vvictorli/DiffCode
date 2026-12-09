@@ -41,6 +41,62 @@ enum Git {
     private static let executableLock = NSLock()
     nonisolated(unsafe) private static var resolvedExecutable: String?
 
+    /// The proxy fetch, pull and push go through (Settings → Network proxy, #66), for git on this Mac; nil: git's
+    /// own settings and the environment's.
+    static var proxy: String? {
+        get { proxyLock.lock(); defer { proxyLock.unlock() }; return proxyValue }
+        set {
+            let value = newValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            proxyLock.lock(); proxyValue = (value?.isEmpty ?? true) ? nil : value; proxyLock.unlock()
+        }
+    }
+    private static let proxyLock = NSLock()
+    nonisolated(unsafe) private static var proxyValue: String?
+
+    /// What tells git to use the proxy, before the command: `http.proxy` for HTTP and HTTPS remotes, and for a
+    /// command that reaches a remote, an ssh whose ProxyCommand is this app relaying through it (SSH remotes, see
+    /// `ProxyRelay`) — unless git is already told how to run ssh (GIT_SSH, GIT_SSH_COMMAND, core.sshCommand),
+    /// which is then left alone.
+    static func proxyArguments(_ proxy: String?, command: [String] = [], in dir: URL? = nil,
+                               environment: [String: String] = [:],
+                               relay: String? = Bundle.main.executablePath) -> [String] {
+        guard let proxy else { return [] }
+        var arguments = ["-c", "http.proxy=\(proxy)"]
+        if let dir, let relay, reachesRemote(command), environment["GIT_SSH_COMMAND"] == nil, environment["GIT_SSH"] == nil,
+           ProxyRelay.parse(proxy) != nil, !setsOwnSSH(in: dir, environment: environment) {
+            arguments += ["-c", "core.sshCommand=\(ProxyRelay.sshCommand(relay: relay))"]
+        }
+        return arguments
+    }
+
+    /// Whether git's arguments are a command that talks to a remote.
+    static func reachesRemote(_ command: [String]) -> Bool {
+        var words = command.makeIterator()
+        while let word = words.next() {
+            if word == "-c" || word == "-C" { _ = words.next(); continue }
+            if word.hasPrefix("-") { continue }
+            return ["fetch", "pull", "push", "ls-remote", "clone", "remote", "submodule"].contains(word)
+        }
+        return false
+    }
+
+    /// Whether the repository's git config (any level) sets core.sshCommand.
+    private static func setsOwnSSH(in dir: URL, environment: [String: String]) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: executable)
+        p.arguments = ["config", "--get", "core.sshCommand"]
+        p.currentDirectoryURL = dir
+        p.environment = environment
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return p.terminationStatus == 0 && !String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private static func locateExecutable() -> String {
         let fm = FileManager.default
         if let found = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) { return found }
@@ -171,9 +227,13 @@ enum Git {
     private static func makeProcess(_ args: [String], in dir: URL, extraEnvironment: [String: String] = [:]) -> Process {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
-        p.arguments = baseArgs + args
+        var env = environment(for: args).merging(extraEnvironment) { _, extra in extra }
+        let proxy = proxy
+        p.arguments = baseArgs + proxyArguments(proxy, command: args, in: dir, environment: env) + args
+        // For this app relaying an SSH remote's connection (`--proxy-relay`), started by ssh, started by git.
+        if let proxy { env[ProxyRelay.environmentKey] = proxy }
         p.currentDirectoryURL = dir
-        p.environment = environment(for: args).merging(extraEnvironment) { _, extra in extra }
+        p.environment = env
         p.standardInput = FileHandle.nullDevice
         return p
     }

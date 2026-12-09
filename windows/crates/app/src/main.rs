@@ -61,6 +61,10 @@ fn main() {
     use diffcode_ui::ui::{Ui, UiState};
 
     let args: Vec<String> = std::env::args().collect();
+    // ssh's ProxyCommand for the network proxy (#66), as the Linux app is.
+    if let Some(code) = diffcode_ui::core::proxy::relay_main(&args) {
+        std::process::exit(code);
+    }
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let dark = args.iter().any(|a| a == "--dark");
     let size = Size::new(1100.0, 700.0);
@@ -1107,6 +1111,10 @@ fn main() {
     use linux::instance::{Instance, Message};
 
     let args: Vec<String> = std::env::args().collect();
+    // ssh's ProxyCommand for SSH remotes through the network proxy (#66): before anything else starts.
+    if let Some(code) = diffcode_ui::core::proxy::relay_main(&args) {
+        std::process::exit(code);
+    }
     if args.iter().any(|a| a == "--version") {
         println!("DiffCode {}", env!("CARGO_PKG_VERSION"));
         return;

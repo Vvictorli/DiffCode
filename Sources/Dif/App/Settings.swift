@@ -176,6 +176,8 @@ final class Settings {
     /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; nil
     /// until one is chosen.
     var aiCommand: String?
+    /// The proxy git uses for remotes over HTTPS and SSH, such as http://127.0.0.1:7890 (#66); nil: git's own settings.
+    var networkProxy: String?
     /// How often, in minutes, the remotes of every project are fetched while a window shows (#51); 0 never.
     var autoFetchMinutes: Int
     static let autoFetchChoices = [0, 5, 10, 30, 60]
@@ -241,6 +243,7 @@ final class Settings {
             editor = ExternalEditor(name: defaults.string(forKey: "editorName") ?? "", command: command)
         }
         aiCommand = defaults.string(forKey: "aiCommand").flatMap { $0.isEmpty ? nil : $0 }
+        networkProxy = defaults.string(forKey: "networkProxy").flatMap { $0.isEmpty ? nil : $0 }
     }
 
     func save() {
@@ -294,6 +297,7 @@ final class Settings {
         defaults.set(editor?.name, forKey: "editorName")
         defaults.set(editor?.command, forKey: "editorCommand")
         defaults.set(aiCommand, forKey: "aiCommand")  // nil removes the key
+        defaults.set(networkProxy, forKey: "networkProxy")
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a
         // choice made since in System Settings.
     }

@@ -122,6 +122,33 @@ impl App {
         self.settings.auto_fetch_minutes = minutes;
         self.settings.save();
     }
+
+    /// Settings' network proxy (#66): asks for the address; empty, none.
+    pub fn edit_network_proxy(&mut self) {
+        use crate::app::dialog::{DialogRequest, DialogStyle};
+        use crate::core::lang::l;
+        let text = self.settings.network_proxy.clone().unwrap_or_default();
+        let request = DialogRequest::new(DialogStyle::Info, crate::icons::Icon::Globe, l("Network proxy", "网络代理"), l("Save", "保存"))
+            .message(l(
+                "Fetch, pull and push go through it, for HTTPS and SSH remotes alike, such as http://127.0.0.1:7890 or \
+                 socks5://127.0.0.1:1080. Leave it empty to use git's own settings. Where git is already told how to run ssh \
+                 (core.sshCommand, GIT_SSH_COMMAND), that is kept.",
+                "HTTPS 和 SSH 远程的获取、拉取、推送都走这个代理，例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080。\
+                 留空则用 git 自己的设置。已经给 git 指定了 ssh 命令（core.sshCommand、GIT_SSH_COMMAND）的，保持不变。",
+            ))
+            .with_input("http://127.0.0.1:7890", &text, |t| {
+                t.trim().contains(char::is_whitespace).then(|| l("A proxy address has no spaces", "代理地址里不能有空格"))
+            })
+            .answer(|app, answer| app.set_network_proxy(Some(answer.text)));
+        self.ask(request);
+    }
+
+    pub fn set_network_proxy(&mut self, proxy: Option<String>) {
+        let proxy = proxy.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+        crate::core::git::set_proxy(proxy.as_deref());
+        self.settings.network_proxy = proxy;
+        self.settings.save();
+    }
 }
 
 #[cfg(test)]

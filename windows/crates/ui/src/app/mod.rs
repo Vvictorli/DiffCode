@@ -379,6 +379,7 @@ pub struct App {
 
 impl App {
     pub fn new(settings: Settings) -> Self {
+        crate::core::git::set_proxy(settings.network_proxy.as_deref());
         let mut viewer = Viewer::default();
         viewer.unified = settings.unified;
         viewer.markdown_views = (settings.markdown_file_view, settings.markdown_diff_view);

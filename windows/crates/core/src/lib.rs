@@ -6,6 +6,7 @@ pub mod lang;
 pub mod util;
 pub mod text_codec;
 pub mod git;
+pub mod proxy;
 pub mod wsl;
 pub mod ssh;
 pub mod host;

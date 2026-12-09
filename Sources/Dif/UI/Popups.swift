@@ -1053,6 +1053,15 @@ struct SettingsView: View {
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Network proxy", "网络代理")) { proxyPicker(settings.networkProxy) }
+                Text(L("Fetch, pull and push of HTTPS and SSH remotes go through it",
+                       "HTTPS 和 SSH 远程的获取、拉取、推送都走这个代理"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if AppEnvironment.canOpenEditors {
                 row(L("External editor (F4)", "外部编辑器（F4）")) { editorPicker(settings.editor) }
             }
@@ -1200,6 +1209,26 @@ struct SettingsView: View {
             if let typed { Text(typed).tag(String?.some(typed)) }
             Divider()
             Text(L("Custom Command…", "自定义命令…")).tag(String?.some(custom))
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(width: UI.s(240), alignment: .trailing)
+    }
+
+    /// The proxy set (or none), and a way to type one (#66).
+    private func proxyPicker(_ current: String?) -> some View {
+        let edit = "\u{0}edit"
+        return Picker("", selection: Binding(get: { current }, set: { choice in
+            if choice == edit {
+                store.editNetworkProxy()
+            } else {
+                store.setNetworkProxy(choice)
+            }
+        })) {
+            Text(L("Not set", "未设置")).tag(String?.none)
+            if let current { Text(current).tag(String?.some(current)) }
+            Divider()
+            Text(current == nil ? L("Set Proxy…", "设置代理…") : L("Change Proxy…", "修改代理…")).tag(String?.some(edit))
         }
         .pickerStyle(.menu)
         .labelsHidden()

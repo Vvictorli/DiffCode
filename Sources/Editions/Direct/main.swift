@@ -24,6 +24,9 @@ import Sparkle
     }
 }
 
+// ssh's ProxyCommand for SSH remotes through the network proxy (#66): before anything else starts.
+if let status = ProxyRelay.main(CommandLine.arguments) { exit(status) }
+
 MainActor.assumeIsolated {
     DiffCodeApp.run(edition: .direct, updater: SparkleUpdater())
 }

@@ -158,6 +158,9 @@ fn base_environment() -> &'static Vec<(String, String)> {
 
 const BASE_ARGS: &[&str] = &["--no-pager", "-c", "core.quotepath=false", "-c", "color.ui=false"];
 
+/// Sets the proxy git on this computer uses (Settings → Network proxy, #66).
+pub use crate::proxy::set_proxy;
+
 // MARK: - Cancellation
 
 /// Lets another thread stop a running git (or any child) process.
@@ -293,9 +296,12 @@ impl Cmd {
                 c.args(at.command_line("git")).args(BASE_ARGS).args(self.args.iter().map(|a| at.linux_argument(a)));
                 c
             }
+            // Not for WSL's git: 127.0.0.1 there is the distro's own machine, not this one.
             None => {
-                let mut c = Command::new(executable());
-                c.args(BASE_ARGS).args(&self.args).current_dir(&self.dir);
+                let git = executable();
+                let mut c = Command::new(&git);
+                let proxy = crate::proxy::git_args(&self.dir, &git, base_environment(), &self.args);
+                c.args(BASE_ARGS).args(proxy).args(&self.args).current_dir(&self.dir);
                 c
             }
         };
@@ -309,6 +315,10 @@ impl Cmd {
         for (k, v) in &self.env {
             c.env(k, v);
             passed.push(k);
+        }
+        // For DiffCode relaying an SSH remote's connection (`--proxy-relay`), started by ssh, started by git.
+        if let (None, Some(proxy)) = (&wsl, crate::proxy::proxy()) {
+            c.env(crate::proxy::RELAY_ENV, proxy);
         }
         if wsl.is_some() {
             // wsl.exe hands the distro only the variables WSLENV names.

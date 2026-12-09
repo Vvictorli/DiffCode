@@ -111,6 +111,7 @@ final class AppStore {
 
     init(single: SingleRepository? = nil) {
         self.single = single
+        Git.proxy = settings.networkProxy
         viewer.settings = settings
         viewer.onExit = { [weak self] in
             guard let self else { return }
@@ -262,6 +263,28 @@ final class AppStore {
         settings.save()
         // What a shorter interval makes due goes now.
         autoFetcher.runDue()
+    }
+
+    /// Settings' network proxy (#66): asks for the address; empty, none.
+    func editNetworkProxy() {
+        var request = DialogRequest(
+            style: .info, symbol: "globe",
+            title: L("Network proxy", "网络代理"),
+            message: L("Fetch, pull and push go through it, for HTTPS and SSH remotes alike, such as http://127.0.0.1:7890 or socks5://127.0.0.1:1080. "
+                       + "Leave it empty to use git's own settings. Where git is already told how to run ssh (core.sshCommand, GIT_SSH_COMMAND), that is kept.",
+                       "HTTPS 和 SSH 远程的获取、拉取、推送都走这个代理，例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080。"
+                       + "留空则用 git 自己的设置。已经给 git 指定了 ssh 命令（core.sshCommand、GIT_SSH_COMMAND）的，保持不变。"),
+            confirmTitle: L("Save", "保存"))
+        request.input = .init(placeholder: "http://127.0.0.1:7890", text: settings.networkProxy ?? "")
+        request.onSubmit = { [weak self] proxy in self?.setNetworkProxy(proxy) }
+        ask(request)
+    }
+
+    func setNetworkProxy(_ proxy: String?) {
+        let value = proxy?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        settings.networkProxy = value.isEmpty ? nil : value
+        Git.proxy = settings.networkProxy
+        settings.save()
     }
 
     private func updateMemoryReadout() {
