@@ -186,20 +186,21 @@ pub fn plan_rects(preset: Preset, drawn: &[Region], area: Rect, gap: f32) -> Vec
         .collect()
 }
 
-/// A floor plan in the window's colours: the sidebar and the list as panels, the viewer as the editor, the terminals
-/// darker, with the window's lines between them.
+/// A floor plan in shades of the text colour, outlined: the viewer faintest, then the sidebar, the list, and the
+/// terminals strongest. Shades of the text read on any background; the window's own colours all but vanished on a
+/// dark one.
 pub fn draw_picture(ui: &mut Ui, preset: Preset, area: Rect) {
     let t = ui.theme;
-    ui.round(area, t.s(4.0), t.border);
     for (region, rect) in plan_rects(preset, &Region::ALL, area, 2.0) {
-        let fill = match region {
-            Region::Sidebar => t.sidebar,
-            Region::List => t.panel,
-            Region::Viewer => t.window,
-            Region::Terminal => t.text2.alpha(0.55),
+        let strength = match region {
+            Region::Viewer => 0.18,
+            Region::Sidebar => 0.32,
+            Region::List => 0.48,
+            Region::Terminal => 0.74,
         };
-        ui.round(rect.inset(1.0), t.s(2.0), fill);
+        ui.round(rect.inset(1.0), t.s(2.0), t.text.alpha(strength));
     }
+    ui.painter.stroke_round_rect(area.inset(0.5), t.s(4.0), 1.0, t.text.alpha(0.55));
 }
 
 /// The six floor plans in a row, small, for Settings: the one in use outlined.

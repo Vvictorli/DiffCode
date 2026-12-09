@@ -292,23 +292,25 @@ struct PlanCard: View {
     }
 }
 
-/// A floor plan in the window's colours: the sidebar and the list as panels, the viewer as the editor, the terminals
-/// darker, with the window's lines between them.
+/// A floor plan in shades of the text colour, outlined: the viewer faintest, then the sidebar, the list, and the
+/// terminals strongest. Shades of the text read on any background; the window's own colours all but vanished on a
+/// dark one.
 struct FloorPlanPicture: View {
     let preset: WindowLayout.Preset
 
     var body: some View {
         Canvas { context, size in
-            context.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 5), with: .color(.difBorder))
             for (region, rect) in FloorPlan.rects(preset, drawn: Set(WindowLayout.Region.allCases), in: size, gap: 2) {
-                let fill: Color = switch region {
-                case .sidebar: .difPanel
-                case .list: .difChip
-                case .viewer: .difWindow
-                case .terminal: .difText2.opacity(0.55)
+                let strength: Double = switch region {
+                case .viewer: 0.18
+                case .sidebar: 0.32
+                case .list: 0.48
+                case .terminal: 0.74
                 }
-                context.fill(Path(roundedRect: rect.insetBy(dx: 1, dy: 1), cornerRadius: 2.5), with: .color(fill))
+                context.fill(Path(roundedRect: rect.insetBy(dx: 1, dy: 1), cornerRadius: 2.5), with: .color(.difText.opacity(strength)))
             }
+            context.stroke(Path(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5),
+                           with: .color(.difText.opacity(0.55)), lineWidth: 1)
         }
     }
 }
