@@ -131,6 +131,21 @@ impl Terminals {
     }
 }
 
+/// Whether the shell has a program in the foreground, and its name.
+fn check_foreground(s: &mut Session, platform: &mut dyn Platform) {
+    let Some(pid) = s.pid else { return };
+    match platform.foreground_process(pid) {
+        Some(name) => {
+            s.is_busy = true;
+            s.process_name = name;
+        }
+        None => {
+            s.is_busy = false;
+            s.process_name = s.shell.name();
+        }
+    }
+}
+
 /// A tab picked by its place in the list, or the one next to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabKey {
@@ -694,18 +709,17 @@ impl App {
         }
         self.terminals.next_poll = Some(now + POLL);
         for s in self.terminals.sessions.iter_mut().filter(|s| !s.has_ended) {
-            let Some(pid) = s.pid else { continue };
-            match platform.foreground_process(pid) {
-                Some(name) => {
-                    s.is_busy = true;
-                    s.process_name = name;
-                }
-                None => {
-                    s.is_busy = false;
-                    s.process_name = s.shell.name();
-                }
-            }
+            check_foreground(s, platform);
         }
+    }
+
+    /// A tab's ✕: closes it, asking first when a program is running in it, looked up now rather than at the last poll
+    /// (one started a moment ago counts).
+    pub fn close_terminal_checked(&mut self, id: SessionId, platform: &mut dyn Platform) {
+        if let Some(s) = self.terminals.session_mut(id).filter(|s| !s.has_ended) {
+            check_foreground(s, platform);
+        }
+        self.close_terminal_session(id);
     }
 
     /// When the next check of the running programs is due.

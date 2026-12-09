@@ -120,6 +120,7 @@ struct TerminalPanel: View {
                         .foregroundStyle(Color.difText3)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    TerminalCloseButton(session: shown)
                 }
             }
             Spacer(minLength: 0)
@@ -185,6 +186,10 @@ private struct TerminalHeader<Buttons: View>: View {
                 }
             }
             Spacer(minLength: 4)
+            if let session {
+                // Always there, so a tab can be closed without knowing the shortcut.
+                TerminalCloseButton(session: session)
+            }
             buttons
         }
         .padding(.leading, 12)
@@ -194,6 +199,29 @@ private struct TerminalHeader<Buttons: View>: View {
         .overlay(alignment: .top) {
             Rectangle().fill(isFocused ? Color.difAccent : Color.clear).frame(height: 1.5)
         }
+    }
+}
+
+/// ✕: closes the tab, asking first when a program is running in it.
+private struct TerminalCloseButton: View {
+    let session: TerminalSession
+    @Environment(AppStore.self) private var store
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            store.terminals.close(session)
+        } label: {
+            Image(systemName: "xmark")
+                .font(.ui(size: 8.5, weight: .bold))
+                .foregroundStyle(hovering ? Color.difText : Color.difText3)
+                .frame(width: UI.s(18), height: UI.s(18))
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(hovering ? Color.difHover : Color.clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(L("Close Terminal Tab (⌘W)", "关闭终端标签 (⌘W)"))
     }
 }
 
@@ -281,7 +309,8 @@ private struct TerminalTabRow: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .opacity(hovering ? 1 : 0)
+                // The picked tab always shows its ✕; the others when the pointer is over them.
+                .opacity(hovering || isShown ? 1 : 0)
                 .help(L("Close Terminal Tab (⌘W)", "关闭终端标签 (⌘W)"))
             }
         }

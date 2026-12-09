@@ -58,13 +58,13 @@ pub fn terminal_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, r
         ui.fill(header, t.panel);
         ui.hline(rect.x, header.bottom(), rect.w, t.hairline);
         body = Rect::new(rect.x, header.bottom() + 1.0, rect.w, (rect.h - h - 1.0).max(0.0));
-        panel_header(app, ui, header, column, maximized);
+        panel_header(app, ui, platform, header, column, maximized);
     }
     let compact = rect.w < t.s(COMPACT_BELOW);
     let list_w = t.s(if compact { 44.0 } else { 184.0 });
     let list = Rect::new(body.x, body.y, list_w, body.h);
     let shown = app.shown_terminal();
-    tab_list(app, ui, list, shown, compact);
+    tab_list(app, ui, platform, list, shown, compact);
     ui.vline(list.right(), body.y, body.h, t.hairline);
     let right = Rect::new(list.right() + 1.0, body.y, (body.right() - list.right() - 1.0).max(0.0), body.h);
     match shown {
@@ -141,7 +141,7 @@ fn add_menu(app: &mut App, at: Point) {
 
 /// In the top bar's row: the panel's name and buttons, and the layout button when this is the top right part; a narrow
 /// one drops the name. Maximized, the panel reaches the caption buttons.
-fn panel_header(app: &mut App, ui: &mut Ui, header: Rect, column: bool, maximized: bool) {
+fn panel_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: Rect, column: bool, maximized: bool) {
     use crate::layout::Region;
     let t = ui.theme;
     let cy = header.center().y;
@@ -162,14 +162,34 @@ fn panel_header(app: &mut App, ui: &mut Ui, header: Rect, column: bool, maximize
         return;
     }
     ui.label_with(Rect::new(left, header.y, title_w + 1.0, header.h), &title, font, t.text2, Align::Left, Overflow::Clip);
-    // The program in the tab on screen, after the name.
+    // The program in the tab on screen after the name, and the button that closes that tab.
     let Some(s) = app.shown_terminal().and_then(|id| app.terminals.session(id)) else { return };
+    let id = s.id;
     let x = left + title_w + t.s(8.0);
     let process = s.process_name.clone();
     let pfont = t.font(11.5);
-    let w = (start - t.s(8.0) - x).max(0.0);
-    if w > t.s(24.0) {
-        ui.label_with(Rect::new(x, header.y, w, header.h), &process, pfont, t.text3, Align::Left, Overflow::Ellipsis);
+    let close_w = t.s(18.0);
+    let room = start - t.s(8.0) - x - close_w - t.s(4.0);
+    if room <= t.s(24.0) {
+        return;
+    }
+    let w = ui.text_width(&process, pfont).ceil().min(room);
+    ui.label_with(Rect::new(x, header.y, w + 1.0, header.h), &process, pfont, t.text3, Align::Left, Overflow::Ellipsis);
+    close_button(app, ui, platform, Rect::new(x + w + t.s(4.0), cy - close_w / 2.0, close_w, close_w), id);
+}
+
+/// ✕: closes the tab, asking first when a program is running in it.
+fn close_button(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, id: SessionId) {
+    let t = ui.theme;
+    let r = ui.interact(Id::new("terminal-close").with(id), rect);
+    if r.hovered {
+        ui.round(rect, t.s(5.0), t.hover);
+    }
+    let g = t.s(9.0);
+    ui.icon(Icon::Dismiss, rect.centered(Size::new(g, g)), if r.hovered { t.text } else { t.text3 });
+    ui.tooltip(&r, &l("Close Terminal Tab (Ctrl+Shift+W)", "关闭终端标签 (Ctrl+Shift+W)"));
+    if r.clicked {
+        app.close_terminal_checked(id, platform);
     }
 }
 
@@ -226,7 +246,7 @@ struct TabRow {
 }
 
 /// Every tab, of every project, in the sidebar's order (those of no project last), the one on screen picked.
-fn tab_list(app: &mut App, ui: &mut Ui, rect: Rect, shown: Option<SessionId>, compact: bool) {
+fn tab_list(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, shown: Option<SessionId>, compact: bool) {
     let t = ui.theme;
     ui.fill(rect, t.panel);
     let rows: Vec<TabRow> = app
@@ -273,7 +293,7 @@ fn tab_list(app: &mut App, ui: &mut Ui, rect: Rect, shown: Option<SessionId>, co
         if r.bottom() < rect.y || r.y > rect.bottom() {
             continue;
         }
-        tab_row(app, ui, r, &row, shown == Some(row.id), compact);
+        tab_row(app, ui, platform, r, &row, shown == Some(row.id), compact);
     }
     ui.pop_clip();
     // After the rows, so it takes the clicks over them.
@@ -281,7 +301,8 @@ fn tab_list(app: &mut App, ui: &mut Ui, rect: Rect, shown: Option<SessionId>, co
     app.terminals.tab_scroll = scroll;
 }
 
-fn tab_row(app: &mut App, ui: &mut Ui, rect: Rect, row: &TabRow, selected: bool, compact: bool) {
+#[allow(clippy::too_many_arguments)]
+fn tab_row(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, row: &TabRow, selected: bool, compact: bool) {
     let t = ui.theme;
     let id = row.id;
     let rid = Id::new("terminal-tab").with(id);
@@ -315,7 +336,7 @@ fn tab_row(app: &mut App, ui: &mut Ui, rect: Rect, row: &TabRow, selected: bool,
     let close = Rect::new(card.right() - t.s(4.0) - close_w, card.center().y - close_w / 2.0, close_w, close_w);
     if !compact {
         let x = mark.right() + t.s(8.0);
-        let limit = if hovering { close.x - t.s(2.0) } else { card.right() - t.s(6.0) };
+        let limit = if hovering || selected { close.x - t.s(2.0) } else { card.right() - t.s(6.0) };
         let w = (limit - x).max(0.0);
         let name_font = t.font_w(12.0, if selected { Weight::Semibold } else { Weight::Medium });
         let cy = card.center().y;
@@ -323,7 +344,8 @@ fn tab_row(app: &mut App, ui: &mut Ui, rect: Rect, row: &TabRow, selected: bool,
         ui.label_with(Rect::new(x, cy + t.s(1.0), w, t.s(14.0)), &row.detail, t.font(10.5), t.text3, Align::Left, Overflow::Ellipsis);
     }
     ui.tooltip(&r, &format!("{}\n{}", row.name, row.detail));
-    if !compact && hovering {
+    // The picked tab always shows its ✕; the others when the pointer is over them.
+    if !compact && (hovering || selected) {
         let cr = ui.interact(close_id, close);
         if cr.hovered {
             ui.round(close, t.s(5.0), t.hover);
@@ -332,7 +354,7 @@ fn tab_row(app: &mut App, ui: &mut Ui, rect: Rect, row: &TabRow, selected: bool,
         ui.icon(Icon::Dismiss, close.centered(Size::new(g, g)), t.text3);
         ui.tooltip(&cr, &l("Close Terminal Tab (Ctrl+Shift+W)", "关闭终端标签 (Ctrl+Shift+W)"));
         if cr.clicked {
-            app.close_terminal_session(id);
+            app.close_terminal_checked(id, platform);
             return;
         }
     }
@@ -390,13 +412,11 @@ fn cell_size(ui: &Ui, font: Font) -> Size {
 fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: Rect, id: SessionId, focused: bool, holds_buttons: bool) {
     let t = ui.theme;
     let hid = Id::new("terminal-header").with(id);
-    let close_id = Id::new("terminal-close").with(id);
     ui.fill(header, t.panel);
     if focused {
         ui.fill(Rect::new(header.x, header.y, header.w, 1.5), t.accent);
     }
     let r = ui.interact(hid, header);
-    let hovering = r.hovered || ui.is_hovered(close_id);
     let Some(s) = app.terminals.session(id) else { return };
     let dot = if s.needs_attention {
         orange(ui)
@@ -447,18 +467,8 @@ fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: 
         context_menu(app, platform, id, ui.mouse());
     }
 
-    if hovering || focused {
-        let cr = ui.interact(close_id, close);
-        if cr.hovered {
-            ui.round(close, t.s(5.0), t.hover);
-        }
-        let g = t.s(9.0);
-        ui.icon(Icon::Dismiss, close.centered(Size::new(g, g)), t.text3);
-        ui.tooltip(&cr, &l("Close Terminal Tab (Ctrl+Shift+W)", "关闭终端标签 (Ctrl+Shift+W)"));
-        if cr.clicked {
-            app.close_terminal_session(id);
-        }
-    }
+    // Always there, so a tab can be closed without knowing the shortcut.
+    close_button(app, ui, platform, close, id);
 }
 
 fn context_menu(app: &mut App, platform: &mut dyn Platform, id: SessionId, at: Point) {
