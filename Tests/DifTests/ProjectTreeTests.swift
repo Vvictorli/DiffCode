@@ -93,6 +93,79 @@ final class ProjectTreeTests: XCTestCase {
         XCTAssertEqual(store.projects.map(\.key), [1, 2, 0, 3, 4, 5, 6].map { paths[$0] })
     }
 
+    /// Set aside as less used (#64), a project goes below the divider with all that is under it, and a group with all
+    /// its repositories; a drag puts it where it is dropped, and the menu's Up and Down stay on its side of the line.
+    @MainActor func testLessUsedGoBelowTheDividerWhole() {
+        let paths = ["/g/app", "/solo", "/g/svc", "/solo/inner", "/mono", "/last"]
+        let projects = paths.map { Project(url: URL(fileURLWithPath: $0)) }
+        let store = AppStore(single: SingleRepository(folder: URL(fileURLWithPath: "/"), roots: [], inRepository: false))
+        store.projects = projects
+        store.projectGroups = ["/g"]
+        func shown(_ lines: [ProjectTree.Line]) -> [String] {
+            lines.map { line in
+                switch line {
+                case .group(let index, _): return "[\(store.projectGroups[index])]"
+                case .project(let row): return String(repeating: "  ", count: row.depth) + store.projects[row.index].key
+                }
+            }
+        }
+        XCTAssertTrue(store.projectSections(store.projectLines).aside.isEmpty)
+        store.setAside("/solo", true)
+        store.setAside("/g", true)
+        var parts = store.projectSections(store.projectLines)
+        XCTAssertEqual(shown(parts.kept), ["/mono", "/last"])
+        XCTAssertEqual(shown(parts.aside), ["[/g]", "  /g/app", "  /g/svc", "/solo", "  /solo/inner"])
+        XCTAssertEqual(store.projectSiblingGroups.filter { $0.count > 1 }.map { $0.map { paths[$0] } }.sorted { $0[0] < $1[0] },
+                       [["/g/app", "/g/svc"], ["/mono", "/last"]], "one row on each side of the line moves alone")
+
+        store.setAsideFolded = true
+        XCTAssertEqual(shown(store.visibleProjectLines), ["/mono", "/last"])
+        // Chosen from elsewhere, a project folded away under the divider is shown again.
+        store.select(projects[3])
+        XCTAssertFalse(store.setAsideFolded)
+
+        // Dragged back above the line, before "/mono": the group's repositories go together.
+        store.setAside("/g", false)
+        store.moveProjects([projects[0].id, projects[2].id], before: projects[4].id)
+        parts = store.projectSections(store.projectLines)
+        XCTAssertEqual(shown(parts.kept), ["[/g]", "  /g/app", "  /g/svc", "/mono", "/last"])
+        XCTAssertEqual(shown(parts.aside), ["/solo", "  /solo/inner"])
+        store.bringAllBack()
+        XCTAssertTrue(store.projectSections(store.projectLines).aside.isEmpty)
+    }
+
+    /// A drop goes before the block whose middle is past the pointer, on its side of the divider; onto a folded divider
+    /// it goes first among the less used.
+    func testADropGoesBeforeTheRowWhoseMiddleIsPast() {
+        let ids = (0..<4).map { _ in UUID() }
+        let row = SidebarView.rowHeight, step = row + SidebarView.rowSpacing
+        var layout = ListLayout(folded: false, firstAside: ids[2])
+        layout.slots = [.init(top: 0, aside: false, root: ids[0]), .init(top: step, aside: false, root: ids[1])]
+        layout.dividerTop = step * 2
+        let below = step * 2 + SidebarView.dividerHeight + SidebarView.rowSpacing
+        layout.slots += [.init(top: below, aside: true, root: ids[2]), .init(top: below + step, aside: true, root: nil),
+                         .init(top: below + step * 2, aside: true, root: ids[3])]
+        layout.end = below + step * 3
+        XCTAssertEqual(SidebarView.dropTarget(at: 5, in: layout).before, ids[0])
+        XCTAssertEqual(SidebarView.dropTarget(at: row * 0.6, in: layout).before, ids[1])
+        let end = SidebarView.dropTarget(at: step * 2 - 1, in: layout)
+        XCTAssertNil(end.before, "the end of the part above")
+        XCTAssertFalse(end.aside)
+        XCTAssertEqual(end.lineY, step * 2 - SidebarView.rowSpacing / 2)
+        let first = SidebarView.dropTarget(at: below + 2, in: layout)
+        XCTAssertEqual(first.before, ids[2])
+        XCTAssertTrue(first.aside)
+        // A line under another is no place to drop: past it comes the next top-level one.
+        XCTAssertEqual(SidebarView.dropTarget(at: below + step + row * 0.6, in: layout).before, ids[3])
+        XCTAssertNil(SidebarView.dropTarget(at: below + step * 2 + row * 0.6, in: layout).before)
+
+        layout.folded = true
+        layout.slots.removeLast(3)
+        layout.end = below
+        let onto = SidebarView.dropTarget(at: step * 2 + 4, in: layout)
+        XCTAssertEqual(onto, DropTarget(before: ids[2], aside: true, lineY: nil, onDivider: true))
+    }
+
     /// A plain folder the user added groups the repositories in it, wherever they are in the list, one level in;
     /// a repository inside another stays under that one.
     func testAGroupHoldsTheRepositoriesInItsFolder() {

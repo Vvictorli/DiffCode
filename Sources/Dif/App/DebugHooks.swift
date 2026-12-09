@@ -588,6 +588,12 @@ enum DebugHooks {
                 }
             }
             FileHandle.standardError.write(Data("groups: \(store.projectGroups) collapsed=\(store.collapsedProjects.sorted())\n\(lines.joined(separator: "\n"))\n".utf8))
+            // The less used below the divider (#64), and the list's order.
+            FileHandle.standardError.write(Data("""
+                setaside: \(store.setAsideProjects.map { ($0 as NSString).lastPathComponent }) folded=\(store.setAsideFolded) \
+                order=\(store.projects.map(\.name)) selected=\(store.currentProject?.name ?? "-")
+
+                """.utf8))
         case "shot":
             // "shot:/path/out.png": the window as it is now, without quitting.
             if let window = store.window { write(window: window, to: argument) }
@@ -1012,8 +1018,9 @@ enum DebugHooks {
             model.selectedCommitIDs = Set(picked.map { model.rows[$0].id })
             let titles = model.contextMenu(for: model.rows[first]).items.map { $0.isSeparatorItem ? "—" : ($0.isEnabled ? $0.title : "(\($0.title))") }
             FileHandle.standardError.write(Data("graphmenu: \(titles)\n".utf8))
-        case "listdrag":
+        case "listdrag", "listdraghold":
             // "listdrag:x1,y1,x2,y2" in window points from the top-left: press, drag and release, queued as real events.
+            // "listdraghold:…" does not let go, to see what a drag shows on its way.
             guard let window = store.window, let content = window.contentView else { break }
             let v = argument.split(separator: ",").compactMap { Double($0) }
             guard v.count == 4 else { break }
@@ -1024,7 +1031,7 @@ enum DebugHooks {
                 (.leftMouseDragged, point((v[0] + v[2]) / 2, (v[1] + v[3]) / 2)),
                 (.leftMouseDragged, point(v[2], v[3])),
                 (.leftMouseUp, point(v[2], v[3])),
-            ]
+            ].dropLast(parts[0] == "listdraghold" ? 1 : 0)
             for (type, location) in steps {
                 if let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {

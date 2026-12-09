@@ -365,6 +365,8 @@ pub struct App {
     pub project_search: Option<crate::text_field::TextField>,
     /// Bring the selected project into sight in the sidebar's list (once a search ends).
     pub reveal_selected_project: bool,
+    /// A project or group being dragged in the sidebar's list (#64), once it has moved.
+    pub project_drag: Option<ProjectDrag>,
     /// The system's language is Chinese (for the Language setting's System choice).
     pub system_chinese: bool,
     /// The window has the keyboard (a bell elsewhere flashes the taskbar).
@@ -459,6 +461,7 @@ impl App {
             log_search_at: None,
             project_search: None,
             reveal_selected_project: false,
+            project_drag: None,
             system_chinese: false,
             single: None,
             pending_folders: Vec::new(),
@@ -638,6 +641,7 @@ impl App {
         listed.extend(self.group_keys());
         // Only what is still listed, so the setting does not grow with every folder ever collapsed.
         self.settings.collapsed.retain(|c| listed.contains(&project_tree::key(c)));
+        self.settings.inactive.retain(|c| listed.contains(&project_tree::key(c)));
         self.settings.save();
     }
 
@@ -977,7 +981,7 @@ impl App {
     /// an agent can leave dozens behind, and each would cost a watcher and a `git status` at every change.
     fn update_dormancy(&mut self) {
         let visible: Vec<ProjectId> = self
-            .project_lines()
+            .visible_project_lines()
             .iter()
             .filter_map(|line| match line {
                 project_tree::Line::Project(r) => Some(self.projects[r.index].id),
@@ -1162,6 +1166,102 @@ impl App {
         project_tree::lines(&self.project_rows_matching(found), &self.project_keys(), &self.group_keys(), &[])
     }
 
+    // Less used, below the divider (#64).
+
+    /// The key of the block a top-level line starts: its project's, or its group's folder's.
+    pub fn line_key(&self, line: &project_tree::Line) -> String {
+        match line {
+            project_tree::Line::Group { index, .. } => project_tree::key(&self.settings.groups[*index]),
+            project_tree::Line::Project(r) => project_tree::key(&self.projects[r.index].url),
+        }
+    }
+
+    /// The folder a top-level line stands for: what is kept in `settings.inactive`.
+    pub fn line_path(&self, line: &project_tree::Line) -> PathBuf {
+        match line {
+            project_tree::Line::Group { index, .. } => self.settings.groups[*index].clone(),
+            project_tree::Line::Project(r) => self.projects[r.index].url.clone(),
+        }
+    }
+
+    pub fn is_set_aside(&self, path: &Path) -> bool {
+        let key = project_tree::key(path);
+        self.settings.inactive.iter().any(|p| project_tree::key(p) == key)
+    }
+
+    /// The lines in the two parts of the list: above the divider, and below it (all of them, folded or not).
+    pub fn project_sections(&self, lines: Vec<project_tree::Line>) -> (Vec<project_tree::Line>, Vec<project_tree::Line>) {
+        let aside: Vec<String> = self.settings.inactive.iter().map(|p| project_tree::key(p)).collect();
+        project_tree::sections(lines, |line| aside.contains(&self.line_key(line)))
+    }
+
+    /// The lines on screen: those below the divider only while it is unfolded.
+    pub fn visible_project_lines(&self) -> Vec<project_tree::Line> {
+        let (mut kept, aside) = self.project_sections(self.project_lines());
+        if !self.settings.inactive_folded {
+            kept.extend(aside);
+        }
+        kept
+    }
+
+    /// Below the divider, or back above it, at the end of its part unless moved there by a drag.
+    pub fn set_aside(&mut self, path: PathBuf, aside: bool) {
+        let key = project_tree::key(&path);
+        self.settings.inactive.retain(|p| project_tree::key(p) != key);
+        if aside {
+            self.settings.inactive.push(path);
+        }
+        self.settings.save();
+        self.update_dormancy();
+    }
+
+    /// Everything below the divider back above it; the divider goes with the last.
+    pub fn bring_all_back(&mut self) {
+        self.settings.inactive.clear();
+        self.settings.save();
+        self.update_dormancy();
+    }
+
+    pub fn toggle_inactive_folded(&mut self) {
+        self.settings.inactive_folded = !self.settings.inactive_folded;
+        self.settings.save();
+        self.update_dormancy();
+    }
+
+    /// The changes in the projects below the divider, counted on it while they are folded away.
+    pub fn set_aside_changes(&self) -> usize {
+        let (_, aside) = self.project_sections(self.project_lines());
+        let mut ids: Vec<ProjectId> = Vec::new();
+        for line in &aside {
+            match line {
+                project_tree::Line::Project(r) => ids.push(self.projects[r.index].id),
+                project_tree::Line::Group { members, .. } => ids.extend(self.projects_in_group(members)),
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        ids.iter().filter_map(|id| self.project(*id)).map(|p| p.changed_files().len()).sum()
+    }
+
+    /// Moves top-level projects (one, or a group's) together before `before`, or to the end of the list; what is under
+    /// them follows, being shown under them wherever they are.
+    pub fn move_projects_before(&mut self, roots: &[ProjectId], before: Option<ProjectId>) {
+        if before.is_some_and(|b| roots.contains(&b)) {
+            return;
+        }
+        let mut moved = Vec::new();
+        for id in roots {
+            if let Some(i) = self.projects.iter().position(|p| p.id == *id) {
+                moved.push(self.projects.remove(i));
+            }
+        }
+        let at = before.and_then(|b| self.projects.iter().position(|p| p.id == b)).unwrap_or(self.projects.len());
+        for (k, p) in moved.into_iter().enumerate() {
+            self.projects.insert(at + k, p);
+        }
+        self.persist_projects();
+    }
+
     /// The group a top-level project is in (an index in `settings.groups`).
     pub fn group_of_project(&self, id: ProjectId) -> Option<usize> {
         let index = self.projects.iter().position(|p| p.id == id)?;
@@ -1332,7 +1432,12 @@ impl App {
         let Some(index) = self.projects.iter().position(|p| p.id == id) else { return Vec::new() };
         let group = |i: usize| if parents[i].is_none() { project_tree::group_of(&keys[i], &groups) } else { None };
         let own = group(index);
-        (0..self.projects.len()).filter(|i| parents[*i] == parents[index] && group(*i) == own).map(|i| self.projects[i].id).collect()
+        // At the top level, those on the same side of the divider (#64).
+        let aside = |i: usize| parents[i].is_none() && group(i).is_none() && self.is_set_aside(&self.projects[i].url);
+        (0..self.projects.len())
+            .filter(|i| parents[*i] == parents[index] && group(*i) == own && aside(*i) == aside(index))
+            .map(|i| self.projects[i].id)
+            .collect()
     }
 
     pub fn can_move_project(&self, id: ProjectId, delta: isize) -> bool {
@@ -1397,6 +1502,11 @@ impl App {
                 above.push(groups[g].clone());
             }
             self.settings.collapsed.retain(|c| !above.contains(&project_tree::key(c)));
+            // Below a folded divider (#64): it unfolds.
+            let top_key = project_tree::group_of(&keys[top], &groups).map(|g| groups[g].clone()).unwrap_or_else(|| keys[top].clone());
+            if self.settings.inactive_folded && self.settings.inactive.iter().any(|p| project_tree::key(p) == top_key) {
+                self.settings.inactive_folded = false;
+            }
         }
         self.selected_group = None;
         if self.selected != Some(id) {
@@ -2807,3 +2917,18 @@ impl App {
 }
 
 use crate::input::Event;
+
+/// A top-level project or group dragged in the sidebar's list (#64): up or down among the others, and across the
+/// divider into the less used ones or back.
+#[derive(Clone, Debug)]
+pub struct ProjectDrag {
+    /// The row's widget, which holds the press.
+    pub row: crate::ui::Id,
+    /// What a drop moves: the project, or the group's top-level projects, in order.
+    pub roots: Vec<ProjectId>,
+    /// What `settings.inactive` keeps for it.
+    pub path: PathBuf,
+    /// Where it would go now: before this project (None: the end of its part), and whether below the divider.
+    pub before: Option<ProjectId>,
+    pub aside: bool,
+}

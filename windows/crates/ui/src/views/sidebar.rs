@@ -10,11 +10,11 @@ use crate::core::lang::l;
 use crate::core::lf;
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
-use crate::input::Key;
+use crate::input::{Event, Key, MouseButton};
 use crate::paint::{Overflow, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
-use crate::ui::{Align, Id, Ui};
+use crate::ui::{Align, Id, Response, Ui};
 use crate::widgets::{badge, button, button_width, icon_button, scroll_area, splitter_clicks, ButtonKind};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -81,7 +81,8 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
         let room = area.h;
         let tree_min = t.s(TREE_MINIMUM);
         let chosen = app.settings.projects_height.map(|v| v * t.scale);
-        let h = projects_height(t.s(40.0), app.project_lines().len(), rect.h, chosen, room, tree_min);
+        let (rows, extra) = list_size(app, ui);
+        let h = projects_height(t.s(40.0), rows, extra, rect.h, chosen, room, tree_min);
         let list = area.take_top(h.min(area.h));
         projects(app, vs, ui, list);
         let line = area.y;
@@ -142,9 +143,9 @@ fn choice_range(row: f32, room: f32, tree_min: f32) -> (f32, f32) {
 /// Every project when they fit; otherwise a cut that leaves half a row showing, so the list reads as scrollable.
 /// A height the user dragged to (`chosen`) is kept as it is, even where it leaves room below the projects: that room
 /// takes folders dropped to add them. `room` is what the projects, the divider and the tree share.
-fn projects_height(row: f32, count: usize, available: f32, chosen: Option<f32>, room: f32, tree_min: f32) -> f32 {
+fn projects_height(row: f32, count: usize, extra: f32, available: f32, chosen: Option<f32>, room: f32, tree_min: f32) -> f32 {
     let step = row + ROW_SPACING;
-    let all = count.max(1) as f32 * step - ROW_SPACING + BOTTOM_PADDING;
+    let all = count.max(1) as f32 * step - ROW_SPACING + BOTTOM_PADDING + extra;
     if let Some(chosen) = chosen {
         let (lo, hi) = choice_range(row, room, tree_min);
         return chosen.clamp(lo, hi).round();
@@ -154,12 +155,24 @@ fn projects_height(row: f32, count: usize, available: f32, chosen: Option<f32>, 
     auto.min(room - 1.0 - tree_min).max(0.0)
 }
 
+/// The divider between the projects in use and those set aside as less used (#64).
+const DIVIDER_HEIGHT: f32 = 26.0;
+
+/// The rows the list shows when nothing is searched for, and the room the divider takes: what its height follows.
+fn list_size(app: &App, ui: &Ui) -> (usize, f32) {
+    let (kept, aside) = app.project_sections(app.project_lines());
+    let rows = kept.len() + if app.settings.inactive_folded { 0 } else { aside.len() };
+    // Not the one a drag shows at the end while nothing is set aside: the list keeps its height meanwhile.
+    (rows, if aside.is_empty() { 0.0 } else { ui.theme.s(DIVIDER_HEIGHT) + ROW_SPACING })
+}
+
 fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     let t = ui.theme;
     let row_h = t.s(40.0);
-    let step = row_h + ROW_SPACING;
+    let divider_h = t.s(DIVIDER_HEIGHT);
     let all = app.project_lines();
     let query = app.project_query();
+    let searching = !query.is_empty();
     let found = if query.is_empty() { HashSet::new() } else { app.project_matches(&query) };
     let lines = if query.is_empty() { all.clone() } else { app.project_lines_matching(&found) };
     // Room for the arrows only when something can be folded, so a plain list looks as it always did.
@@ -167,42 +180,109 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
         project_tree::Line::Project(r) => r.has_children || r.depth > 0,
         project_tree::Line::Group { .. } => true,
     });
-    let content = lines.len() as f32 * step - ROW_SPACING + BOTTOM_PADDING;
-    let scroll = vs.scroll(Id::new("projects"));
-    if std::mem::take(&mut app.reveal_selected_project) {
-        // The selected project in sight, as a search that ended leaves the whole list.
-        let at = lines.iter().position(|line| matches!(line, project_tree::Line::Project(r) if Some(app.projects[r.index].id) == app.selected));
-        if let Some(i) = at {
-            let top = i as f32 * step;
-            scroll.offset = scroll.offset.min(top).max(top + row_h + BOTTOM_PADDING - rect.h);
-        }
+    // Below the divider, the less used (#64); it shows once something is there, or while a drag could put it there.
+    // While searching nothing folds, and nothing is dragged.
+    if searching {
+        app.project_drag = None;
     }
-    ui.block(Id::new("projects-back"), rect);
-    scroll_area(ui, Id::new("projects-scroll"), rect, content, scroll);
-    let offset = scroll.offset;
-    enum Item {
-        Group(PathBuf, Vec<usize>),
-        Project(ProjectId, project_tree::Row, Option<ProjectId>, Option<PathBuf>),
-    }
-    let items: Vec<Item> = lines
-        .iter()
-        .map(|line| match line {
+    let (kept, aside) = app.project_sections(lines);
+    let aside_count = aside.iter().filter(|l| project_tree::top_level(l)).count();
+    let divider = !aside.is_empty() || app.project_drag.is_some();
+    let folded = app.settings.inactive_folded && !searching;
+    let first_aside = aside.first().map(|line| first_root(app, line));
+    let item = |line: &project_tree::Line, aside: bool| -> Shown {
+        let top = project_tree::top_level(line).then(|| (block_roots(app, line), app.line_path(line)));
+        let kind = match line {
             project_tree::Line::Group { index, members } => Item::Group(app.settings.groups[*index].clone(), members.clone()),
             project_tree::Line::Project(r) => {
                 let id = app.projects[r.index].id;
                 let group = app.group_of_project(id).map(|g| app.settings.groups[g].clone());
                 Item::Project(id, *r, r.parent.map(|p| app.projects[p].id), group)
             }
-        })
-        .collect();
+        };
+        Shown { kind, aside, top }
+    };
+    let mut items: Vec<Shown> = kept.iter().map(|l| item(l, false)).collect();
+    if divider {
+        items.push(Shown { kind: Item::Divider, aside: false, top: None });
+    }
+    if !folded {
+        items.extend(aside.iter().map(|l| item(l, true)));
+    }
+    // Each item's top in the list, and the list's height.
+    let mut tops = Vec::with_capacity(items.len());
+    let mut y = 0.0;
+    for shown in &items {
+        tops.push(y);
+        y += if matches!(shown.kind, Item::Divider) { divider_h } else { row_h } + ROW_SPACING;
+    }
+    let content = (y - ROW_SPACING + BOTTOM_PADDING).max(0.0);
+    let divider_top = items.iter().position(|s| matches!(s.kind, Item::Divider)).map(|i| tops[i]);
+
+    let scroll = vs.scroll(Id::new("projects"));
+    if std::mem::take(&mut app.reveal_selected_project) {
+        // The selected project in sight, as a search that ended leaves the whole list.
+        let at = items.iter().position(|s| matches!(s.kind, Item::Project(id, ..) if Some(id) == app.selected));
+        if let Some(i) = at {
+            scroll.offset = scroll.offset.min(tops[i]).max(tops[i] + row_h + BOTTOM_PADDING - rect.h);
+        }
+    }
+    let mouse = ui.mouse();
+    if app.project_drag.is_some() {
+        // Near an edge the list scrolls along.
+        let edge = t.s(24.0);
+        let most = (content - rect.h).max(0.0);
+        if mouse.y < rect.y + edge && scroll.offset > 0.0 {
+            scroll.offset = (scroll.offset - t.s(8.0)).max(0.0);
+            ui.request_repaint();
+        } else if mouse.y > rect.bottom() - edge && scroll.offset < most {
+            scroll.offset = (scroll.offset + t.s(8.0)).min(most);
+            ui.request_repaint();
+        }
+    }
+    ui.block(Id::new("projects-back"), rect);
+    scroll_area(ui, Id::new("projects-scroll"), rect, content, scroll);
+    let offset = scroll.offset;
+
+    // Where a drop would go: below the divider or above it, before the block whose middle is past the pointer.
+    let mut drop_line: Option<f32> = None;
+    let mut drop_on_divider = false;
+    if let Some(drag) = app.project_drag.as_mut() {
+        let at = mouse.y - rect.y + offset;
+        let below = divider_top.is_some_and(|d| at >= d);
+        let slots: Vec<(ProjectId, f32)> = items
+            .iter()
+            .zip(&tops)
+            .filter(|(s, _)| s.aside == below && s.top.is_some())
+            .map(|(s, top)| (s.top.as_ref().map(|(roots, _)| roots[0]).unwrap_or_default(), *top))
+            .collect();
+        drag.aside = below;
+        if below && folded {
+            drag.before = first_aside;
+            drop_on_divider = true;
+        } else {
+            let next = slots.iter().find(|(_, top)| top + row_h / 2.0 > at);
+            drag.before = next.map(|(id, _)| *id);
+            let end = if below { y } else { divider_top.unwrap_or(y) };
+            let line_y = next.map_or(end, |(_, top)| *top) - ROW_SPACING / 2.0;
+            if below && slots.is_empty() {
+                drop_on_divider = true;
+            } else {
+                drop_line = Some(rect.y + line_y - offset);
+            }
+        }
+    }
+
+    let dragged = app.project_drag.as_ref().map(|d| d.row);
     ui.clipped(rect, |ui| {
-        for (i, item) in items.into_iter().enumerate() {
-            let y = rect.y + i as f32 * step - offset;
-            let row = Rect::new(rect.x + t.s(8.0), y, rect.w - t.s(16.0), row_h);
+        for (shown, top) in items.into_iter().zip(tops) {
+            let y = rect.y + top - offset;
+            let h = if matches!(shown.kind, Item::Divider) { divider_h } else { row_h };
+            let row = Rect::new(rect.x + t.s(8.0), y, rect.w - t.s(16.0), h);
             if row.bottom() < rect.y || row.y > rect.bottom() {
                 continue;
             }
-            match item {
+            let r = match shown.kind {
                 // While searching nothing folds; the group is there for the projects found in it.
                 Item::Group(folder, members) => group_row(app, ui, &folder, &members, row, query.is_empty()),
                 Item::Project(id, tree, parent, group) => {
@@ -210,19 +290,122 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
                     // is inside it is dimmed.
                     let (tree, dim) =
                         if query.is_empty() { (tree, false) } else { (project_tree::Row { has_children: false, ..tree }, !found.contains(&tree.index)) };
-                    project_row(app, ui, id, row, tree, nested, parent, group, dim);
+                    project_row(app, ui, id, row, tree, nested, parent, group, dim)
+                }
+                Item::Divider => {
+                    divider_row(app, ui, row, aside_count, folded, drop_on_divider, !searching);
+                    continue;
+                }
+            };
+            if dragged == Some(r.id) {
+                ui.round(row, t.s(8.0), t.sidebar.alpha(0.55));
+            }
+            // A top-level row that is pulled along starts a drag.
+            if let (Some((roots, path)), None, false) = (shown.top, dragged, searching) {
+                if r.dragging && (ui.mouse().y - ui.press_pos().y).abs() >= t.s(5.0) {
+                    app.project_drag = Some(app::ProjectDrag { row: r.id, roots, path, before: None, aside: shown.aside });
                 }
             }
         }
+        if let Some(line_y) = drop_line {
+            ui.round(Rect::new(rect.x + t.s(10.0), line_y - 1.0, rect.w - t.s(20.0), 2.0), 1.0, t.accent);
+        }
     });
-    if !query.is_empty() && lines.is_empty() {
+    if app.project_drag.is_some() {
+        let released = matches!(ui.event, Some(Event::MouseUp { button: MouseButton::Left, .. })) || !ui.st.buttons[0];
+        if released {
+            if let Some(drag) = app.project_drag.take() {
+                if app.is_set_aside(&drag.path) != drag.aside {
+                    app.set_aside(drag.path.clone(), drag.aside);
+                }
+                app.move_projects_before(&drag.roots, drag.before);
+            }
+        }
+    }
+    if !query.is_empty() && kept.is_empty() && aside.is_empty() {
         let text = l("No projects match", "没有匹配的项目");
         ui.label_with(Rect::new(rect.x, rect.y + t.s(12.0), rect.w, t.s(18.0)), &text, t.font(12.0), t.text3, Align::Center, Overflow::Ellipsis);
     }
 }
 
+enum Item {
+    Group(PathBuf, Vec<usize>),
+    Project(ProjectId, project_tree::Row, Option<ProjectId>, Option<PathBuf>),
+    Divider,
+}
+
+/// An item of the list as shown: below the divider or not, and for a top-level row what a drag of it moves.
+struct Shown {
+    kind: Item,
+    aside: bool,
+    top: Option<(Vec<ProjectId>, PathBuf)>,
+}
+
+/// The top-level projects a block moves with: the project, or its group's.
+fn block_roots(app: &App, line: &project_tree::Line) -> Vec<ProjectId> {
+    match line {
+        project_tree::Line::Group { members, .. } => members.iter().map(|i| app.projects[*i].id).collect(),
+        project_tree::Line::Project(r) => vec![app.projects[r.index].id],
+    }
+}
+
+fn first_root(app: &App, line: &project_tree::Line) -> ProjectId {
+    block_roots(app, line).first().copied().unwrap_or_default()
+}
+
+/// The divider (#64): a click folds the less used away or shows them; projects are dragged across it.
+fn divider_row(app: &mut App, ui: &mut Ui, row: Rect, count: usize, folded: bool, drop_here: bool, can_fold: bool) {
+    let t = ui.theme;
+    let r = ui.interact(Id::new("projects-divider"), row);
+    if drop_here {
+        ui.round(row, t.s(6.0), t.accent.alpha(0.16));
+    } else if r.hovered && count > 0 {
+        ui.round(row, t.s(6.0), t.hover);
+    }
+    let left = row.x + t.s(8.0);
+    let gutter = Rect::new(left - t.s(5.0), row.y, t.s(16.0), row.h);
+    let s = t.s(10.0);
+    if count > 0 {
+        let icon = if folded { Icon::ChevronRight } else { Icon::ChevronDown };
+        ui.icon(icon, Rect::new(gutter.center().x - s / 2.0, gutter.center().y - s / 2.0, s, s), if r.hovered { t.text } else { t.text3 });
+    }
+    let label = if count == 0 { l("Drop here to set it aside as less used", "拖到这里，放进不常用") } else { lf!("Less Used · {count}", "不常用 · {count}") };
+    let font = t.font_w(11.0, Weight::Medium);
+    let text_x = gutter.right() + t.s(3.0);
+    let mut right = row.right() - t.s(8.0);
+    let changes = if folded { app.set_aside_changes() } else { 0 };
+    if changes > 0 {
+        let b = badge(ui, right, row.center().y, &changes.to_string(), t.chip, t.text2);
+        right = b.x - t.s(6.0);
+    }
+    let w = ui.text_width(&label, font).min((right - text_x).max(0.0));
+    ui.label_with(Rect::new(text_x, row.center().y - t.s(8.0), w, t.s(16.0)), &label, font, if drop_here { t.accent } else { t.text2 }, Align::Left, Overflow::Ellipsis);
+    let line_x = text_x + w + t.s(8.0);
+    if right > line_x {
+        ui.hline(line_x, row.center().y, right - line_x, t.hairline);
+    }
+    if count > 0 {
+        let tip = if folded {
+            l("Show the less used projects · drag projects across the line to move them", "展开不常用的项目 · 把项目拖过这条线即可移进移出")
+        } else {
+            l("Fold the less used projects away · drag projects across the line to move them", "收起不常用的项目 · 把项目拖过这条线即可移进移出")
+        };
+        ui.tooltip(&r, &tip);
+    }
+    if r.clicked && can_fold && count > 0 {
+        app.toggle_inactive_folded();
+    }
+    if r.secondary && count > 0 {
+        let items = vec![
+            MenuItem::new(if folded { l("Expand", "展开") } else { l("Collapse", "收起") }, |app| app.toggle_inactive_folded()),
+            MenuItem::new(l("Move All Out of Less Used", "全部移出不常用"), |app| app.bring_all_back()),
+        ];
+        app.open_menu(ui.mouse(), items);
+    }
+}
+
 /// A plain folder the user added, with its repositories under it (#32): it folds them away, and counts their changes.
-fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: Rect, can_fold: bool) {
+fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: Rect, can_fold: bool) -> Response {
     let t = ui.theme;
     let collapsed = can_fold && app.is_group_collapsed(folder);
     let inside = app.projects_in_group(members);
@@ -277,22 +460,28 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     if !arrow_hit {
         ui.tooltip(&r, &tip);
     }
-    if r.clicked && !arrow_hit {
+    // The release that ends a drag of it is not a click.
+    let dragged = app.project_drag.as_ref().is_some_and(|d| d.row == r.id);
+    if r.clicked && !arrow_hit && !dragged {
         app.select_group(folder.to_path_buf());
     }
     if r.secondary {
         group_menu(app, folder.to_path_buf(), members.to_vec(), ui.mouse());
     }
+    r
 }
 
 fn group_menu(app: &mut App, folder: PathBuf, members: Vec<usize>, at: Point) {
     let collapsed = app.is_group_collapsed(&folder);
     let path = folder.display().to_string();
     let show = folder.clone();
+    let aside = app.is_set_aside(&folder);
+    let set = folder.clone();
     let (a, b, c, d, e) = (folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder);
     let items = vec![
         MenuItem::new(l("Show Changes of All Repositories", "查看所有仓库的改动"), move |app| app.select_group(show)),
         MenuItem::new(if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") }, move |app| app.toggle_group_collapsed(a)),
+        MenuItem::new(if aside { l("Move Out of Less Used", "移出不常用") } else { l("Move to Less Used", "移到不常用") }, move |app| app.set_aside(set, !aside)),
         MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(b))),
         MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)),
         MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_group(c)),
@@ -314,7 +503,7 @@ fn project_row(
     parent: Option<ProjectId>,
     group: Option<PathBuf>,
     dim: bool,
-) {
+) -> Response {
     let t = ui.theme;
     // While a group's changes are on screen the group is what is selected, not the repository the diff is from.
     let selected = app.selected == Some(id) && app.group_in_view().is_none();
@@ -330,7 +519,7 @@ fn project_row(
             p.take_icon(ui.backend);
         }
     }
-    let Some(p) = app.project(id) else { return };
+    let Some(p) = app.project(id) else { return ui.interact(Id::new("project-row").with(id), Rect::default()) };
     let avatar_name = p.name.clone();
     let icon = p.icon.clone();
     let (worktree, derived) = (p.worktree_of.is_some(), p.is_derived);
@@ -444,12 +633,15 @@ fn project_row(
         ui.round(row, t.s(8.0), t.sidebar.alpha(0.5));
     }
     ui.tooltip(&r, &path);
-    if r.clicked && !label_hit && !arrow_hit {
+    // The release that ends a drag of it is not a click.
+    let dragged = app.project_drag.as_ref().is_some_and(|d| d.row == r.id);
+    if r.clicked && !label_hit && !arrow_hit && !dragged {
         app.select(id);
     }
     if r.secondary {
-        project_menu(app, id, ui.mouse(), tree.has_children, derived);
+        project_menu(app, id, ui.mouse(), tree.has_children, derived, tree.depth == 0);
     }
+    r
 }
 
 /// The branch under a project's name. A click opens that project's branches and commit graph just below it.
@@ -530,11 +722,13 @@ fn branch_label(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) -> bool {
     r.hovered
 }
 
-fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children: bool, derived: bool) {
+fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children: bool, derived: bool, top_level: bool) {
     let Some(p) = app.project(id) else { return };
     let url = p.url.clone();
     let (up, down) = (app.can_move_project(id, -1), app.can_move_project(id, 1));
     let collapsed = app.is_collapsed(id);
+    let aside = app.is_set_aside(&url);
+    let set = url.clone();
     let path = url.to_string_lossy().to_string();
     let remote = crate::core::ssh::is_remote(&url);
     let path = if remote { crate::core::ssh::display(&url) } else { path };
@@ -556,6 +750,13 @@ fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children: bool, der
         items.extend([
             MenuItem::new(l("Move Up", "上移"), move |app| app.move_project(id, -1)).disabled(!up),
             MenuItem::new(l("Move Down", "下移"), move |app| app.move_project(id, 1)).disabled(!down),
+        ]);
+        // Below the sidebar's divider, or back (#64): a project at the top level, as a group's go with their group.
+        if top_level {
+            let title = if aside { l("Move Out of Less Used", "移出不常用") } else { l("Move to Less Used", "移到不常用") };
+            items.push(MenuItem::new(title, move |app| app.set_aside(set, !aside)));
+        }
+        items.extend([
             MenuItem::separator(),
             MenuItem::new(l("Remove from DiffCode", "从 DiffCode 中移除"), move |app| app.remove_project(id)),
         ]);
@@ -729,13 +930,13 @@ mod tests {
     #[test]
     fn a_dragged_height_is_kept_as_it_is() {
         let (row, room, tree) = (40.0, 700.0, 56.0);
-        assert_eq!(projects_height(row, 40, 800.0, Some(600.0), room, tree), 600.0);
-        assert_eq!(projects_height(row, 40, 800.0, Some(5000.0), room, tree), room - 1.0 - tree);
+        assert_eq!(projects_height(row, 40, 0.0, 800.0, Some(600.0), room, tree), 600.0);
+        assert_eq!(projects_height(row, 40, 0.0, 800.0, Some(5000.0), room, tree), room - 1.0 - tree);
         // With a few projects the space under them stays, to drop folders on.
-        assert_eq!(projects_height(row, 3, 800.0, Some(600.0), room, tree), 600.0);
-        assert_eq!(projects_height(row, 40, 800.0, Some(0.0), room, tree), 63.0);
+        assert_eq!(projects_height(row, 3, 0.0, 800.0, Some(600.0), room, tree), 600.0);
+        assert_eq!(projects_height(row, 40, 0.0, 800.0, Some(0.0), room, tree), 63.0);
         // Automatic: about a third, cut mid-row.
-        let auto = projects_height(row, 40, 800.0, None, room, tree);
+        let auto = projects_height(row, 40, 0.0, 800.0, None, room, tree);
         assert!(auto <= 800.0 * 0.34);
         assert!(((auto / 42.0) - (auto / 42.0).floor() - 0.5).abs() < 0.01);
     }

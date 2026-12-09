@@ -921,7 +921,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     // or put the keyboard where the keys go next; `--wait ms` lets work in the background (a fetch) finish.
     let steps: Vec<(String, String)> = args
         .windows(2)
-        .filter(|w| matches!(w[0].as_str(), "--type" | "--key" | "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" | "--drag" | "--wheel" | "--wheel-hold" | "--wait"))
+        .filter(|w| matches!(w[0].as_str(), "--type" | "--key" | "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" | "--drag" | "--drag-hold" | "--wheel" | "--wheel-hold" | "--wait"))
         .map(|w| (w[0].clone(), w[1].clone()))
         .collect();
     for (kind, value) in steps {
@@ -989,7 +989,8 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                 }
                 settle(&mut app, &mut st, &mut run, if kind == "--dclick" { 600 } else if kind == "--rclick" { 300 } else { 800 });
             }
-            "--drag" => {
+            // `--drag-hold a:b`: the same without letting go, to see what a drag shows on its way.
+            "--drag" | "--drag-hold" => {
                 let Some((a, b)) = value.split_once(':') else { continue };
                 let (Some(a), Some(b)) = (point(a.to_string()), point(b.to_string())) else { continue };
                 run(&mut app, &mut st, Some(Event::MouseMove(a)), false);
@@ -998,7 +999,9 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                     let f = i as f32 / 8.0;
                     run(&mut app, &mut st, Some(Event::MouseMove(Point::new(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f))), false);
                 }
-                run(&mut app, &mut st, Some(Event::MouseUp { pos: b, button: MouseButton::Left, mods: Modifiers::NONE }), false);
+                if kind == "--drag" {
+                    run(&mut app, &mut st, Some(Event::MouseUp { pos: b, button: MouseButton::Left, mods: Modifiers::NONE }), false);
+                }
                 settle(&mut app, &mut st, &mut run, 300);
             }
             // `--wheel x,y:dy`: the wheel turned over x,y, by dy points (positive scrolls down).

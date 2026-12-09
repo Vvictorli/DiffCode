@@ -43,6 +43,10 @@ final class AppStore {
     /// Plain folders the user added (not repositories themselves), by path: the repositories in each are listed
     /// under it as a group (#32).
     var projectGroups: [String] = []
+    /// The top-level projects and groups set aside below the divider as less used (#64), by path, in the order they
+    /// were put there; and whether they are folded away under it.
+    var setAsideProjects: [String] = []
+    var setAsideFolded = false
     /// The work tree that was selected when DiffCode last quit, until git lists it again.
     @ObservationIgnored private var awaitedSelection: String?
     var selectedProjectID: UUID? {
@@ -212,6 +216,8 @@ final class AppStore {
         }
         collapsedProjects = Set(defaults.stringArray(forKey: "collapsedProjects") ?? [])
         projectGroups = defaults.stringArray(forKey: "projectGroups") ?? []
+        setAsideProjects = defaults.stringArray(forKey: "setAsideProjects") ?? []
+        setAsideFolded = defaults.bool(forKey: "setAsideFolded")
         let last = defaults.string(forKey: "selectedProject")
         // A work tree was selected: it is listed once its repository has been asked for its work trees.
         if let last, !projects.contains(where: { $0.key == last }) { awaitedSelection = last }
@@ -326,6 +332,9 @@ final class AppStore {
         defaults.set(projectGroups, forKey: "projectGroups")
         // Only what is still listed, so the setting does not grow with every folder ever collapsed.
         defaults.set((paths + projectGroups).filter(collapsedProjects.contains), forKey: "collapsedProjects")
+        setAsideProjects.removeAll { !paths.contains($0) && !projectGroups.contains($0) }
+        defaults.set(setAsideProjects, forKey: "setAsideProjects")
+        defaults.set(setAsideFolded, forKey: "setAsideFolded")
     }
 
     var isWindowVisible: Bool {
@@ -659,7 +668,15 @@ final class AppStore {
     }
 
     var projectSiblingGroups: [[Int]] {
-        ProjectTree.siblingGroups(paths: projects.map(\.key), parents: projectParents, groups: projectGroups)
+        let paths = projects.map(\.key)
+        let parents = projectParents
+        // At the top level, those on the same side of the divider (#64).
+        return ProjectTree.siblingGroups(paths: paths, parents: parents, groups: projectGroups).flatMap { level -> [[Int]] in
+            guard let first = level.first, parents[first] == nil, ProjectTree.group(of: paths[first], in: projectGroups) == nil
+            else { return [level] }
+            let aside = Set(setAsideProjects)
+            return [level.filter { !aside.contains(paths[$0]) }, level.filter { aside.contains(paths[$0]) }].filter { !$0.isEmpty }
+        }
     }
 
     /// Up or down among the projects at its level; those inside it follow, being shown under it wherever it is.
@@ -699,7 +716,7 @@ final class AppStore {
     /// A work tree git lists is watched and asked for its status only while its row is in sight or it is selected:
     /// an agent can leave dozens behind, and each would cost a watcher and a `git status` at every change.
     func updateDormancy() {
-        let visible = Set(projectLines.compactMap { line -> UUID? in
+        let visible = Set(visibleProjectLines.compactMap { line -> UUID? in
             if case .project(let row) = line { return projects[row.index].id }
             return nil
         })
@@ -776,8 +793,14 @@ final class AppStore {
             let ancestors = ProjectTree.ancestors(of: index, parents: projectParents)
             var folded = ancestors.map { projects[$0].key }
             let top = ancestors.last ?? index
-            if let group = ProjectTree.group(of: projects[top].key, in: projectGroups) { folded.append(projectGroups[group]) }
+            let group = ProjectTree.group(of: projects[top].key, in: projectGroups)
+            if let group { folded.append(projectGroups[group]) }
             if !collapsedProjects.isDisjoint(with: folded) { collapsedProjects.subtract(folded) }
+            // Below a folded divider (#64): it unfolds.
+            if setAsideFolded, setAsideProjects.contains(group.map { projectGroups[$0] } ?? projects[top].key) {
+                setAsideFolded = false
+                persistProjects()
+            }
         }
         selectedGroup = nil
         if selectedProjectID != project.id {

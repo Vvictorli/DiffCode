@@ -9,6 +9,12 @@ struct SidebarView: View {
     @State private var search: String?
     /// Bumped to bring the selected project into sight in the list, once a search ends.
     @State private var revealToken = 0
+    /// A top-level project or group being dragged in the list (#64), once it has moved.
+    @State private var drag: ListDrag?
+    /// The press being dragged did not start on a top-level row: it moves nothing.
+    @State private var ignoringDrag = false
+    /// Where the list's content is scrolled to, and its scroll view: read during a drag, without drawing again.
+    @State private var listScroll = ListScroll()
 
     var body: some View {
         GeometryReader { proxy in
@@ -53,7 +59,8 @@ struct SidebarView: View {
                     GeometryReader { middle in
                         // The projects take the room they need, up to about a third; once the divider has been
                         // dragged, exactly that much, blank space and all. The tree keeps at least its bar.
-                        let height = Self.projectsHeight(count: store.projectLines.count, available: proxy.size.height,
+                        let size = listSize
+                        let height = Self.projectsHeight(count: size.rows, extra: size.extra, available: proxy.size.height,
                                                          chosen: store.settings.projectsHeight, room: middle.size.height)
                         VStack(spacing: 0) {
                             projects.frame(height: height)
@@ -89,9 +96,18 @@ struct SidebarView: View {
         .background(Color.difSidebar)
     }
 
+    /// The rows the list shows when nothing is searched for, and the room the divider takes: what its height follows.
+    /// Not the divider a drag shows at the end while nothing is set aside: the list keeps its height meanwhile.
+    private var listSize: (rows: Int, extra: CGFloat) {
+        let parts = store.projectSections(store.projectLines)
+        let rows = parts.kept.count + (store.setAsideFolded ? 0 : parts.aside.count)
+        return (rows, parts.aside.isEmpty ? 0 : Self.dividerHeight + Self.rowSpacing)
+    }
+
     private var projects: some View {
         let all = store.projectLines
         let query = searchQuery
+        let searching = !query.isEmpty
         let found = query.isEmpty ? [] : store.projectMatches(query)
         let lines = query.isEmpty ? all : store.projectLines(matching: found)
         // Room for the arrows only when something can be folded, so a plain list looks as it always did.
@@ -104,36 +120,74 @@ struct SidebarView: View {
         let siblings = store.projectSiblingGroups
         let firstSiblings = Set(siblings.compactMap(\.first))
         let lastSiblings = Set(siblings.compactMap(\.last))
+        // Below the divider, the less used (#64); it shows once something is there, or while a drag could put it there.
+        // While searching nothing folds, and nothing is dragged.
+        let parts = store.projectSections(lines)
+        let asideCount = parts.aside.filter(ProjectTree.isTopLevel).count
+        let folded = store.setAsideFolded && !searching
+        var entries = parts.kept.map { ListEntry.line(ProjectLineItem(line: $0, store: store), aside: false) }
+        if !parts.aside.isEmpty || drag != nil { entries.append(.divider) }
+        if !folded { entries += parts.aside.map { ListEntry.line(ProjectLineItem(line: $0, store: store), aside: true) } }
+        let layout = listLayout(entries, folded: folded, firstAside: parts.aside.first.flatMap { store.blockRoots($0).first })
+        let target = drag.map { Self.dropTarget(at: $0.pointer.y + listScroll.offset, in: layout) }
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: Self.rowSpacing) {
-                    ForEach(lines.map { ProjectLineItem(line: $0, store: store) }) { item in
-                        switch item.line {
-                        case .group(let index, let members):
-                            // While searching nothing folds; the group is there for the projects found in it.
-                            GroupRow(folder: store.projectGroups[index], members: members, canFold: query.isEmpty)
-                                .frame(height: Self.rowHeight)
-                                .opacity(query.isEmpty ? 1 : 0.5)
-                                .id(item.id)
-                        case .project(let row):
-                            let project = store.projects[row.index]
-                            let group = row.parent == nil ? ProjectTree.group(of: paths[row.index], in: store.projectGroups) : nil
-                            // While searching nothing folds, so there are no arrows; a project shown only because one
-                            // found is inside it is dimmed.
-                            ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && store.groupInView == nil,
-                                       depth: row.depth, hasChildren: query.isEmpty && row.hasChildren, nested: nested,
-                                       parent: row.parent.map { store.projects[$0] },
-                                       groupFolder: group.map { store.projectGroups[$0] },
-                                       canMoveUp: !firstSiblings.contains(row.index), canMoveDown: !lastSiblings.contains(row.index))
-                                .frame(height: Self.rowHeight)
-                                .opacity(query.isEmpty || found.contains(row.index) ? 1 : 0.5)
-                                .id(item.id)
+                    ForEach(entries) { entry in
+                        switch entry {
+                        case .divider:
+                            SetAsideDivider(count: asideCount, folded: folded, dropHere: target?.onDivider == true, canFold: !searching)
+                                .frame(height: Self.dividerHeight)
+                                .id(entry.id)
+                        case .line(let item, _):
+                            switch item.line {
+                            case .group(let index, let members):
+                                // While searching nothing folds; the group is there for the projects found in it.
+                                GroupRow(folder: store.projectGroups[index], members: members, canFold: query.isEmpty)
+                                    .frame(height: Self.rowHeight)
+                                    .opacity(query.isEmpty ? 1 : 0.5)
+                                    .opacity(drag?.entryID == entry.id ? 0.45 : 1)
+                                    .id(item.id)
+                            case .project(let row):
+                                let project = store.projects[row.index]
+                                let group = row.parent == nil ? ProjectTree.group(of: paths[row.index], in: store.projectGroups) : nil
+                                // While searching nothing folds, so there are no arrows; a project shown only because one
+                                // found is inside it is dimmed.
+                                ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && store.groupInView == nil,
+                                           depth: row.depth, hasChildren: query.isEmpty && row.hasChildren, nested: nested,
+                                           parent: row.parent.map { store.projects[$0] },
+                                           groupFolder: group.map { store.projectGroups[$0] },
+                                           canMoveUp: !firstSiblings.contains(row.index), canMoveDown: !lastSiblings.contains(row.index))
+                                    .frame(height: Self.rowHeight)
+                                    .opacity(query.isEmpty || found.contains(row.index) ? 1 : 0.5)
+                                    .opacity(drag?.entryID == entry.id ? 0.45 : 1)
+                                    .id(item.id)
+                            }
                         }
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    // Where a drop would go.
+                    if let y = target?.lineY {
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(Color.difAccent)
+                            .frame(height: 2)
+                            .padding(.horizontal, 2)
+                            .offset(y: y - 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .background(alignment: .topLeading) {
+                    ScrollProbeView { listScroll.probe = $0 }.frame(width: 1, height: 1)
+                }
+                // A top-level row pulled along moves it: up or down among the others, and across the divider.
+                .simultaneousGesture(DragGesture(minimumDistance: 5, coordinateSpace: .named(Self.listSpace))
+                    .onChanged { value in dragChanged(value, entries: entries, layout: layout, searching: searching) }
+                    .onEnded { _ in dragEnded(layout: layout) })
                 .padding(.horizontal, 8)
                 .padding(.bottom, Self.bottomPadding)
             }
+            .coordinateSpace(name: Self.listSpace)
             .overlay {
                 if !query.isEmpty, lines.isEmpty {
                     Text(L("No projects match", "没有匹配的项目"))
@@ -145,6 +199,99 @@ struct SidebarView: View {
                 // After the list is back in full.
                 guard let id = store.selectedProjectID else { return }
                 DispatchQueue.main.async { proxy.scrollTo(id.uuidString) }
+            }
+        }
+    }
+
+    /// Each entry's place in the list, top to bottom, for working out where a drop goes.
+    private func listLayout(_ entries: [ListEntry], folded: Bool, firstAside: UUID?) -> ListLayout {
+        var layout = ListLayout(folded: folded, firstAside: firstAside)
+        var y: CGFloat = 0
+        for entry in entries {
+            switch entry {
+            case .divider:
+                layout.dividerTop = y
+                y += Self.dividerHeight + Self.rowSpacing
+            case .line(let item, let aside):
+                let root = ProjectTree.isTopLevel(item.line) ? store.blockRoots(item.line).first : nil
+                layout.slots.append(.init(top: y, aside: aside, root: root))
+                y += Self.rowHeight + Self.rowSpacing
+            }
+        }
+        layout.end = y
+        return layout
+    }
+
+    /// Where a drop at `y` (in the list's content) goes: below the divider or above it, before the block whose middle
+    /// is past the pointer; onto a folded divider, before the first of the less used.
+    static func dropTarget(at y: CGFloat, in layout: ListLayout) -> DropTarget {
+        let below = layout.dividerTop.map { y >= $0 } ?? false
+        if below && layout.folded {
+            return DropTarget(before: layout.firstAside, aside: true, lineY: nil, onDivider: true)
+        }
+        let slots = layout.slots.filter { $0.aside == below && $0.root != nil }
+        let next = slots.first { $0.top + rowHeight / 2 > y }
+        if below && slots.isEmpty {
+            return DropTarget(before: nil, aside: true, lineY: nil, onDivider: true)
+        }
+        let end = below ? layout.end : (layout.dividerTop ?? layout.end)
+        return DropTarget(before: next?.root, aside: below, lineY: (next?.top ?? end) - rowSpacing / 2, onDivider: false)
+    }
+
+    private func dragChanged(_ value: DragGesture.Value, entries: [ListEntry], layout: ListLayout, searching: Bool) {
+        if drag == nil {
+            guard !ignoringDrag else { return }
+            // Only a top-level row, and not while searching.
+            let y = value.startLocation.y + listScroll.offset
+            var top: CGFloat = 0
+            var pressed: ListEntry?
+            for entry in entries {
+                let height = entry.id == ListEntry.divider.id ? Self.dividerHeight : Self.rowHeight
+                if y >= top && y < top + height { pressed = entry }
+                top += height + Self.rowSpacing
+            }
+            guard !searching, let pressed, case .line(let item, _) = pressed, ProjectTree.isTopLevel(item.line) else {
+                ignoringDrag = true
+                return
+            }
+            drag = ListDrag(entryID: pressed.id, roots: store.blockRoots(item.line), key: store.lineKey(item.line), pointer: value.location)
+            startAutoScroll()
+        }
+        drag?.pointer = value.location
+    }
+
+    private func dragEnded(layout: ListLayout) {
+        ignoringDrag = false
+        listScroll.timer?.invalidate()
+        listScroll.timer = nil
+        guard let drag else { return }
+        self.drag = nil
+        let target = Self.dropTarget(at: drag.pointer.y + listScroll.offset, in: layout)
+        if store.isSetAside(drag.key) != target.aside { store.setAside(drag.key, target.aside) }
+        store.moveProjects(drag.roots, before: target.before)
+    }
+
+    /// Near the list's top or bottom edge during a drag, the list scrolls along.
+    private func startAutoScroll() {
+        listScroll.timer?.invalidate()
+        listScroll.timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard let pointer = drag?.pointer, let scrollView = listScroll.scrollView,
+                      let document = scrollView.documentView else { return }
+                let edge = UI.s(24)
+                let clip = scrollView.contentView
+                let step: CGFloat = pointer.y < edge ? -UI.s(8) : (pointer.y > clip.bounds.height - edge ? UI.s(8) : 0)
+                guard step != 0 else { return }
+                let most = max(0, document.frame.height - clip.bounds.height)
+                var origin = clip.bounds.origin
+                // SwiftUI's document view is flipped: y grows downwards, as the list does.
+                let delta = document.isFlipped ? step : -step
+                origin.y = min(max(origin.y + delta, 0), most)
+                guard origin.y != clip.bounds.origin.y else { return }
+                clip.scroll(to: origin)
+                scrollView.reflectScrolledClipView(clip)
+                // Where the drop goes changes with the list under the pointer.
+                drag?.tick += 1
             }
         }
     }
@@ -215,7 +362,10 @@ struct SidebarView: View {
     }
 
     static var rowHeight: CGFloat { UI.s(40) }
-    private static let rowSpacing: CGFloat = 2
+    /// The divider above the less used projects (#64).
+    static var dividerHeight: CGFloat { UI.s(26) }
+    static let rowSpacing: CGFloat = 2
+    private static let listSpace = "projectList"
     private static let bottomPadding: CGFloat = 6
 
     /// The file tree's least: its filter bar and the project's name under it, so it can be put nearly out of the
@@ -238,9 +388,10 @@ struct SidebarView: View {
     /// Every project when they fit; otherwise a cut that leaves half a row showing, so the list reads as scrollable.
     /// A height the user dragged to (`chosen`) is kept as it is, even where it leaves room below the projects: that
     /// room takes folders dropped to add them. `room` is what the projects, the divider and the tree share.
-    static func projectsHeight(count: Int, available: CGFloat, chosen: Double? = nil, room: CGFloat = .infinity) -> CGFloat {
+    static func projectsHeight(count: Int, extra: CGFloat = 0, available: CGFloat, chosen: Double? = nil,
+                               room: CGFloat = .infinity) -> CGFloat {
         let step = rowHeight + rowSpacing
-        let all = CGFloat(max(1, count)) * step - rowSpacing + bottomPadding
+        let all = CGFloat(max(1, count)) * step - rowSpacing + bottomPadding + extra
         if let chosen {
             return CGFloat(clampedChoice(CGFloat(chosen), room: room))
         }
@@ -324,6 +475,151 @@ private struct ProjectLineItem: Identifiable {
     }
 }
 
+/// An entry of the projects' list: a line (below the divider or not), or the divider (#64).
+private enum ListEntry: Identifiable {
+    case line(ProjectLineItem, aside: Bool)
+    case divider
+
+    var id: String {
+        switch self {
+        case .line(let item, _): return item.id
+        case .divider: return "set-aside-divider"
+        }
+    }
+}
+
+/// A top-level project or group dragged in the list (#64).
+private struct ListDrag {
+    /// The entry dragged, dimmed meanwhile.
+    var entryID: String
+    /// What a drop moves: the project, or the group's top-level projects, in order.
+    var roots: [UUID]
+    /// What is set aside for it: its path, or the group's folder.
+    var key: String
+    /// The pointer, in the list's visible part.
+    var pointer: CGPoint
+    /// Bumped as the list scrolls along under a still pointer.
+    var tick = 0
+}
+
+/// The entries' places in the list's content, for working out where a drop goes.
+struct ListLayout {
+    struct Slot {
+        var top: CGFloat
+        var aside: Bool
+        /// For a top-level line, the first project its block moves with; nil for a line under another.
+        var root: UUID?
+    }
+
+    var folded: Bool
+    /// The first project below the divider, where a drop onto a folded divider goes.
+    var firstAside: UUID?
+    var slots: [Slot] = []
+    var dividerTop: CGFloat?
+    /// Below the last entry.
+    var end: CGFloat = 0
+}
+
+/// Where a drop goes: before `before` (nil: the end of its part), below the divider or not; shown as a line at `lineY`
+/// in the list's content, or by lighting the divider.
+struct DropTarget: Equatable {
+    var before: UUID?
+    var aside: Bool
+    var lineY: CGFloat?
+    var onDivider: Bool
+}
+
+/// What a drag in the projects' list reads as it goes, without making the list draw again.
+private final class ListScroll {
+    /// A view in the list's content, to find the scroll view it is in when needed.
+    weak var probe: NSView?
+    var timer: Timer?
+
+    var scrollView: NSScrollView? { probe?.enclosingScrollView }
+
+    /// How far the list is scrolled. SwiftUI's geometry does not follow a scroll on this macOS; the clip view does.
+    var offset: CGFloat { max(0, scrollView?.contentView.bounds.origin.y ?? 0) }
+}
+
+/// A view put in the list's content, handed over so that the scroll view around it can be found.
+private struct ScrollProbeView: NSViewRepresentable {
+    let made: (NSView) -> Void
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        made(view)
+        return view
+    }
+
+    func updateNSView(_ view: ProbeView, context: Context) {}
+
+    final class ProbeView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+/// The divider above the less used projects (#64): a click folds them away or shows them; projects are dragged across
+/// it to move them in or out.
+private struct SetAsideDivider: View {
+    /// The blocks below it.
+    let count: Int
+    let folded: Bool
+    /// A drop now would go below it.
+    let dropHere: Bool
+    let canFold: Bool
+    @Environment(AppStore.self) private var store
+    @State private var hovering = false
+
+    var body: some View {
+        let changes = folded ? store.setAsideChanges : 0
+        HStack(spacing: 0) {
+            Image(systemName: "chevron.right")
+                .font(.ui(size: 9, weight: .semibold))
+                .rotationEffect(.degrees(folded ? 0 : 90))
+                .foregroundStyle(hovering ? Color.difText : Color.difText3)
+                .frame(width: UI.s(12))
+                .opacity(count > 0 ? 1 : 0)
+            Text(count > 0 ? L("Less Used · \(count)", "不常用 · \(count)") : L("Drop here to set it aside as less used", "拖到这里，放进不常用"))
+                .font(.ui(size: 11, weight: .medium))
+                .foregroundStyle(dropHere ? Color.difAccent : Color.difText2)
+                .lineLimit(1)
+                .padding(.leading, UI.s(4))
+                .layoutPriority(1)
+            Rectangle()
+                .fill(Color.difHairline)
+                .frame(height: 1)
+                .padding(.leading, 8)
+            if changes > 0 {
+                Text("\(changes)")
+                    .font(.ui(size: 10.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color.difText2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(Color.difChip))
+                    .padding(.leading, 6)
+                    .help(L("Changes in the less used projects", "不常用项目里的改动"))
+            }
+        }
+        .padding(.leading, 5)
+        .padding(.trailing, 8)
+        .frame(maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(dropHere ? Color.difAccent.opacity(0.16) : (hovering && count > 0 ? Color.difHover : Color.clear)))
+        .contentShape(Rectangle())
+        .onTapGesture { if canFold && count > 0 { store.toggleSetAsideFolded() } }
+        .onHover { hovering = $0 }
+        .help(count == 0 ? "" : folded
+              ? L("Show the less used projects · drag projects across the line to move them", "展开不常用的项目 · 把项目拖过这条线即可移进移出")
+              : L("Fold the less used projects away · drag projects across the line to move them", "收起不常用的项目 · 把项目拖过这条线即可移进移出"))
+        .contextMenu {
+            if count > 0 {
+                Button(folded ? L("Expand", "展开") : L("Collapse", "收起")) { store.toggleSetAsideFolded() }
+                Button(L("Move All Out of Less Used", "全部移出不常用")) { store.bringAllBack() }
+            }
+        }
+    }
+}
+
 /// A plain folder the user added, with its repositories under it (#32): it folds them away, and counts their changes.
 private struct GroupRow: View {
     let folder: String
@@ -402,6 +698,7 @@ private struct GroupRow: View {
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(group: folder) }
             Divider()
+            setAsideButton(store: store, key: folder)
             Button(L("Ungroup", "取消分组")) { store.ungroup(folder) }
             Button(L("Remove from \(appName)…", "从 \(appName) 中移除…"), role: .destructive) { store.removeGroup(folder, members: members) }
         }
@@ -535,6 +832,8 @@ private struct ProjectRow: View {
             if !project.isDerived {
                 Button(L("Move Up", "上移")) { store.move(project, by: -1) }.disabled(!canMoveUp)
                 Button(L("Move Down", "下移")) { store.move(project, by: 1) }.disabled(!canMoveDown)
+                // A top-level project, not one in a group: the group is set aside as a whole.
+                if depth == 0 { setAsideButton(store: store, key: project.key) }
                 Divider()
             }
             if !project.isDerived {
@@ -542,6 +841,12 @@ private struct ProjectRow: View {
             }
         }
     }
+}
+
+/// A top-level row's menu item that moves it below the divider among the less used (#64), or back above it.
+@MainActor private func setAsideButton(store: AppStore, key: String) -> some View {
+    let aside = store.isSetAside(key)
+    return Button(aside ? L("Move Out of Less Used", "移出不常用") : L("Move to Less Used", "移到不常用")) { store.setAside(key, !aside) }
 }
 
 /// The project's own icon, or a coloured monogram, so projects are recognisable at a glance.

@@ -184,6 +184,9 @@ pub struct Settings {
     /// Plain folders the user added (not repositories themselves): the repositories in each are listed under it as
     /// a group (#32).
     pub groups: Vec<PathBuf>,
+    /// Projects and groups set aside below the sidebar's divider, as less used (#64), and whether they are folded away.
+    pub inactive: Vec<PathBuf>,
+    pub inactive_folded: bool,
     /// The window's place: x, y, width, height in pixels, and whether maximised.
     pub window: Option<(i32, i32, i32, i32, bool)>,
     pub recent_actions: Vec<String>,
@@ -240,7 +243,7 @@ fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
 }
 
 /// What a window of one folder's repositories never writes.
-const MAIN_WINDOW_KEYS: [&str; 5] = ["project", "selectedProject", "collapsed", "group", "window"];
+const MAIN_WINDOW_KEYS: [&str; 7] = ["project", "selectedProject", "collapsed", "group", "inactive", "inactiveFolded", "window"];
 
 fn clamp(v: f32, (lo, hi): (f32, f32)) -> f32 {
     v.clamp(lo, hi)
@@ -287,6 +290,8 @@ impl Default for Settings {
             confirm_commit_push: true,
             network_proxy: None,
             terminal_visible: false,
+            inactive: Vec::new(),
+            inactive_folded: false,
             projects: Vec::new(),
             selected_project: None,
             collapsed: Vec::new(),
@@ -323,6 +328,7 @@ impl Settings {
                 "project" => s.projects.push(PathBuf::from(v)),
                 "collapsed" => s.collapsed.push(PathBuf::from(v)),
                 "group" => s.groups.push(PathBuf::from(v)),
+                "inactive" => s.inactive.push(PathBuf::from(v)),
                 "recentAction" => s.recent_actions.push(v.to_string()),
                 _ => {
                     map.insert(k, v);
@@ -401,6 +407,7 @@ impl Settings {
         s.prominent_scrollbars = b("prominentScrollbars").unwrap_or(false);
         s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
+        s.inactive_folded = b("inactiveFolded").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
         if let Some(command) = name("editorCommand") {
@@ -524,6 +531,10 @@ impl Settings {
         for p in &self.groups {
             put("group", p.display().to_string());
         }
+        for p in &self.inactive {
+            put("inactive", p.display().to_string());
+        }
+        put("inactiveFolded", self.inactive_folded.to_string());
         for a in &self.recent_actions {
             put("recentAction", a.clone());
         }

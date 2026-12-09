@@ -132,6 +132,26 @@ enum ProjectTree {
         return lines
     }
 
+    /// The lines in two parts (#64): the blocks (a top-level project or a group, with all that is under it) that are
+    /// not set aside, then those that are, each part in the list's order.
+    static func sections(_ lines: [Line], setAside: (Line) -> Bool) -> (kept: [Line], aside: [Line]) {
+        var kept: [Line] = [], aside: [Line] = []
+        var intoAside = false
+        for line in lines {
+            if isTopLevel(line) { intoAside = setAside(line) }
+            if intoAside { aside.append(line) } else { kept.append(line) }
+        }
+        return (kept, aside)
+    }
+
+    /// Whether a line starts a block: a group, or a project at the top level.
+    static func isTopLevel(_ line: Line) -> Bool {
+        switch line {
+        case .group: return true
+        case .project(let row): return row.depth == 0
+        }
+    }
+
     /// Everything under a project, however deep (indices), given each one's parent.
     static func descendants(of index: Int, parents: [Int?]) -> [Int] {
         parents.indices.filter { candidate in
