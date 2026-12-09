@@ -32,6 +32,9 @@ impl App {
         self.show_toast(lf!("Connecting to {host}…", "正在连接 {host}…"));
         // Asked for now: whatever failed before is tried again.
         ssh::retry(&typed.target);
+        // Whether it runs Windows decides how the shell there is started, and it is asked once for all later
+        // connections. A computer that answers with `cmd.exe` gets the Git Bash it has; see `ssh::shell_command`.
+        ssh::detect(&typed.target);
         // Asked before going in, so a missing folder is told apart from one we may not enter, in our words rather than the
         // shell's.
         let folder = typed.shell_word();
@@ -46,8 +49,18 @@ impl App {
             Err(error) => return self.show_ssh_problem(error.message(), String::new(), Some(&typed.target)),
         };
         let top = reply.output_text().trim().to_string();
-        if reply.status != 0 || !top.starts_with('/') {
+        if reply.status != 0 || !ssh::is_absolute_there(&top) {
             let (label, host, said) = (typed.label(), typed.target.label(), reply.error_text());
+            // The folder is there and can be opened, but is no repository itself: a workspace of several, as often
+            // happens. Those inside it are added instead, each in its own right. git says 128 for "not a repository".
+            if reply.status == 128 {
+                if let Some(typed_folder) = Self::folder_there(&typed) {
+                    let inside = ssh::nested_repositories(&typed_folder, 3);
+                    if !inside.is_empty() {
+                        return self.add_ssh_workspace(typed, inside);
+                    }
+                }
+            }
             let (message, detail) = if reply.status == 3 {
                 (lf!("There is no folder {label}.", "没有文件夹 {label}。"), String::new())
             } else if reply.status == 4 {
@@ -76,6 +89,37 @@ impl App {
         self.persist_projects();
         let shown = ssh::display(&root);
         self.show_toast(lf!("Added {shown}", "已添加 {shown}"));
+    }
+
+    /// The folder the person typed, as a place there: None when it is the home folder, whose path the shell knows.
+    fn folder_there(typed: &Typed) -> Option<ssh::Location> {
+        if typed.from_home {
+            return None;
+        }
+        Some(ssh::Location { target: typed.target.clone(), path: typed.path.clone() })
+    }
+
+    /// Adds the repositories found inside a folder there, each in its own right: a workspace of several, which the
+    /// sidebar then shows as a group, as it does for one on this computer.
+    fn add_ssh_workspace(&mut self, typed: Typed, inside: Vec<std::path::PathBuf>) {
+        let mut added = 0;
+        for root in inside {
+            if self.projects.iter().any(|p| ssh::location(&p.url) == ssh::location(&root)) {
+                continue;
+            }
+            let id = self.install(root.clone());
+            if let Some(p) = self.project_mut(id) {
+                p.refresh();
+            }
+            added += 1;
+        }
+        self.persist_projects();
+        if added == 0 {
+            self.show_toast(l("Already in the list", "已经在列表里了"));
+            return;
+        }
+        let shown = typed.label();
+        self.show_toast(lf!("Added {added} repositories in {shown}", "已添加 {shown} 里的 {added} 个仓库"));
     }
 
     /// Why a repository over SSH could not be added, in a dialog: the reason can be long, and may hold a command to copy.

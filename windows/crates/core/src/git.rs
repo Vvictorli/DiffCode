@@ -536,7 +536,8 @@ pub fn normalize_git_path(p: &str) -> String {
 /// For a repository on another computer, a path on that computer.
 pub fn path_from_git(dir: &Path, p: &str) -> PathBuf {
     if let Some(at) = ssh::location(dir) {
-        return if p.starts_with('/') { at.sibling(p) } else { PathBuf::from(p) };
+        // `/srv/app` on a Unix computer, `E:/work/app` on a Windows one: both are paths there.
+        return if ssh::is_absolute_there(p) { at.sibling(p) } else { PathBuf::from(p) };
     }
     match wsl::location(dir) {
         Some(at) if p.starts_with('/') => at.windows_path(p),
@@ -605,9 +606,14 @@ pub fn repositories_for(directory: &Path, max_depth: usize) -> Vec<PathBuf> {
             add(inner, found);
         }
     }
-    if ssh::is_remote(directory) {
-        // On another computer (#13): the repository there, and nothing looked for inside it.
-        return repository_root(directory).into_iter().collect();
+    if let Some(at) = ssh::location(directory) {
+        // On another computer (#13): the repository there, or — when the folder is a plain one holding several, as a
+        // workspace usually is — the repositories inside it, found by asking the shell there rather than by reading a
+        // disk this computer does not have.
+        return match repository_root(directory) {
+            Some(root) => vec![root],
+            None => ssh::nested_repositories(&at, max_depth),
+        };
     }
     let mut found = Vec::new();
     match repository_root(directory) {
