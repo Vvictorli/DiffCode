@@ -1,72 +1,90 @@
 import SwiftUI
 
-/// The current project's terminals: side by side under the viewer, or one above another in a column (#43).
+/// The terminals: the list of every tab on the left, the one picked on the right. Under the viewer, beside it in a
+/// column (#43), or filling the window when maximized.
 struct TerminalPanel: View {
     let project: Project
-    /// The terminals stand in a tall, narrow column: they stack rather than sit side by side.
+    /// The panel stands in a tall, narrow column (#43).
     var column = false
     /// The panel's top edge is the window's: it has a header in the title bar's row, as the other parts do.
     var atTop = false
+    /// The panel fills the window, over everything else.
+    var maximized = false
+    /// Drawn as a picture that moves while the panel grows or shrinks: the terminal is this image of it, and nothing
+    /// in it is an AppKit view, so all of it moves as one.
+    var still: NSImage?
     @Environment(AppStore.self) private var store
 
-    static let minimumPaneWidth: CGFloat = 180
-    static let minimumPaneHeight: CGFloat = 120
+    /// Below this width the tab list shows only the projects' icons.
+    static let compactBelow: CGFloat = 560
 
     var body: some View {
         let manager = store.terminals
-        let sessions = manager.sessions(for: project)
+        let shown = manager.shown(in: project)
         VStack(spacing: 0) {
-            if atTop {
+            if atTop || maximized {
                 header
                 Rectangle().fill(Color.difHairline).frame(height: 1)
             }
-            Group {
-                if sessions.isEmpty {
-                    empty
-                } else {
-                    GeometryReader { proxy in
-                        let dividers = CGFloat(sessions.count - 1)
-                        let length = column ? proxy.size.height : proxy.size.width
-                        let available = max(0, length - dividers)
-                        let total = sessions.reduce(0) { $0 + $1.weight }
-                        let stack = column ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-                        stack {
-                            ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
-                                let share = (available * session.weight / total).rounded(.down)
-                                // Without a header of its own, the panel's buttons sit in the first pane's header
-                                // when the panes stack, and in the last one's when they stand side by side.
-                                TerminalPane(session: session, isFocused: manager.focusedID == session.id,
-                                             holdsButtons: !atTop && index == (column ? 0 : sessions.count - 1))
-                                    .frame(width: column ? nil : share, height: column ? share : nil)
-                                if index < sessions.count - 1 {
-                                    PaneDivider(first: session, second: sessions[index + 1], pointsPerWeight: available / total,
-                                                column: column)
-                                }
-                            }
-                            Spacer(minLength: 0)
+            GeometryReader { proxy in
+                HStack(spacing: 0) {
+                    if !manager.sessions.isEmpty {
+                        TerminalTabList(shownID: shown?.id, compact: proxy.size.width < UI.s(Self.compactBelow), scrolls: still == nil)
+                        Rectangle().fill(Color.difHairline).frame(width: 1)
+                    }
+                    VStack(spacing: 0) {
+                        if !(atTop || maximized) {
+                            TerminalHeader(session: shown, isFocused: shown != nil && manager.focusedID == shown?.id) { buttons }
+                        }
+                        if let still {
+                            stillTerminal(still)
+                        } else if let shown {
+                            // One container per tab: picking another mounts its terminal, and the shell keeps running.
+                            TerminalHost(session: shown).id(shown.id)
+                        } else {
+                            empty
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color.difWindow)
-        .overlay(alignment: .topTrailing) {
-            if !atTop {
-                buttons
-                    .padding(.trailing, 6)
-                    .frame(height: TerminalPane.headerHeight)
+    }
+
+    /// The terminal's picture, where the terminal sits in its container, cut off where the panel ends. An overlay, so
+    /// a picture bigger than the panel (shrinking back) never pushes the rest of it about.
+    private func stillTerminal(_ image: NSImage) -> some View {
+        let inset = TerminalContainerView.inset
+        return Color(nsColor: NSColor(hex: TerminalTheme.current(for: NSApp.effectiveAppearance).background))
+            .overlay(alignment: .topLeading) {
+                Image(nsImage: image)
+                    .frame(width: image.size.width, height: image.size.height)
+                    .offset(x: inset.left, y: inset.top)
             }
-        }
+            .clipped()
     }
 
     private var buttons: some View {
         HStack(spacing: 2) {
-            IconButton(symbol: "plus", help: L("New Terminal (⌘T)", "新建终端 (⌘T)"), size: 11.5) { store.terminals.open(in: project) }
-            IconButton(symbol: column ? "chevron.right" : "chevron.down", help: L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)"), size: 11) {
-                store.hideTerminals()
-            }
+            IconButton(symbol: "plus", help: L("New Terminal Tab (⌘T)", "新建终端标签 (⌘T)"), size: 11.5) { newTab() }
+            IconButton(symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                       help: maximized ? L("Restore Terminal (⇧⌘')", "还原终端 (⇧⌘')") : L("Maximize Terminal (⇧⌘')", "最大化终端 (⇧⌘')"),
+                       size: 10.5) { store.terminals.toggleMaximized() }
+            IconButton(symbol: column && !maximized ? "chevron.right" : "chevron.down", help: L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)"),
+                       size: 11) { store.hideTerminals() }
         }
+    }
+
+    /// ＋: a tab beside the one that shows. Maximized, a tab in the home folder can be had too.
+    private func newTab() {
+        guard maximized else { return store.terminals.newTab() }
+        let manager = store.terminals
+        let owner = manager.shown(in: project)?.projectID.flatMap { store.project($0) } ?? project
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(L("New Tab in \(owner.name)", "在 \(owner.name) 中新建标签")) { manager.open(in: owner) })
+        menu.addItem(ClosureMenuItem(L("New Tab in Home Folder", "在主目录新建标签")) { manager.openHome() })
+        popUpAtPointer(menu)
     }
 
     /// In the title bar's row: the panel's name and buttons, and the layout button when this is the top right part.
@@ -77,11 +95,15 @@ struct TerminalPanel: View {
             headerRow(title: false)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, store.isUnderTrafficLights(.terminal) ? 84 : 14)
+        .padding(.leading, underTrafficLights ? 84 : 14)
         .padding(.trailing, 10)
         .frame(height: store.titlebarHeight)
         .clipped()
-        .background(WindowDragArea())
+        .background { if still == nil { WindowDragArea() } }
+    }
+
+    private var underTrafficLights: Bool {
+        maximized ? !store.isFullScreen : store.isUnderTrafficLights(.terminal)
     }
 
     private func headerRow(title: Bool) -> some View {
@@ -92,10 +114,17 @@ struct TerminalPanel: View {
                     .foregroundStyle(Color.difText2)
                     .lineLimit(1)
                     .fixedSize()
+                if let shown = store.terminals.shown(in: project) {
+                    Text(shown.subtitle.isEmpty ? shown.processName : "\(shown.processName) · \(shown.subtitle)")
+                        .font(.ui(size: 11.5))
+                        .foregroundStyle(Color.difText3)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
             Spacer(minLength: 0)
             buttons
-            if store.hostsSwitches(.terminal) {
+            if !maximized, store.hostsSwitches(.terminal) {
                 Divider().frame(height: UI.s(14))
                 LayoutSwitches(terminalButton: false)
             }
@@ -112,7 +141,7 @@ struct TerminalPanel: View {
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "plus")
-                    Text(L("New Terminal", "新建终端"))
+                    Text(L("New Terminal Tab", "新建终端标签"))
                     KeyCaps(shortcut: "⌘T")
                 }
                 .font(.ui(size: 12.5, weight: .medium))
@@ -127,36 +156,26 @@ struct TerminalPanel: View {
     }
 }
 
-private struct TerminalPane: View {
-    let session: TerminalSession
+/// Over the terminal that shows, when the panel has no header of its own in the title bar: what it is running, and
+/// the panel's buttons.
+private struct TerminalHeader<Buttons: View>: View {
+    let session: TerminalSession?
     var isFocused: Bool
-    /// The panel's own buttons sit at this pane header's right end.
-    var holdsButtons: Bool
-    @Environment(AppStore.self) private var store
-    @State private var hovering = false
+    @ViewBuilder var buttons: Buttons
 
-    static var headerHeight: CGFloat { UI.s(26) }
+    static var height: CGFloat { UI.s(26) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
+        HStack(spacing: 6) {
+            if let session {
                 Circle()
-                    .fill(dotColor)
+                    .fill(TerminalTabRow.dotColor(session))
                     .frame(width: 6, height: 6)
                 Text(session.processName)
                     .font(.ui(size: 11.5, weight: isFocused ? .semibold : .medium))
                     .foregroundStyle(isFocused ? Color.difText : Color.difText2)
                     .lineLimit(1)
                     .fixedSize()
-                if session.directory.projectKey != store.project(session.projectID)?.key {
-                    Text(session.directory.lastPathComponent)
-                        .font(.ui(size: 10.5, weight: .medium))
-                        .foregroundStyle(Color.difText2)
-                        .lineLimit(1)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Color.difChip))
-                }
                 if !session.subtitle.isEmpty {
                     Text(session.subtitle)
                         .font(.ui(size: 11))
@@ -164,7 +183,94 @@ private struct TerminalPane: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                Spacer(minLength: 4)
+            }
+            Spacer(minLength: 4)
+            buttons
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(height: Self.height)
+        .background(Color.difPanel)
+        .overlay(alignment: .top) {
+            Rectangle().fill(isFocused ? Color.difAccent : Color.clear).frame(height: 1.5)
+        }
+    }
+}
+
+/// Every tab, of every project, in the sidebar's order: the project's icon and name, what the tab is running.
+private struct TerminalTabList: View {
+    let shownID: UUID?
+    /// Only the icons, in a narrow panel.
+    var compact: Bool
+    /// A scroll view is an AppKit view, which does not move in step with the rest: the moving picture goes without.
+    var scrolls = true
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        Group {
+            if scrolls {
+                ScrollView(.vertical) { rows }
+                    .scrollIndicators(.never)
+            } else {
+                rows.frame(maxHeight: .infinity, alignment: .top).clipped()
+            }
+        }
+        .frame(width: compact ? UI.s(44) : UI.s(184))
+        .frame(maxHeight: .infinity)
+        .background(Color.difPanel)
+    }
+
+    private var rows: some View {
+        VStack(spacing: 2) {
+            ForEach(store.terminals.tabs) { session in
+                TerminalTabRow(session: session, isShown: session.id == shownID, compact: compact)
+            }
+        }
+        .padding(.horizontal, compact ? 4 : 6)
+        .padding(.vertical, 6)
+    }
+}
+
+private struct TerminalTabRow: View {
+    let session: TerminalSession
+    var isShown: Bool
+    var compact: Bool
+    @Environment(AppStore.self) private var store
+    @State private var hovering = false
+
+    static func dotColor(_ session: TerminalSession) -> Color {
+        if session.needsAttention { return .orange }
+        if session.isBusy { return Color.difAdded }
+        return Color.difText3.opacity(0.6)
+    }
+
+    var body: some View {
+        let project = session.projectID.flatMap { store.project($0) }
+        HStack(spacing: 8) {
+            icon(project)
+                .overlay(alignment: .bottomTrailing) {
+                    if compact || session.needsAttention || session.isBusy {
+                        Circle()
+                            .fill(Self.dotColor(session))
+                            .frame(width: 7, height: 7)
+                            .overlay(Circle().strokeBorder(Color.difPanel, lineWidth: 1.5))
+                            .offset(x: 2, y: 2)
+                    }
+                }
+            if !compact {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name(project))
+                        .font(.ui(size: 12, weight: isShown ? .semibold : .medium))
+                        .foregroundStyle(isShown ? Color.difText : Color.difText2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(session.subtitle.isEmpty ? session.processName : "\(session.processName) · \(session.subtitle)")
+                        .font(.ui(size: 11))
+                        .foregroundStyle(Color.difText3)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
                 Button {
                     store.terminals.close(session)
                 } label: {
@@ -172,72 +278,50 @@ private struct TerminalPane: View {
                         .font(.ui(size: 8.5, weight: .bold))
                         .foregroundStyle(Color.difText3)
                         .frame(width: UI.s(18), height: UI.s(18))
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(hovering ? Color.difHover : Color.clear))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .opacity(hovering || isFocused ? 1 : 0)
-                .help(L("Close Terminal (⌘W)", "关闭终端 (⌘W)"))
+                .opacity(hovering ? 1 : 0)
+                .help(L("Close Terminal Tab (⌘W)", "关闭终端标签 (⌘W)"))
             }
-            .padding(.leading, 12)
-            // A pane's header may share its right end with the panel's own buttons.
-            .padding(.trailing, holdsButtons ? UI.s(26) * 2 + 12 : 6)
-            .frame(height: Self.headerHeight)
-            .background(Color.difPanel)
-            .overlay(alignment: .top) {
-                Rectangle().fill(isFocused ? Color.difAccent : Color.clear).frame(height: 1.5)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { store.terminals.focus(session) }
-            .onHover { hovering = $0 }
-
-            TerminalHost(session: session)
         }
+        .padding(.horizontal, compact ? 0 : 8)
+        .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
+        .frame(height: UI.s(compact ? 36 : 40))
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(isShown ? Color.difSelection : hovering ? Color.difHover : Color.clear))
+        .contentShape(Rectangle())
+        .onTapGesture { store.terminals.select(session) }
+        .onHover { hovering = $0 }
+        .help(compact ? "\(name(project)) · \(session.processName)\n\(session.directory.path)" : session.directory.path)
         .contextMenu {
-            Button(L("New Terminal", "新建终端")) {
-                if let project = store.project(session.projectID) { store.terminals.open(in: project) }
+            Button(L("New Tab Here", "在这里新建标签")) {
+                if let project { store.terminals.open(in: project, directory: session.directory) } else { store.terminals.openHome() }
             }
             Button(L("Clear", "清屏")) {
-                store.terminals.focus(session)
+                store.terminals.select(session)
                 store.terminals.clearFocused()
             }
             Divider()
-            Button(L("Close Terminal", "关闭终端")) { store.terminals.close(session) }
+            Button(L("Close Terminal Tab", "关闭终端标签")) { store.terminals.close(session) }
         }
     }
 
-    private var dotColor: Color {
-        if session.needsAttention { return .orange }
-        if session.isBusy { return Color.difAdded }
-        return Color.difText3.opacity(0.6)
+    /// The project's name, with the folder the tab was opened in when that is not the project's own.
+    private func name(_ project: Project?) -> String {
+        guard let project else { return L("Home", "主目录") }
+        return session.directory.projectKey == project.key ? project.name : "\(project.name) › \(session.directory.lastPathComponent)"
     }
-}
 
-/// Dragging the line between two terminals moves room from one to the other: width side by side, height stacked.
-private struct PaneDivider: View {
-    let first: TerminalSession
-    let second: TerminalSession
-    var pointsPerWeight: CGFloat
-    var column = false
-    @State private var start: (first: Double, second: Double)?
-
-    var body: some View {
-        DividerGrip(axis: column ? .rows : .columns, color: column ? .difHairline : .difBorder) { translation in
-            guard let translation else {
-                start = nil
-                return
-            }
-            let base = start ?? (first.weight, second.weight)
-            if start == nil { start = base }
-            guard pointsPerWeight > 0 else { return }
-            let sum = base.first + base.second
-            let least = column ? TerminalPanel.minimumPaneHeight : TerminalPanel.minimumPaneWidth
-            let floor = Double(least / pointsPerWeight)
-            guard sum > floor * 2 else { return }
-            let moved = base.first + Double(translation / pointsPerWeight)
-            let clamped = min(sum - floor, max(floor, moved))
-            first.weight = clamped
-            second.weight = sum - clamped
+    @ViewBuilder private func icon(_ project: Project?) -> some View {
+        if let project {
+            ProjectAvatar(name: project.name, icon: project.icon, size: 20)
+        } else {
+            Image(systemName: "house.fill")
+                .font(.ui(size: 10, weight: .semibold))
+                .foregroundStyle(Color.difText2)
+                .frame(width: UI.s(20), height: UI.s(20))
+                .background(RoundedRectangle(cornerRadius: UI.s(20) * 0.22, style: .continuous).fill(Color.difChip))
         }
     }
 }
@@ -252,13 +336,15 @@ private struct TerminalHost: NSViewRepresentable {
 
 final class TerminalContainerView: NSView {
     private let session: TerminalSession
-    /// The right edge stays clear of the divider's grab strip, so the terminal's own pointer never competes with it.
-    private static let inset = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: DividerGrip.grabWidth / 2 + 1)
+    /// The right edge stays clear of a divider's grab strip, so the terminal's own pointer never competes with it.
+    static let inset = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: DividerGrip.grabWidth / 2 + 1)
 
     init(session: TerminalSession) {
         self.session = session
         super.init(frame: .zero)
         wantsLayer = true
+        // Taken from the container that showed it before: taking it out of the window takes the keyboard from it.
+        if let window = session.view.window, window.firstResponder === session.view { session.wantsFocus = true }
         addSubview(session.view)
         applyTheme()
         NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)

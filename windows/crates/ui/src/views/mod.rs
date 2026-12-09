@@ -49,7 +49,9 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     let preset = app.settings.layout;
     let layout = layout::solve(preset, &app.shown_regions(), bounds, &app.settings.sizes);
     let project = app.current_project().map(|p| p.id);
-    if layout.rect(Region::Terminal).is_none() {
+    // Maximized (or on its way there and back), the terminal panel is drawn over everything else, after it.
+    let over = project.is_some() && (app.terminals.maximized || app.terminals.motion.is_some());
+    if layout.rect(Region::Terminal).is_none() && !over {
         app.terminals.pane_rects.clear();
     }
     for (region, rect) in layout.rects.clone() {
@@ -62,9 +64,10 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
             Region::Viewer if app.git_missing => sidebar::git_missing(app, ui, rect),
             Region::Viewer if project.is_some() => viewer_panel::viewer_panel(app, &mut vs, ui, platform, rect),
             Region::Viewer => sidebar::welcome(app, ui, platform, rect),
+            Region::Terminal if over => {}
             Region::Terminal => {
                 if let Some(project) = project {
-                    terminal_panel::terminal_panel(app, ui, platform, rect, project, preset.terminal_column(), layout.at_top(Region::Terminal));
+                    terminal_panel::terminal_panel(app, ui, platform, rect, project, preset.terminal_column(), layout.at_top(Region::Terminal), false);
                 }
             }
         }
@@ -75,7 +78,7 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
 
     // Over the panels' edges, so a drag there resizes rather than selects. The drag starts from the length on screen,
     // which a small window may have made shorter than the one kept.
-    for d in layout.dividers.clone() {
+    for d in layout.dividers.clone().into_iter().filter(|_| !over) {
         let vertical = d.axis == Axis::Row;
         let rect = if vertical { Rect::new(d.line.x - 3.0, d.line.y, 7.0, d.line.h) } else { Rect::new(d.line.x, d.line.y - 3.0, d.line.w, 7.0) };
         let mut value = d.length;
@@ -86,6 +89,20 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
         if done {
             app.settings.save();
         }
+    }
+
+    if let Some(project) = project.filter(|_| over) {
+        // From its place to the whole window, or back; with no place to come from, it is simply there.
+        let docked = layout.rect(Region::Terminal).unwrap_or(bounds);
+        let k = app.terminals.maximized_amount();
+        let lerp = |a: f32, b: f32| a + (b - a) * k;
+        let rect = Rect::new(lerp(docked.x, bounds.x), lerp(docked.y, bounds.y), lerp(docked.w, bounds.w), lerp(docked.h, bounds.h)).snapped(ui.painter.scale());
+        let growing = app.terminals.motion.map_or(app.terminals.maximized, |m| m.1);
+        if k < 1.0 {
+            ui.painter.shadow(rect, 0.0, t.s(18.0), Color::BLACK.alpha(0.25 * k.min(1.0 - k) * 2.0));
+        }
+        let at_top = layout.at_top(Region::Terminal);
+        terminal_panel::terminal_panel(app, ui, platform, rect, project, preset.terminal_column(), at_top, growing);
     }
 
     popups::popups(app, &mut vs, ui, platform);

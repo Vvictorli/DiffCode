@@ -75,7 +75,10 @@ Checked against `docs/GUIDE.zh-CN.md`, feature by feature, in the Mac harness (`
 Terminal on Windows: PowerShell 7 (`pwsh.exe`), else Windows PowerShell, else `%COMSPEC%`. Keys follow Windows
 Terminal: Ctrl+Shift+T new, Ctrl+Shift+W close, Ctrl+C copies a selection (else interrupts), Ctrl+V / Ctrl+Shift+V
 paste; Ctrl+K and other Ctrl+letters go to the shell (Ctrl+L clears there); Clear Terminal is in the menu and Find
-Action. Alt+←/→ between terminals, Alt+F12 show/hide.
+Action. Terminals are tabs, every project's listed down the panel's left side (and tabs of no project, in the home
+folder); with a terminal focused, Ctrl+Tab / Ctrl+Shift+Tab (also Ctrl+PgDn / Ctrl+PgUp on Linux) and Alt+←/→ step
+through them and Alt+1–9 picks one by place (not Ctrl+Alt+digits, which is AltGr on many layouts). Ctrl+Shift+'
+maximizes the panel over the whole window and back; Alt+F12 show/hide.
 
 Title bar: `WM_NCCALCSIZE` keeps Windows' frame on the sides and bottom and lets the client area reach the top
 edge (stepping in by the frame when maximized). `WM_NCHITTEST` answers from the last frame's hits: the top

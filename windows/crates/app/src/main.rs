@@ -118,7 +118,7 @@ fn main() {
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
     eprintln!("       DiffCode --math out.png [--dark]");
     eprintln!("       DiffCode --mermaid out.png [--file diagram.mmd] [--only name-prefix] [--width points] [--dark]");
-    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|failure|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--altclick x,y] [--ctrlclick x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
+    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|failure|log|search|goto|terminal|terminals|terminal-tabs] [--type text] [--key name] [--mouse x,y] [--click x,y] [--altclick x,y] [--ctrlclick x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
     eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--fold context] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--click x,y] [--mouse x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
 }
 
@@ -845,6 +845,20 @@ fn render_app(args: &[String], out: &str, dark: bool) {
             app.toggle_terminal();
             app.open_terminal_in_current_project();
         }
+        // A tab in every project and one in the home folder, the first project current: the list shows them all.
+        Some("terminal-tabs") => {
+            let projects: Vec<_> = app.projects.iter().map(|p| p.id).collect();
+            for id in &projects {
+                app.open_terminal(*id, None);
+            }
+            app.open_terminal_home();
+            if let Some(first) = projects.first() {
+                app.select(*first);
+                if let Some(id) = app.shown_terminal() {
+                    app.focus_terminal_session(id);
+                }
+            }
+        }
         Some("dialog") => {
             let changes: Vec<_> = app.current_project().map(|p| p.status.changes.clone()).unwrap_or_default();
             let request = diffcode_ui::app::dialog::DialogRequest::new(
@@ -879,7 +893,12 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                 settle(&mut app, &mut st, &mut run, 1200);
             }
             "--key" => {
-                // A key by name, after the modifiers held with it: `ctrl-shift-m`, `shift-end`, `ctrl-b`.
+                // A key by name, after the modifiers held with it: `ctrl-shift-m`, `shift-end`, `ctrl-b`; `:ms` after it
+                // settles that long instead, to catch a move half way.
+                let (value, wait) = match value.rsplit_once(':') {
+                    Some((key, ms)) if !key.is_empty() && ms.parse::<u64>().is_ok() => (key.to_string(), ms.parse::<u64>().unwrap()),
+                    _ => (value.clone(), 400),
+                };
                 let mut mods = Modifiers::NONE;
                 let mut name = value.as_str();
                 loop {
@@ -913,7 +932,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                     },
                 };
                 run(&mut app, &mut st, Some(Event::Key { key, mods, repeat: false }), false);
-                settle(&mut app, &mut st, &mut run, 400);
+                settle(&mut app, &mut st, &mut run, wait);
             }
             "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" => {
                 let Some(pos) = point(value) else { continue };

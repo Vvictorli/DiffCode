@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Observation
 import SwiftTerm
+import SwiftUI
 
 // MARK: - Shell helpers
 
@@ -88,6 +89,41 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
     var onInput: ((ArraySlice<UInt8>) -> Void)?
     var onResize: (() -> Void)?
     var onTitle: ((String) -> Void)?
+    /// ⌘1–⌘9 and ⌃Tab / ⌃⇧Tab, as in Terminal: they pick tabs while this terminal has the keyboard.
+    var onSwitchTab: ((TabSwitch) -> Void)?
+
+    enum TabSwitch: Equatable {
+        case number(Int)
+        case step(Int)
+    }
+
+    /// The digit row's keys, 1 to 9, wherever the keyboard layout puts the digits themselves.
+    private static let digitKeys: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9]
+
+    static func tabSwitch(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> TabSwitch? {
+        let flags = flags.intersection([.command, .shift, .option, .control])
+        if flags == .command, let number = digitKeys[keyCode] { return .number(number) }
+        if keyCode == 48, flags == .control || flags == [.control, .shift] { return .step(flags.contains(.shift) ? -1 : 1) }
+        return nil
+    }
+
+    /// A picture of what the terminal shows now, for the panel's move to fill the window.
+    func still() -> NSImage? {
+        guard bounds.width > 1, bounds.height > 1, let rep = bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+        cacheDisplay(in: bounds, to: rep)
+        let image = NSImage(size: bounds.size)
+        image.addRepresentation(rep)
+        return image
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, window?.firstResponder === self, let onSwitchTab,
+           let step = Self.tabSwitch(keyCode: event.keyCode, flags: event.modifierFlags) {
+            onSwitchTab(step)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -308,13 +344,15 @@ struct TerminalStart {
     var banner: String
 }
 
-/// One terminal: a shell running in a project directory, and the view that shows it.
-/// The view lives here, not in SwiftUI, so switching projects or hiding the panel never restarts a shell.
+/// One terminal tab: a shell running in a project directory (or, for a tab of no project, the home folder), and the
+/// view that shows it. The view lives here, not in SwiftUI, so switching tabs or projects, or hiding the panel, never
+/// restarts a shell.
 @MainActor
 @Observable
 final class TerminalSession: Identifiable {
     let id = UUID()
-    let projectID: UUID
+    /// The project the tab belongs to; nil for a tab opened in the home folder.
+    let projectID: UUID?
     let directory: URL
 
     /// Set by the running program (OSC 0/2); empty until one does.
@@ -325,8 +363,6 @@ final class TerminalSession: Identifiable {
     var isBusy = false
     /// The terminal rang its bell while it was not being looked at.
     var needsAttention = false
-    /// Share of the panel's width, relative to the other terminals.
-    var weight: Double = 1
 
     @ObservationIgnored let view: DifTerminalView
     @ObservationIgnored weak var manager: TerminalManager?
@@ -339,7 +375,7 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var startedAt = Date.distantPast
     @ObservationIgnored private let start: TerminalStart?
 
-    init(projectID: UUID, directory: URL, fontSize: Double, fontFamily: String?, start: TerminalStart? = nil) {
+    init(projectID: UUID?, directory: URL, fontSize: Double, fontFamily: String?, start: TerminalStart? = nil) {
         self.projectID = projectID
         self.directory = directory
         self.start = start
@@ -356,6 +392,13 @@ final class TerminalSession: Identifiable {
         view.onTitle = { [weak self] title in
             guard let self, self.title != title else { return }
             self.title = title
+        }
+        view.onSwitchTab = { [weak self] step in
+            guard let manager = self?.manager else { return }
+            switch step {
+            case .number(let number): manager.select(number: number)
+            case .step(let delta): _ = manager.cycle(delta)
+            }
         }
         applyTheme(TerminalTheme.current(for: NSApp.effectiveAppearance))
     }
@@ -506,13 +549,15 @@ final class TerminalSession: Identifiable {
 
 // MARK: - Manager
 
-/// Every open terminal, grouped by project, and the panel that shows the current project's.
+/// Every open terminal tab, and the panel that shows one of them beside the list of them all.
 @MainActor
 @Observable
 final class TerminalManager {
     /// Lines of history per terminal. Each costs about 26 bytes per column whether used or not
     /// (≈ 8 MB for a full-width terminal), so this is a budget, not a free number.
     static let scrollbackLines = 2000
+    /// How long the panel takes to fill the window, and to go back.
+    static let maximizeDuration = 0.28
 
     var sessions: [TerminalSession] = [] { didSet { updatePolling() } }
     var isVisible = false {
@@ -526,8 +571,27 @@ final class TerminalManager {
             }
         }
     }
+    /// The panel fills the window, over everything else; back, it is where and as big as it was.
+    private(set) var isMaximized = false
     /// The terminal that has keyboard focus, if one does.
     var focusedID: UUID?
+    /// The tab picked last, in the list or by typing in it.
+    private(set) var selectedID: UUID?
+    /// The project that was current when a tab of no project was picked: outside the maximized panel, that tab shows
+    /// while this project is current.
+    private var homeTabProjectID: UUID?
+    /// While the panel grows to fill the window or shrinks back, a picture of it does the moving (#?): the real panel
+    /// is already where it ends up, out of sight, so its terminal is resized once and nothing it shows lags behind.
+    private(set) var still: Still?
+
+    struct Still {
+        /// What the terminal that shows looked like when the move began.
+        var image: NSImage?
+        /// The panel is laid out maximized, as it ends up when growing.
+        var maximized: Bool
+        /// Where it is: the whole window, or its place in the plan.
+        var grown: Bool
+    }
 
     @ObservationIgnored weak var store: AppStore?
     @ObservationIgnored private var lastActive: [UUID: UUID] = [:]
@@ -542,9 +606,32 @@ final class TerminalManager {
 
     func needsAttention(_ project: Project) -> Bool { sessions.contains { $0.projectID == project.id && $0.needsAttention } }
 
-    var focused: TerminalSession? { focusedID.flatMap { id in sessions.first { $0.id == id } } }
+    var focused: TerminalSession? { focusedID.flatMap(session) }
 
-    /// The terminal that commands act on: the focused one, else the one last used in this project.
+    func session(_ id: UUID) -> TerminalSession? { sessions.first { $0.id == id } }
+
+    /// Every tab, in the order the sidebar lists their projects, those of no project last; a project's own in the order
+    /// they were opened.
+    var tabs: [TerminalSession] {
+        let order = Dictionary((store?.projects ?? []).enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return sessions.enumerated().sorted { a, b in
+            let first = a.element.projectID.flatMap { order[$0] } ?? Int.max
+            let second = b.element.projectID.flatMap { order[$0] } ?? Int.max
+            return first != second ? first < second : a.offset < b.offset
+        }.map(\.element)
+    }
+
+    /// The tab the panel shows. Maximized, the one picked last, whatever it belongs to. Otherwise the one picked last
+    /// while it belongs to the current project (a tab of no project: while the project it was picked in is current),
+    /// else the current project's own.
+    func shown(in project: Project?) -> TerminalSession? {
+        let picked = selectedID.flatMap(session)
+        if isMaximized { return picked ?? tabs.first }
+        if let picked, let owner = picked.projectID ?? homeTabProjectID, owner == project?.id { return picked }
+        return project.flatMap { active(for: $0) }
+    }
+
+    /// The terminal that commands act on in a project: the focused one, else the one last used there.
     func active(for project: Project) -> TerminalSession? {
         let own = sessions(for: project)
         if let focused, focused.projectID == project.id { return focused }
@@ -554,7 +641,7 @@ final class TerminalManager {
 
     // MARK: Window
 
-    /// Follows keyboard focus, so the panel knows which terminal is live.
+    /// Follows keyboard focus, so the panel knows which terminal is live: the tab typed in is the one picked.
     func attach(to window: NSWindow) {
         focusObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] window, _ in
             // The first responder only ever changes on the main thread, and KVO reports it there.
@@ -564,7 +651,7 @@ final class TerminalManager {
                 let session = self.sessions.first { $0.view === responder }
                 if self.focusedID != session?.id { self.focusedID = session?.id }
                 if let session {
-                    self.lastActive[session.projectID] = session.id
+                    self.picked(session)
                     if session.needsAttention { session.needsAttention = false }
                 }
             }
@@ -572,12 +659,20 @@ final class TerminalManager {
         updatePolling()
     }
 
-    /// The running program's name and busy state are polled only while a terminal of the current project is on
-    /// screen; with no terminal, a hidden panel or a covered window there is nothing to look at and no timer.
+    /// Remembers the tab as the one picked, and as its project's last used.
+    private func picked(_ session: TerminalSession) {
+        if selectedID != session.id { selectedID = session.id }
+        if let project = session.projectID {
+            lastActive[project] = session.id
+        } else if !isMaximized, homeTabProjectID != store?.currentProject?.id {
+            homeTabProjectID = store?.currentProject?.id
+        }
+    }
+
+    /// What every tab is running is polled only while the panel is on screen; with no terminal, a hidden panel or a
+    /// covered window there is nothing to look at and no timer.
     func updatePolling() {
-        let needed = isVisible && store.map { store in
-            store.isWindowVisible && store.currentProject.map { hasSessions($0) } == true
-        } == true
+        let needed = isVisible && !sessions.isEmpty && store?.isWindowVisible == true
         if needed, pollTimer == nil {
             let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
             timer.tolerance = 0.5
@@ -591,8 +686,8 @@ final class TerminalManager {
     }
 
     private func poll() {
-        guard isVisible, let store, store.isWindowVisible, let project = store.currentProject else { return }
-        for session in sessions(for: project) { session.pollForeground() }
+        guard isVisible, let store, store.isWindowVisible else { return }
+        for session in sessions { session.pollForeground() }
     }
 
     // MARK: Actions
@@ -600,18 +695,20 @@ final class TerminalManager {
     /// ⌥F12, as in the IDE: show and focus the terminal, or hide it when it already has focus.
     func toggle() {
         guard AppEnvironment.hasTerminal, let store, let project = store.currentProject else { return }
-        if isVisible, focused?.projectID == project.id {
+        let shown = shown(in: project)
+        if isVisible, let shown, focusedID == shown.id {
             // The last part on screen stays (#43).
             store.hideTerminals()
         } else {
             isVisible = true
-            if let session = active(for: project) { focus(session) } else { open(in: project) }
+            if let shown { focus(shown) } else { open(in: project) }
         }
     }
 
     func hide() {
         guard isVisible else { return }
         let hadFocus = focusedID != nil
+        if isMaximized { restore(animated: false) }
         isVisible = false
         if hadFocus { store?.focusAfterHiding() }
     }
@@ -624,27 +721,46 @@ final class TerminalManager {
         open(in: project, takeFocus: false)
     }
 
-    /// Opens a new terminal beside the others and gives it the keyboard (unless `takeFocus` is false).
+    /// Opens a new tab in the project and gives it the keyboard (unless `takeFocus` is false).
     @discardableResult
     func open(in project: Project, directory: URL? = nil, start: TerminalStart? = nil, takeFocus: Bool = true) -> TerminalSession? {
+        add(projectID: project.id, directory: directory ?? project.url, start: start, takeFocus: takeFocus)
+    }
+
+    /// Opens a tab of no project, in the home folder.
+    @discardableResult
+    func openHome(takeFocus: Bool = true) -> TerminalSession? {
+        add(projectID: nil, directory: URL(fileURLWithPath: NSHomeDirectory()), start: nil, takeFocus: takeFocus)
+    }
+
+    private func add(projectID: UUID?, directory: URL, start: TerminalStart?, takeFocus: Bool) -> TerminalSession? {
         guard AppEnvironment.hasTerminal else { return nil }
-        let session = TerminalSession(projectID: project.id, directory: directory ?? project.url,
+        let session = TerminalSession(projectID: projectID, directory: directory,
                                       fontSize: store?.settings.terminalFontSize ?? 12,
                                       fontFamily: store?.settings.terminalFontFamily, start: start)
         session.manager = self
         sessions.append(session)
         isVisible = true
-        if takeFocus { focus(session) } else { lastActive[project.id] = session.id }
+        picked(session)
+        if takeFocus { focus(session) }
         return session
     }
 
-    func openInCurrentProject() {
-        guard let project = store?.currentProject else { return }
-        open(in: project)
+    /// ⌘T or ＋: a new tab in the current project; maximized, in the project of the tab that shows (a tab of no project
+    /// gets a sibling in the home folder), as a terminal opens a new tab where the current one is.
+    func newTab() {
+        guard let store else { return }
+        if isMaximized, let shown = shown(in: store.currentProject) {
+            if let id = shown.projectID, let project = store.project(id) { open(in: project) } else { openHome() }
+        } else if let project = store.currentProject {
+            open(in: project)
+        }
     }
 
+    func openInCurrentProject() { newTab() }
+
     func focus(_ session: TerminalSession) {
-        lastActive[session.projectID] = session.id
+        picked(session)
         if let window = session.view.window {
             window.makeFirstResponder(session.view)
         } else {
@@ -653,18 +769,82 @@ final class TerminalManager {
     }
 
     func focusActive() {
-        guard let project = store?.currentProject, let session = active(for: project) else { return }
+        guard let project = store?.currentProject, let session = shown(in: project) else { return }
         if !isVisible { isVisible = true }
         focus(session)
     }
 
-    /// Moves focus to the neighbouring terminal. Returns false when no terminal has focus.
+    /// A tab was picked in the list, by its number or by stepping. Outside the maximized panel, a tab of another project
+    /// shows that project, as picking it in the sidebar would; maximized, that waits until the panel goes back.
+    func select(_ session: TerminalSession) {
+        if !isMaximized, let id = session.projectID, id != store?.currentProject?.id, let project = store?.project(id) {
+            store?.select(project)
+        }
+        if session.projectID == nil, !isMaximized { homeTabProjectID = store?.currentProject?.id }
+        focus(session)
+    }
+
+    /// ⌘1 to ⌘9 in a terminal: the tab at that place in the list.
+    func select(number: Int) {
+        let list = tabs
+        guard number >= 1, number <= list.count else { return NSSound.beep() }
+        select(list[number - 1])
+    }
+
+    /// Moves to the neighbouring tab in the list. Returns false when no terminal has focus.
     func cycle(_ delta: Int) -> Bool {
-        guard let focused, let project = store?.project(focused.projectID) else { return false }
-        let own = sessions(for: project)
-        guard own.count > 1, let index = own.firstIndex(where: { $0.id == focused.id }) else { return true }
-        focus(own[(index + delta + own.count) % own.count])
+        guard let focused else { return false }
+        let list = tabs
+        guard list.count > 1, let index = list.firstIndex(where: { $0.id == focused.id }) else { return true }
+        select(list[(index + delta + list.count) % list.count])
         return true
+    }
+
+    /// ⇧⌘' or the panel's button: the terminals fill the window, and go back. Back, the project of the tab picked
+    /// meanwhile becomes the current one.
+    func toggleMaximized() {
+        guard AppEnvironment.hasTerminal, still == nil, let store, let project = store.currentProject, !project.needsAccess else { return }
+        if isMaximized {
+            restore(animated: true)
+            return
+        }
+        let wasVisible = isVisible
+        if shown(in: project) == nil { open(in: project, takeFocus: false) }
+        if let shown = shown(in: project) { selectedID = shown.id }
+        if wasVisible {
+            move(maximizing: true)
+        } else {
+            isVisible = true
+            isMaximized = true
+        }
+        if let shown = shown(in: project) { focus(shown) }
+    }
+
+    private func restore(animated: Bool) {
+        guard isMaximized, let store else { return }
+        let picked = selectedID.flatMap(session)
+        if let id = picked?.projectID, id != store.currentProject?.id, let project = store.project(id) {
+            store.select(project)
+        } else if let picked, picked.projectID == nil {
+            homeTabProjectID = store.currentProject?.id
+        }
+        if animated { move(maximizing: false) } else { isMaximized = false }
+        if animated, let picked, focusedID == picked.id || focusedID == nil { focus(picked) }
+    }
+
+    /// Puts the panel where it ends up at once, out of sight, and moves a picture of it there from where it was.
+    private func move(maximizing: Bool) {
+        guard still == nil else { return }
+        still = Still(image: shown(in: store?.currentProject)?.view.still(), maximized: maximizing, grown: !maximizing)
+        isMaximized = maximizing
+        // The picture is drawn where it starts before it moves.
+        DispatchQueue.main.async { [weak self] in
+            withAnimation(.snappy(duration: Self.maximizeDuration)) {
+                self?.still?.grown = maximizing
+            } completion: {
+                self?.still = nil
+            }
+        }
     }
 
     /// Closes a terminal, asking first when that would kill a running program.
@@ -690,7 +870,7 @@ final class TerminalManager {
 
     /// ⌘K: wipes the screen and scrollback, then asks the program to draw itself again.
     func clearFocused() {
-        guard let session = focused ?? store?.currentProject.flatMap({ active(for: $0) }) else { return }
+        guard let session = focused ?? shown(in: store?.currentProject) else { return }
         session.view.feed(text: "\u{1B}[H\u{1B}[2J\u{1B}[3J")
         session.view.send(txt: "\u{0C}")
     }
@@ -716,17 +896,39 @@ final class TerminalManager {
         sessionEnded(session)
     }
 
-    /// The shell exited, or the terminal was closed: drop the pane and pass focus on.
+    /// The shell exited, or the terminal was closed: drop the tab and pass focus on. Maximized, to the tab below it in
+    /// the list (above, for the last); otherwise to the project's next tab, and with none the panel goes, as before.
     func sessionEnded(_ session: TerminalSession) {
         guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
+        let before = tabs
+        let current = store?.currentProject
+        let wasShown = shown(in: current)?.id == session.id
         let wasFocused = focusedID == session.id
         sessions.remove(at: index)
-        if lastActive[session.projectID] == session.id { lastActive[session.projectID] = nil }
+        if let project = session.projectID, lastActive[project] == session.id { lastActive[project] = nil }
+        if selectedID == session.id { selectedID = nil }
         guard let store else { return }
-        let remaining = sessions.filter { $0.projectID == session.projectID }
-        if let next = remaining.last {
+        if isMaximized {
+            guard !sessions.isEmpty else {
+                isMaximized = false
+                isVisible = false
+                store.ensureSomethingShows()
+                if wasFocused { store.focusAfterHiding() }
+                return
+            }
+            guard wasShown else { return }
+            let after = tabs
+            let place = before.firstIndex { $0.id == session.id } ?? 0
+            let next = after[min(place, after.count - 1)]
+            selectedID = next.id
             if wasFocused { focus(next) }
-        } else if store.currentProject?.id == session.projectID {
+            return
+        }
+        guard wasShown else { return }
+        if let current, let next = active(for: current) {
+            selectedID = next.id
+            if wasFocused { focus(next) }
+        } else {
             isVisible = false
             // The terminals may have been all that showed (#43): then the viewer comes back.
             store.ensureSomethingShows()
@@ -738,8 +940,13 @@ final class TerminalManager {
         for session in sessions(for: project) {
             session.terminate()
             sessions.removeAll { $0.id == session.id }
+            if selectedID == session.id { selectedID = nil }
         }
         lastActive[project.id] = nil
+        if isMaximized, sessions.isEmpty {
+            isMaximized = false
+            isVisible = false
+        }
     }
 
     /// Terminals with a program running in them, for the quit confirmation.

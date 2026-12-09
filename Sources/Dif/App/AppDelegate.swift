@@ -199,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.unhide(nil)
         bringForward(store)
         let items = busy.map { owner, session in
-            DialogRequest.Item(title: session.processName, detail: owner.project(session.projectID)?.name ?? session.directory.lastPathComponent,
+            DialogRequest.Item(title: session.processName, detail: session.projectID.flatMap(owner.project)?.name ?? session.directory.lastPathComponent,
                                symbol: "terminal")
         }
         let title: String
@@ -446,7 +446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !busy.isEmpty else { return true }
         busy.forEach { $0.pollForeground() }
         let items = busy.map { session in
-            DialogRequest.Item(title: session.processName, detail: store.project(session.projectID)?.name ?? session.directory.lastPathComponent,
+            DialogRequest.Item(title: session.processName, detail: session.projectID.flatMap(store.project)?.name ?? session.directory.lastPathComponent,
                                symbol: "terminal")
         }
         store.ask(DialogRequest(style: .caution, symbol: "xmark.square",

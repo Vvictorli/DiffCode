@@ -298,8 +298,18 @@ extension AppStore {
                        shortcutLabel: "⌘Z", separatorBefore: true) { [weak self] in self?.undoEdit() },
 
             // Terminal
-            AppCommand(id: "term.new", title: L("New Terminal", "新建终端"), symbol: "plus.rectangle", group: .terminal,
-                       key: "t", modifiers: .command) { [weak self] in self?.terminals.openInCurrentProject() },
+            AppCommand(id: "term.new", title: L("New Terminal Tab", "新建终端标签"), symbol: "plus.rectangle", group: .terminal,
+                       key: "t", modifiers: .command) { [weak self] in self?.terminals.newTab() },
+            AppCommand(id: "term.newHome", title: L("New Terminal Tab in Home Folder", "在主目录新建终端标签"), symbol: "house",
+                       group: .terminal) { [weak self] in self?.terminals.openHome() },
+            // As in the IDE (Maximize Tool Window): the terminals fill the window, and go back.
+            AppCommand(id: "term.maximize", title: L("Maximize Terminal", "最大化终端"), symbol: "arrow.up.left.and.arrow.down.right",
+                       group: .terminal, key: "'", modifiers: [.command, .shift]) { [weak self] in self?.terminals.toggleMaximized() },
+            // As in Terminal; ⌘1–⌘9 pick a tab by its place while a terminal has the keyboard.
+            AppCommand(id: "term.nextTab", title: L("Next Terminal Tab", "下一个终端标签"), symbol: "chevron.down", group: .terminal,
+                       shortcutLabel: "⌃⇥") { [weak self] in _ = self?.terminals.cycle(1) },
+            AppCommand(id: "term.prevTab", title: L("Previous Terminal Tab", "上一个终端标签"), symbol: "chevron.up", group: .terminal,
+                       shortcutLabel: "⌃⇧⇥") { [weak self] in _ = self?.terminals.cycle(-1) },
             AppCommand(id: "term.focus", title: L("Focus Terminal", "聚焦终端"), symbol: "terminal", group: .terminal) { [weak self] in
                 self?.terminals.focusActive()
             },
@@ -308,7 +318,7 @@ extension AppStore {
             // ⌘K belongs to Commit; with a terminal focused, Commit hands it to the terminal.
             AppCommand(id: "term.clear", title: L("Clear Terminal", "清空终端"), symbol: "clear", group: .terminal,
                        shortcutLabel: "⌘K", separatorBefore: true) { [weak self] in self?.terminals.clearFocused() },
-            AppCommand(id: "term.close", title: L("Close Terminal", "关闭终端"), symbol: "xmark.rectangle", group: .terminal) { [weak self] in
+            AppCommand(id: "term.close", title: L("Close Terminal Tab", "关闭终端标签"), symbol: "xmark.rectangle", group: .terminal) { [weak self] in
                 _ = self?.terminals.closeFocused()
             },
         ]

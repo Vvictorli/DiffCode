@@ -343,9 +343,45 @@ enum DebugHooks {
         case "newterm": store.terminals.openInCurrentProject()
         case "type":
             // Types a line into the active terminal and presses Return.
-            if let project = store.currentProject, let session = store.terminals.active(for: project) {
+            if let session = store.terminals.shown(in: store.currentProject) {
                 session.view.send(txt: argument + "\r")
             }
+        case "termhome": store.terminals.openHome()
+        case "termmax": store.terminals.toggleMaximized()
+        case "termmaxframes":
+            // "termmaxframes:/dir/prefix": maximizes (or restores) and captures the window as the panel grows, with the
+            // shown terminal's size at each moment, so the animation and the single resize at its end can be checked.
+            store.terminals.toggleMaximized()
+            for (index, delay) in [0.04, 0.09, 0.14, 0.2, 0.27, 0.4].enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    guard let window = store.window else { return }
+                    write(window: window, to: "\(argument)-\(index).png")
+                    let shown = store.terminals.shown(in: store.currentProject)
+                    let size = shown.map { "\($0.view.getTerminal().cols)x\($0.view.getTerminal().rows)" } ?? "-"
+                    FileHandle.standardError.write(Data("frame \(index) at \(delay)s: terminal=\(size)\n".utf8))
+                }
+            }
+        case "termtab":
+            // "termtab:3" picks the third tab in the list; "termtab:+1" / "termtab:-1" steps, as ⌃Tab does.
+            let manager = store.terminals
+            if argument.hasPrefix("+") || argument.hasPrefix("-"), let delta = Int(argument) {
+                if manager.focused == nil, let shown = manager.shown(in: store.currentProject) { manager.focus(shown) }
+                _ = manager.cycle(delta)
+            } else if let number = Int(argument) {
+                manager.select(number: number)
+            }
+        case "tabs":
+            // The tab list as the panel shows it, the shown tab marked, and how big the shown terminal is.
+            let manager = store.terminals
+            let shown = manager.shown(in: store.currentProject)
+            let list = manager.tabs.map { session -> String in
+                let owner = session.projectID.flatMap { store.project($0)?.name } ?? "~"
+                return (session.id == shown?.id ? "*" : "") + owner + (session.id == manager.focusedID ? "(focus)" : "")
+            }
+            let size = shown.map { "\($0.view.getTerminal().cols)x\($0.view.getTerminal().rows)" } ?? "-"
+            let responder = store.window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-"
+            let mounted = shown.map { "inWindow=\($0.view.window != nil) wants=\($0.wantsFocus)" } ?? "-"
+            FileHandle.standardError.write(Data("tabs: \(list.joined(separator: " ")) project=\(store.currentProject?.name ?? "-") maximized=\(manager.isMaximized) visible=\(manager.isVisible) size=\(size) responder=\(responder) \(mounted)\n".utf8))
         case "termstate":
             store.terminals.sessions.forEach { $0.pollForeground() }
             let lines = store.terminals.sessions.map { "\($0.processName)|\($0.title.suffix(30)) busy=\($0.isBusy) attention=\($0.needsAttention) started=\($0.isStarted) cols=\($0.view.getTerminal().cols) rows=\($0.view.getTerminal().rows)" }
@@ -1197,7 +1233,7 @@ enum DebugHooks {
                 FileHandle.standardError.write(Data("op: branch=\(s.branch ?? "detached") head=\(s.shortHead) upstream=\(s.upstream ?? "-") ahead=\(s.ahead) behind=\(s.behind) operation=\(s.operation?.rawValue ?? "-") conflicts=\(conflicted) activity=\(project.activity ?? "-") changes=\(s.changes.map { "\($0.kind.letter) \($0.path)" }) message=\(project.commitMessage.prefix(60).debugDescription) toast=\(store.toast ?? "-")\n".utf8))
             }
         case "closeterm":
-            if let project = store.currentProject, let session = store.terminals.active(for: project) { store.terminals.close(session) }
+            if let session = store.terminals.shown(in: store.currentProject) { store.terminals.close(session) }
         case "aboutsnap":
             // "aboutsnap:/out.png|/path/DiffCode.app": opens the About panel, with the licenses of that built app, and
             // saves a picture of it (it is a window of its own, which the window snapshot does not show).
@@ -1523,6 +1559,7 @@ enum DebugHooks {
             "f": (3, "f", "F"), "o": (31, "o", "O"), "a": (0, "a", "A"), "e": (14, "e", "E"), "l": (37, "l", "L"),
             "v": (9, "v", "V"), "w": (13, "w", "W"), "d": (2, "d", "D"), "c": (8, "c", "C"), "r": (15, "r", "R"),
             "g": (5, "g", "G"), "0": (29, "0", ")"), "9": (25, "9", "("), "1": (18, "1", "!"),
+            "2": (19, "2", "@"), "3": (20, "3", "#"), "'": (39, "'", "\""),
             "]": (30, "]", "}"), "[": (33, "[", "{"), "/": (44, "/", "?"), ".": (47, ".", ">"), ",": (43, ",", "<"),
             "f7": (98, "\u{F70A}", "\u{F70A}"), "f4": (118, "\u{F707}", "\u{F707}"), "f12": (111, "\u{F70F}", "\u{F70F}"),
             "esc": (53, "\u{1B}", "\u{1B}"), "down": (125, "\u{F701}", "\u{F701}"), "return": (36, "\r", "\r"),

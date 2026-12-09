@@ -59,7 +59,7 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 - A sidebar with every project, its branch, ahead/behind counts and number of changes. Drag folders in, or run `dif ~/work/app ~/work/lib`. A folder that holds several repositories stays in the list as a group of them, with their changes counted together. Click the group to see the changes of all of them in one list, each repository under its own header: view the diffs, roll back, and commit them with one message (a commit in each repository). Its arrow folds them away.
 - Repositories on other computers: right-click the **+** above the projects (or run *Add Repository over SSH…*) and type `me@server:/srv/app`. DiffCode logs in with your own `ssh`, keys, agent and `~/.ssh/config` — it stores no passwords — and runs git there: changes, diffs, the file tree, the Log and branches work as for a local repository, and so do commit, pull and push; the terminal opens a shell in that folder. You can edit in the diff, roll back files and changes, delete new files and *Add to .gitignore* there too, each undone with Ctrl+Z / ⌘Z; a save never overwrites a file someone changed there meanwhile.
 - Search across projects: *Search Everywhere* (`⇧⇧`), *Go to File* with camel-case matching (`⇧⌘O`, `cvm` → `CartViewModel.kt`), and *Find in Files* (`⇧⌘F`) powered by `git grep`, with a live preview.
-- A file tree designed for a narrow sidebar (it can also show git-ignored files such as `.env`, in a color of their own, and you can edit them; right-click a file or folder git does not track to add it to `.gitignore` or `.git/info/exclude`), a built-in terminal per project (under the diff, across the bottom of the window, or in a full-height column of its own on the right), and `⌥⌘T` to type the current file path — with the selected line range — into the terminal for your agent.
+- A file tree designed for a narrow sidebar (it can also show git-ignored files such as `.env`, in a color of their own, and you can edit them; right-click a file or folder git does not track to add it to `.gitignore` or `.git/info/exclude`), a built-in terminal with tabs (under the diff, across the bottom of the window, or in a full-height column of its own on the right): the tabs of every project, and tabs in your home folder, are listed down its left side, and clicking one switches to its project; `⇧⌘'` lets the terminal fill the window and puts it back. `⌥⌘T` to type the current file path — with the selected line range — into the terminal for your agent.
 - Lay the window out your way: six layouts — the terminal under the diff, across the bottom or in a column on the right, the changes beside or above the diff, or everything on the left in one column. The layout button at the right of the top bar also holds a switch for each part (sidebar, changes, diff, terminal); ⌥-click one to see that part alone, and `⇧⌘F12` shows only the diff.
 
 **Branches and history, when you need them**
@@ -164,7 +164,8 @@ Everything has a shortcut. A few to start with (on the Mac; on Windows press `Ct
 | Project files / Changes / Log | `⌘1` / `⌘0` / `⌘9` | | Undo roll back or delete | `⌘Z` |
 | Git graph | `⌥⌘B` | | Commit message / commit | `⌘K` / `⌘↩` |
 | Terminal | `⌥F12` | | Commit and push / push | `⌥⌘K` / `⇧⌘K` |
-| New terminal | `⌘T` | | Type file path into terminal | `⌥⌘T` |
+| New terminal tab | `⌘T` | | Type file path into terminal | `⌥⌘T` |
+| Terminal tab 1–9 / next / previous | `⌘1`–`⌘9` / `⌃⇥` / `⌃⇧⇥` | | Maximize terminal | `⇧⌘'` |
 
 On a Mac keyboard, `F1`–`F12` need `Fn` unless you turn on *Use F1, F2, etc. keys as standard function keys* in System Settings; `⌃⌥⇧↓` / `⌃⌥⇧↑` also step through changes.
 

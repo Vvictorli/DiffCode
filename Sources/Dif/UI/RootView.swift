@@ -112,17 +112,34 @@ struct RootView: View {
                         .placed(in: shown ? viewerRect : viewerFrame.offsetBy(dx: bounds.width - viewerFrame.minX + 100, dy: 0))
                         .allowsHitTesting(shown)
                         .accessibilityHidden(!shown)
-                    if let rect = layout.rect(.terminal) {
+                    // Maximized, the terminals cover the whole window; back, they are where the plan puts them. While
+                    // they move, a picture of the panel does the moving and the panel waits, out of sight, where it ends.
+                    let maximized = store.terminals.isMaximized
+                    let still = store.terminals.still
+                    if let rect = maximized ? bounds : layout.rect(.terminal) {
                         TerminalPanel(project: project, column: store.settings.layout.terminalColumn,
-                                      atTop: layout.atTop(.terminal))
+                                      atTop: layout.atTop(.terminal), maximized: maximized)
                             .placed(in: rect)
+                            .opacity(still == nil ? 1 : 0)
+                            .allowsHitTesting(still == nil)
+                            .zIndex(maximized ? 5 : 0)
+                    }
+                    if let still, let docked = layout.rect(.terminal) {
+                        TerminalPanel(project: project, column: store.settings.layout.terminalColumn,
+                                      atTop: layout.atTop(.terminal), maximized: still.maximized,
+                                      still: still.image ?? NSImage(size: NSSize(width: 1, height: 1)))
+                            .placed(in: still.grown ? bounds : docked)
+                            .allowsHitTesting(false)
+                            .zIndex(6)
                     }
                 }
             } else {
                 WelcomeView().placed(in: viewerRect)
             }
-            ForEach(layout.dividers, id: \.key) { divider in
-                LayoutDivider(divider: divider)
+            if !store.terminals.isMaximized {
+                ForEach(layout.dividers, id: \.key) { divider in
+                    LayoutDivider(divider: divider)
+                }
             }
         }
         .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)

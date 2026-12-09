@@ -1,5 +1,5 @@
-//! Every open terminal, grouped by project, and the panel that shows the current project's. Hiding the panel or
-//! switching projects never restarts a shell.
+//! Every open terminal tab, and the panel that shows one of them beside the list of them all. Hiding the panel or
+//! switching tabs or projects never restarts a shell.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -18,12 +18,26 @@ use crate::ui::Id;
 
 /// The running program's name is checked this often while a terminal is on screen.
 const POLL: Duration = Duration::from_millis(1500);
+/// How long the panel takes to fill the window, and to go back.
+pub const MAXIMIZE_SECS: f32 = 0.26;
 
 pub struct Terminals {
     pub sessions: Vec<Session>,
     pub visible: bool,
-    /// Where each pane was drawn last frame, for files dropped on one.
+    /// Where the terminal was drawn last frame, for files dropped on it.
     pub pane_rects: Vec<(SessionId, Rect)>,
+    /// The tab picked last, in the list or by typing in it.
+    pub selected: Option<SessionId>,
+    /// The project that was current when a tab of no project was picked: outside the maximized panel, that tab shows
+    /// while this project is current.
+    home_tab_project: Option<ProjectId>,
+    /// The panel fills the window, over everything else; back, it is where and as big as it was.
+    pub maximized: bool,
+    /// The panel is growing to fill the window (true) or shrinking back (false), since then. Its terminal keeps its size
+    /// until the move ends, so the program in it redraws once.
+    pub motion: Option<(Instant, bool)>,
+    /// How far the tab list is scrolled.
+    pub tab_scroll: crate::widgets::Scroll,
     last_active: HashMap<ProjectId, SessionId>,
     next_id: SessionId,
     tx: mpsc::Sender<(SessionId, TermEvent)>,
@@ -41,6 +55,11 @@ impl Default for Terminals {
             sessions: Vec::new(),
             visible: false,
             pane_rects: Vec::new(),
+            selected: None,
+            home_tab_project: None,
+            maximized: false,
+            motion: None,
+            tab_scroll: Default::default(),
             last_active: HashMap::new(),
             next_id: 1,
             tx,
@@ -66,15 +85,15 @@ impl Terminals {
     }
 
     pub fn for_project(&self, project: ProjectId) -> impl Iterator<Item = &Session> {
-        self.sessions.iter().filter(move |s| s.project == project)
+        self.sessions.iter().filter(move |s| s.project == Some(project))
     }
 
     pub fn has_sessions(&self, project: ProjectId) -> bool {
-        self.sessions.iter().any(|s| s.project == project)
+        self.sessions.iter().any(|s| s.project == Some(project))
     }
 
     pub fn needs_attention(&self, project: ProjectId) -> bool {
-        self.sessions.iter().any(|s| s.project == project && s.needs_attention)
+        self.sessions.iter().any(|s| s.project == Some(project) && s.needs_attention)
     }
 
     /// The terminal a keyboard focus id stands for.
@@ -93,6 +112,44 @@ impl Terminals {
             s.terminate();
         }
     }
+
+    /// How far the panel is between its place and the whole window: 0 at its place, 1 filling the window.
+    pub fn maximized_amount(&self) -> f32 {
+        match self.motion {
+            Some((start, growing)) => {
+                let t = (start.elapsed().as_secs_f32() / MAXIMIZE_SECS).min(1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                if growing {
+                    eased
+                } else {
+                    1.0 - eased
+                }
+            }
+            None if self.maximized => 1.0,
+            None => 0.0,
+        }
+    }
+}
+
+/// A tab picked by its place in the list, or the one next to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabKey {
+    Number(usize),
+    Step(i32),
+}
+
+/// The keys that pick terminal tabs while a terminal has the keyboard: Alt+1 to Alt+9, Ctrl+Tab and Ctrl+Shift+Tab, and
+/// on Linux, as in its terminals, Ctrl+PageDown and Ctrl+PageUp. Not Ctrl+Alt+digits: those are AltGr on many layouts.
+pub fn tab_key(key: crate::input::Key, mods: crate::input::Modifiers) -> Option<TabKey> {
+    use crate::input::Key;
+    let (ctrl, alt, shift) = (mods.ctrl, mods.alt, mods.shift);
+    match key {
+        Key::Char(c @ '1'..='9') if alt && !ctrl && !shift => Some(TabKey::Number(c as usize - '0' as usize)),
+        Key::Tab if ctrl && !alt => Some(TabKey::Step(if shift { -1 } else { 1 })),
+        Key::PageDown if cfg!(target_os = "linux") && ctrl && !alt && !shift => Some(TabKey::Step(1)),
+        Key::PageUp if cfg!(target_os = "linux") && ctrl && !alt && !shift => Some(TabKey::Step(-1)),
+        _ => None,
+    }
 }
 
 impl App {
@@ -108,9 +165,40 @@ impl App {
         self.terminals.focused(self.focus)
     }
 
-    /// The terminal commands act on: the focused one, else the one last used in this project.
+    /// Every tab, in the order the sidebar lists their projects, those of no project last; a project's own in the order
+    /// they were opened.
+    pub fn terminal_tabs(&self) -> Vec<SessionId> {
+        let order: HashMap<ProjectId, usize> = self.projects.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+        let mut tabs: Vec<(usize, usize, SessionId)> = self
+            .terminals
+            .sessions
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.project.and_then(|p| order.get(&p).copied()).unwrap_or(usize::MAX), i, s.id))
+            .collect();
+        tabs.sort();
+        tabs.into_iter().map(|t| t.2).collect()
+    }
+
+    /// The tab the panel shows. Maximized, the one picked last, whatever it belongs to. Otherwise the one picked last
+    /// while it belongs to the current project (a tab of no project: while the project it was picked in is current),
+    /// else the current project's own.
+    pub fn shown_terminal(&self) -> Option<SessionId> {
+        let picked = self.terminals.selected.and_then(|id| self.terminals.session(id));
+        if self.terminals.maximized {
+            return picked.map(|s| s.id).or_else(|| self.terminal_tabs().first().copied());
+        }
+        if let Some(s) = picked {
+            if s.project.or(self.terminals.home_tab_project).is_some_and(|p| Some(p) == self.selected) {
+                return Some(s.id);
+            }
+        }
+        self.selected.and_then(|p| self.active_terminal(p))
+    }
+
+    /// The terminal commands act on in a project: the focused one, else the one last used there.
     pub fn active_terminal(&self, project: ProjectId) -> Option<SessionId> {
-        if let Some(id) = self.focused_terminal().filter(|id| self.terminals.session(*id).is_some_and(|s| s.project == project)) {
+        if let Some(id) = self.focused_terminal().filter(|id| self.terminals.session(*id).is_some_and(|s| s.project == Some(project))) {
             return Some(id);
         }
         if let Some(id) = self.terminals.last_active.get(&project).filter(|id| self.terminals.session(**id).is_some()) {
@@ -119,17 +207,30 @@ impl App {
         self.terminals.for_project(project).last().map(|s| s.id)
     }
 
+    /// Remembers the tab as the one picked, and as its project's last used.
+    fn picked_terminal(&mut self, id: SessionId) {
+        let Some(project) = self.terminals.session(id).map(|s| s.project) else { return };
+        self.terminals.selected = Some(id);
+        match project {
+            Some(project) => {
+                self.terminals.last_active.insert(project, id);
+            }
+            None if !self.terminals.maximized => self.terminals.home_tab_project = self.selected,
+            None => {}
+        }
+    }
+
     /// Alt+F12, as in the IDE: shows and focuses the terminal, or hides it when it already has the keyboard.
     pub fn toggle_terminal(&mut self) {
         let Some(project) = self.selected else { return };
-        let focused_here = self.focused_terminal().and_then(|id| self.terminals.session(id)).is_some_and(|s| s.project == project);
-        if self.terminals.visible && focused_here {
+        let shown = self.shown_terminal();
+        if self.terminals.visible && shown.is_some() && self.focused_terminal() == shown {
             // The last part on screen stays (#43).
             self.hide_terminals();
             return;
         }
         self.terminals.visible = true;
-        match self.active_terminal(project) {
+        match shown {
             Some(id) => self.focus_terminal_session(id),
             None => {
                 self.open_terminal(project, None);
@@ -142,31 +243,42 @@ impl App {
             return;
         }
         let had_focus = self.terminal_has_focus();
+        if self.terminals.maximized {
+            self.restore_terminals(false);
+        }
         self.terminals.visible = false;
         if had_focus {
             self.focus_after_hiding();
         }
     }
 
-    /// Opens a new terminal beside the others and gives it the keyboard.
+    /// Opens a new tab in the project and gives it the keyboard.
     pub fn open_terminal(&mut self, project: ProjectId, directory: Option<PathBuf>) -> Option<SessionId> {
         self.open_terminal_with(project, directory, true)
     }
 
-    /// Opens a new terminal beside the others, giving it the keyboard if `take_focus`.
+    /// Opens a new tab in the project, giving it the keyboard if `take_focus`.
     pub fn open_terminal_with(&mut self, project: ProjectId, directory: Option<PathBuf>, take_focus: bool) -> Option<SessionId> {
         let directory = directory.or_else(|| self.project(project).map(|p| p.url.clone()))?;
+        Some(self.add_terminal(Some(project), directory, take_focus))
+    }
+
+    /// Opens a tab of no project, in the home folder.
+    pub fn open_terminal_home(&mut self) -> SessionId {
+        self.add_terminal(None, crate::core::util::home_dir(), true)
+    }
+
+    fn add_terminal(&mut self, project: Option<ProjectId>, directory: PathBuf, take_focus: bool) -> SessionId {
         let id = self.terminals.next_id;
         self.terminals.next_id += 1;
         let session = Session::new(id, project, directory, self.terminals.tx.clone(), self.terminals.waker.clone());
         self.terminals.sessions.push(session);
         self.terminals.visible = true;
+        self.picked_terminal(id);
         if take_focus {
             self.focus_terminal_session(id);
-        } else {
-            self.terminals.last_active.insert(project, id);
         }
-        Some(id)
+        id
     }
 
     /// A terminal that runs `shell`: a command, then the usual shell in its place (#35).
@@ -179,7 +291,22 @@ impl App {
         Some(id)
     }
 
+    /// Ctrl+Shift+T or ＋: a new tab in the current project; maximized, in the project of the tab that shows (a tab of
+    /// no project gets a sibling in the home folder), as a terminal opens a new tab where the current one is.
     pub fn open_terminal_in_current_project(&mut self) {
+        if self.terminals.maximized {
+            if let Some(shown) = self.shown_terminal().and_then(|id| self.terminals.session(id)) {
+                match shown.project.filter(|p| self.project(*p).is_some()) {
+                    Some(project) => {
+                        self.open_terminal(project, None);
+                    }
+                    None => {
+                        self.open_terminal_home();
+                    }
+                }
+                return;
+            }
+        }
         if let Some(project) = self.selected {
             self.open_terminal(project, None);
         }
@@ -188,16 +315,15 @@ impl App {
     pub fn focus_terminal_session(&mut self, id: SessionId) {
         let Some(s) = self.terminals.session_mut(id) else { return };
         s.needs_attention = false;
-        let project = s.project;
-        self.terminals.last_active.insert(project, id);
+        self.picked_terminal(id);
         self.focus_request = Some(ids::terminal(id));
     }
 
-    /// Focus Terminal: the active one, showing the panel if need be.
+    /// Focus Terminal: the tab that shows, showing the panel if need be.
     pub fn focus_terminal(&mut self) {
         let Some(project) = self.selected else { return };
         self.terminals.visible = true;
-        match self.active_terminal(project) {
+        match self.shown_terminal() {
             Some(id) => self.focus_terminal_session(id),
             None => {
                 self.open_terminal(project, None);
@@ -205,18 +331,99 @@ impl App {
         }
     }
 
-    /// With a terminal focused, Alt+Left/Right walks the terminals. Returns whether one had the keyboard.
+    /// A tab was picked in the list, by its number or by stepping. Outside the maximized panel, a tab of another project
+    /// shows that project, as picking it in the sidebar would; maximized, that waits until the panel goes back.
+    pub fn select_terminal(&mut self, id: SessionId) {
+        let Some(project) = self.terminals.session(id).map(|s| s.project) else { return };
+        if !self.terminals.maximized {
+            match project {
+                Some(p) if Some(p) != self.selected && self.project(p).is_some() => self.select(p),
+                None => self.terminals.home_tab_project = self.selected,
+                _ => {}
+            }
+        }
+        self.focus_terminal_session(id);
+    }
+
+    /// Alt+1 to Alt+9 in a terminal: the tab at that place in the list.
+    pub fn select_terminal_number(&mut self, number: usize) {
+        if let Some(id) = number.checked_sub(1).and_then(|i| self.terminal_tabs().get(i).copied()) {
+            self.select_terminal(id);
+        }
+    }
+
+    /// With a terminal focused, Ctrl+Tab (and Alt+Left/Right) walks the tabs. Returns whether one had the keyboard.
     pub fn cycle_terminal(&mut self, delta: i32) -> bool {
         let Some(focused) = self.focused_terminal() else { return false };
-        let Some(project) = self.terminals.session(focused).map(|s| s.project) else { return false };
-        let own: Vec<SessionId> = self.terminals.for_project(project).map(|s| s.id).collect();
-        if let Some(index) = own.iter().position(|id| *id == focused) {
-            if own.len() > 1 {
-                let next = (index as i32 + delta).rem_euclid(own.len() as i32) as usize;
-                self.focus_terminal_session(own[next]);
+        let tabs = self.terminal_tabs();
+        if let Some(index) = tabs.iter().position(|id| *id == focused) {
+            if tabs.len() > 1 {
+                let next = (index as i32 + delta).rem_euclid(tabs.len() as i32) as usize;
+                self.select_terminal(tabs[next]);
             }
         }
         true
+    }
+
+    /// Ctrl+Shift+' or the panel's button: the terminals fill the window, and go back. Back, the project of the tab
+    /// picked meanwhile becomes the current one.
+    pub fn toggle_maximized_terminal(&mut self) {
+        if self.terminals.motion.is_some() {
+            return;
+        }
+        let Some(project) = self.selected else { return };
+        if self.terminals.maximized {
+            self.restore_terminals(true);
+            return;
+        }
+        let was_visible = self.terminals.visible;
+        if self.shown_terminal().is_none() {
+            self.open_terminal_with(project, None, false);
+        }
+        if let Some(id) = self.shown_terminal() {
+            self.terminals.selected = Some(id);
+        }
+        self.terminals.visible = true;
+        self.terminals.maximized = true;
+        if was_visible {
+            self.terminals.motion = Some((Instant::now(), true));
+        }
+        if let Some(id) = self.shown_terminal() {
+            self.focus_terminal_session(id);
+        }
+    }
+
+    fn restore_terminals(&mut self, animated: bool) {
+        if !self.terminals.maximized {
+            return;
+        }
+        let picked = self.terminals.selected.and_then(|id| self.terminals.session(id)).map(|s| (s.id, s.project));
+        match picked {
+            Some((_, Some(p))) if Some(p) != self.selected && self.project(p).is_some() => self.select(p),
+            Some((_, None)) => self.terminals.home_tab_project = self.selected,
+            _ => {}
+        }
+        self.terminals.maximized = false;
+        if animated {
+            self.terminals.motion = Some((Instant::now(), false));
+            if let Some((id, _)) = picked {
+                if self.focused_terminal().is_none_or(|f| f == id) {
+                    self.focus_terminal_session(id);
+                }
+            }
+        }
+    }
+
+    /// Called every frame: ends the panel's move once it has run its time.
+    pub fn step_terminal_motion(&mut self) -> bool {
+        match self.terminals.motion {
+            Some((start, _)) if start.elapsed().as_secs_f32() >= MAXIMIZE_SECS => {
+                self.terminals.motion = None;
+                false
+            }
+            Some(_) => true,
+            None => false,
+        }
     }
 
     /// Closes a terminal, asking first when that would end a running program.
@@ -243,7 +450,7 @@ impl App {
 
     /// Clear Terminal (its menu, Find Action): wipes the screen and history, then has the shell draw its prompt again.
     pub fn clear_terminal(&mut self) {
-        let id = self.focused_terminal().or_else(|| self.selected.and_then(|p| self.active_terminal(p)));
+        let id = self.focused_terminal().or_else(|| self.shown_terminal());
         if let Some(s) = id.and_then(|id| self.terminals.session(id)) {
             s.clear();
         }
@@ -302,20 +509,56 @@ impl App {
         self.terminal_ended(id);
     }
 
-    /// The shell exited, or the terminal was closed: the pane goes and the keyboard moves on.
+    /// The shell exited, or the terminal was closed: the tab goes and the keyboard moves on. Maximized, to the tab below
+    /// it in the list (above, for the last); otherwise to the project's next tab, and with none the panel goes, as
+    /// before.
     fn terminal_ended(&mut self, id: SessionId) {
         let Some(index) = self.terminals.sessions.iter().position(|s| s.id == id) else { return };
+        let before = self.terminal_tabs();
+        let was_shown = self.shown_terminal() == Some(id);
         let was_focused = self.focused_terminal() == Some(id);
         let project = self.terminals.sessions[index].project;
         self.terminals.sessions.remove(index);
-        if self.terminals.last_active.get(&project) == Some(&id) {
-            self.terminals.last_active.remove(&project);
+        if let Some(project) = project {
+            if self.terminals.last_active.get(&project) == Some(&id) {
+                self.terminals.last_active.remove(&project);
+            }
         }
-        if let Some(next) = self.terminals.for_project(project).last().map(|s| s.id) {
+        if self.terminals.selected == Some(id) {
+            self.terminals.selected = None;
+        }
+        if self.terminals.maximized {
+            if self.terminals.sessions.is_empty() {
+                self.terminals.maximized = false;
+                self.terminals.motion = None;
+                self.terminals.visible = false;
+                self.ensure_something_shows();
+                if was_focused {
+                    self.focus_after_hiding();
+                }
+                return;
+            }
+            if !was_shown {
+                return;
+            }
+            let after = self.terminal_tabs();
+            let place = before.iter().position(|t| *t == id).unwrap_or(0);
+            let next = after[place.min(after.len() - 1)];
+            self.terminals.selected = Some(next);
             if was_focused {
                 self.focus_terminal_session(next);
             }
-        } else if self.selected == Some(project) {
+            return;
+        }
+        if !was_shown {
+            return;
+        }
+        if let Some(next) = self.selected.and_then(|p| self.active_terminal(p)) {
+            self.terminals.selected = Some(next);
+            if was_focused {
+                self.focus_terminal_session(next);
+            }
+        } else {
             self.terminals.visible = false;
             // The terminals may have been all that showed (#43): then the viewer comes back.
             self.ensure_something_shows();
@@ -327,11 +570,18 @@ impl App {
 
     /// A project is going: its terminals end with it.
     pub fn remove_terminals_for(&mut self, project: ProjectId) {
-        for s in self.terminals.sessions.iter_mut().filter(|s| s.project == project) {
+        for s in self.terminals.sessions.iter_mut().filter(|s| s.project == Some(project)) {
             s.terminate();
         }
-        self.terminals.sessions.retain(|s| s.project != project);
+        self.terminals.sessions.retain(|s| s.project != Some(project));
         self.terminals.last_active.remove(&project);
+        if self.terminals.selected.is_some_and(|id| self.terminals.session(id).is_none()) {
+            self.terminals.selected = None;
+        }
+        if self.terminals.maximized && self.terminals.sessions.is_empty() {
+            self.terminals.maximized = false;
+            self.terminals.visible = false;
+        }
     }
 
     /// A font family picked in Settings for terminals; None puts back the default face.
@@ -424,17 +674,17 @@ impl App {
             }
             if let Some(s) = focused.and_then(|id| self.terminals.session_mut(id)) {
                 s.needs_attention = false;
-                let (project, id) = (s.project, s.id);
-                self.terminals.last_active.insert(project, id);
+                let id = s.id;
+                // The tab typed in is the one picked.
+                self.picked_terminal(id);
             }
             self.terminals.had_focus = focused;
         }
     }
 
-    /// Which program each visible terminal is running, checked only while one of the current project's is on screen.
+    /// Which program each tab is running, checked only while the panel, which lists them all, is on screen.
     pub fn poll_terminals(&mut self, platform: &mut dyn Platform) {
-        let Some(project) = self.selected else { return };
-        if !self.terminals.visible || !self.terminals.has_sessions(project) {
+        if !self.terminals.visible || self.terminals.sessions.is_empty() {
             self.terminals.next_poll = None;
             return;
         }
@@ -443,7 +693,7 @@ impl App {
             return;
         }
         self.terminals.next_poll = Some(now + POLL);
-        for s in self.terminals.sessions.iter_mut().filter(|s| s.project == project && !s.has_ended) {
+        for s in self.terminals.sessions.iter_mut().filter(|s| !s.has_ended) {
             let Some(pid) = s.pid else { continue };
             match platform.foreground_process(pid) {
                 Some(name) => {
@@ -473,7 +723,7 @@ impl App {
             .iter()
             .map(|s| DialogItem {
                 title: s.process_name.clone(),
-                detail: self.project(s.project).map(|p| p.name.clone()).unwrap_or_else(|| s.directory.display().to_string()),
+                detail: s.project.and_then(|p| self.project(p)).map(|p| p.name.clone()).unwrap_or_else(|| s.directory.display().to_string()),
                 icon: Some(Icon::WindowConsole),
                 ..Default::default()
             })
@@ -489,5 +739,28 @@ impl App {
             .message(if restarting { l("Restarting terminates them.", "重启会终止它们。") } else { l("Quitting terminates them.", "退出会终止它们。") });
         request.items = items;
         Some(request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{Key, Modifiers};
+
+    #[test]
+    fn tab_keys_pick_by_place_and_step() {
+        let ctrl_shift = Modifiers { ctrl: true, shift: true, alt: false };
+        let ctrl_alt = Modifiers { ctrl: true, shift: false, alt: true };
+        assert_eq!(tab_key(Key::Char('1'), Modifiers::ALT), Some(TabKey::Number(1)));
+        assert_eq!(tab_key(Key::Char('9'), Modifiers::ALT), Some(TabKey::Number(9)));
+        assert_eq!(tab_key(Key::Char('0'), Modifiers::ALT), None);
+        // Ctrl+Alt is AltGr on many layouts: those digits type characters.
+        assert_eq!(tab_key(Key::Char('2'), ctrl_alt), None);
+        assert_eq!(tab_key(Key::Char('2'), Modifiers::NONE), None);
+        assert_eq!(tab_key(Key::Tab, Modifiers::CTRL), Some(TabKey::Step(1)));
+        assert_eq!(tab_key(Key::Tab, ctrl_shift), Some(TabKey::Step(-1)));
+        assert_eq!(tab_key(Key::Tab, Modifiers::NONE), None);
+        let page = tab_key(Key::PageDown, Modifiers::CTRL);
+        assert_eq!(page, if cfg!(target_os = "linux") { Some(TabKey::Step(1)) } else { None });
     }
 }

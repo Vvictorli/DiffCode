@@ -1,4 +1,5 @@
-//! The terminals: the current project's shells side by side (or stacked, in a column), each under a header.
+//! The terminal panel: the tab that shows, beside a list of every tab of every project (a tab may also belong to no
+//! project, in the home folder). Maximized, the panel fills the window; back, it is where it was.
 //!
 //! The screen is drawn cell by cell from alacritty_terminal's grid: plain ASCII in runs, anything wider or from
 //! another face one character at a time at its own column, so the columns stay true whatever the font falls back to.
@@ -20,14 +21,12 @@ use crate::terminal::{
     Selection, SelectionType, SessionId, Side, TermMode,
 };
 use crate::ui::{Align, Id, Ui};
-use crate::widgets::icon_button;
-
-/// Narrowest a terminal gets when the one beside it is widened.
-pub const MIN_PANE_W: f32 = 180.0;
-/// Shortest a terminal gets when the one above or under it is made taller.
-pub const MIN_PANE_H: f32 = 120.0;
+use crate::widgets::{icon_button, vscrollbar};
 
 const MOUSE_MODES: TermMode = TermMode::MOUSE_REPORT_CLICK.union(TermMode::MOUSE_DRAG).union(TermMode::MOUSE_MOTION);
+
+/// Below this width the tab list shows only the projects' marks.
+const COMPACT_BELOW: f32 = 560.0;
 
 fn header_h(ui: &Ui) -> f32 {
     ui.theme.s(26.0)
@@ -37,112 +36,147 @@ fn orange(ui: &Ui) -> Color {
     Color::hex(if ui.theme.dark { 0xFF9F0A } else { 0xFF9500 })
 }
 
-/// The current project's terminals in `rect`: side by side, or one above another when they stand in a tall, narrow
-/// column (`column`, #43). With `at_top` the panel's top edge is the window's: it has a header in the top bar's row,
-/// as the other parts do, holding its buttons (and the switches when it is the top right part).
+/// The panel in `rect`: the tab list on the left, the tab that shows on the right. With `at_top` (or `maximized`) the
+/// panel's top edge is the window's: it has a header in the top bar's row, as the other parts do, holding its buttons
+/// (and the switches when it is the top right part); otherwise they sit in the terminal's own header. `column` is the
+/// tall, narrow place (#43), whose hide button points right.
 #[allow(clippy::too_many_arguments)]
-pub fn terminal_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, project: ProjectId, column: bool, at_top: bool) {
+pub fn terminal_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, project: ProjectId, column: bool, at_top: bool, maximized: bool) {
     let t = ui.theme;
     ui.fill(rect, t.window);
     ui.block(Id::new("terminal-panel"), rect);
     app.terminals.pane_rects.clear();
     let mut body = rect;
-    if at_top {
+    let top_header = at_top || maximized;
+    if top_header {
         let h = super::caption::bar_height(ui);
         let header = Rect::new(rect.x, rect.y, rect.w, h);
+        if platform.caption_buttons() {
+            // The top bar moves the window, here as elsewhere.
+            ui.window_drag_area(header);
+        }
         ui.fill(header, t.panel);
         ui.hline(rect.x, header.bottom(), rect.w, t.hairline);
         body = Rect::new(rect.x, header.bottom() + 1.0, rect.w, (rect.h - h - 1.0).max(0.0));
-        panel_header(app, ui, header, project, column);
+        panel_header(app, ui, header, column, maximized);
     }
-    let panes: Vec<(SessionId, f32)> = app.terminals.for_project(project).map(|s| (s.id, s.weight)).collect();
-    if panes.is_empty() {
-        empty(app, ui, body, project);
-    } else {
-        let n = panes.len();
-        let length = if column { body.h } else { body.w };
-        let available = (length - (n - 1) as f32).max(0.0);
-        let total: f32 = panes.iter().map(|p| p.1).sum::<f32>().max(0.001);
-        let per_weight = available / total;
-        let mut at = if column { body.y } else { body.x };
-        let end = if column { body.bottom() } else { body.right() };
-        let mut dividers = Vec::new();
-        for (i, (id, weight)) in panes.iter().enumerate() {
-            let last = i == n - 1;
-            let len = if last { end - at } else { (weight * per_weight).floor() };
-            let pane_rect = if column { Rect::new(body.x, at, body.w, len.max(0.0)) } else { Rect::new(at, body.y, len.max(0.0), body.h) };
-            // Without a header of its own, the panel's buttons sit in the first pane's header when the panes stack, and
-            // in the last one's when they stand side by side.
-            let holds_buttons = !at_top && if column { i == 0 } else { last };
-            pane(app, ui, platform, pane_rect, *id, project, holds_buttons);
-            at += len;
-            if !last {
-                if column {
-                    ui.hline(body.x, at, body.w, t.border);
-                } else {
-                    ui.vline(at, body.y, body.h, t.border);
-                }
-                dividers.push((at, *id, panes[i + 1].0));
-                at += 1.0;
+    let compact = rect.w < t.s(COMPACT_BELOW);
+    let list_w = t.s(if compact { 44.0 } else { 184.0 });
+    let list = Rect::new(body.x, body.y, list_w, body.h);
+    let shown = app.shown_terminal();
+    tab_list(app, ui, list, shown, compact);
+    ui.vline(list.right(), body.y, body.h, t.hairline);
+    let right = Rect::new(list.right() + 1.0, body.y, (body.right() - list.right() - 1.0).max(0.0), body.h);
+    match shown {
+        Some(id) => {
+            let tid = ids::terminal(id);
+            let focused = ui.has_focus(tid) || app.focus == Some(tid);
+            let mut screen = right;
+            if !top_header {
+                let header = Rect::new(right.x, right.y, right.w, header_h(ui));
+                screen = Rect::new(right.x, header.bottom(), right.w, (right.h - header.h).max(0.0));
+                pane_header(app, ui, platform, header, id, focused, true);
             }
+            pane_body(app, ui, platform, screen, id, focused);
         }
-        // After the panes, so the strip either side of a line drags rather than selects.
-        for (at, first, second) in dividers {
-            let strip = if column { Rect::new(body.x, at - 3.0, body.w, 7.0) } else { Rect::new(at - 3.0, body.y, 7.0, body.h) };
-            divider(app, ui, strip, first, second, per_weight, column);
-        }
+        None => empty(app, ui, right, project),
     }
-
-    if !at_top {
+    if !top_header {
         let b = t.s(22.0);
-        let y = rect.y + ((header_h(ui) - b) / 2.0).round();
-        buttons(app, ui, rect.right() - t.s(6.0), y, project, column);
+        let y = right.y + ((header_h(ui) - b) / 2.0).round();
+        buttons(app, ui, right.right() - t.s(6.0), y, column, maximized);
     }
 }
 
-/// New Terminal and Hide, ending at `right`; returns where they begin.
-fn buttons(app: &mut App, ui: &mut Ui, right: f32, y: f32, project: ProjectId, column: bool) -> f32 {
+/// New Tab, Maximize and Hide, ending at `right`; returns where they begin.
+fn buttons(app: &mut App, ui: &mut Ui, right: f32, y: f32, column: bool, maximized: bool) -> f32 {
     let t = ui.theme;
     let b = t.s(22.0);
+    let gap = t.s(2.0);
     let hide = Rect::new(right - b, y, b, b);
-    let add = hide.offset(-(b + t.s(2.0)), 0.0);
-    if icon_button(ui, Id::new("terminal-new"), add, Icon::Add, &l("New Terminal (Ctrl+Shift+T)", "新建终端 (Ctrl+Shift+T)"), true, false).clicked {
-        app.open_terminal(project, None);
+    let maximize = hide.offset(-(b + gap), 0.0);
+    let add = maximize.offset(-(b + gap), 0.0);
+    let add_r = icon_button(ui, Id::new("terminal-new"), add, Icon::Add, &l("New Terminal Tab (Ctrl+Shift+T)", "新建终端标签 (Ctrl+Shift+T)"), true, false);
+    if add_r.clicked {
+        if maximized {
+            // Maximized, the tab may go to the project of the tab on screen, or to the home folder.
+            add_menu(app, Point::new(add.x, add.bottom() + t.s(2.0)));
+        } else {
+            app.open_terminal_in_current_project();
+        }
     }
-    let icon = if column { Icon::ChevronRight } else { Icon::ChevronDown };
+    let (icon, tip) = if maximized {
+        (Icon::ArrowMinimize, l("Restore Terminal (Ctrl+Shift+')", "还原终端 (Ctrl+Shift+')"))
+    } else {
+        (Icon::ArrowMaximize, l("Maximize Terminal (Ctrl+Shift+')", "最大化终端 (Ctrl+Shift+')"))
+    };
+    if icon_button(ui, Id::new("terminal-maximize"), maximize, icon, &tip, true, false).clicked {
+        app.toggle_maximized_terminal();
+    }
+    let icon = if column && !maximized { Icon::ChevronRight } else { Icon::ChevronDown };
     if icon_button(ui, Id::new("terminal-hide"), hide, icon, &l("Hide Terminal (Alt+F12)", "隐藏终端 (Alt+F12)"), true, false).clicked {
         app.hide_terminals();
     }
     add.x
 }
 
+/// ＋ in the maximized panel: a tab in the project of the tab on screen, or in the home folder.
+fn add_menu(app: &mut App, at: Point) {
+    let shown_project = app.shown_terminal().and_then(|id| app.terminals.session(id)).and_then(|s| s.project);
+    let project = shown_project.or(app.selected).and_then(|p| app.project(p)).map(|p| (p.id, p.name.clone()));
+    let mut items = Vec::new();
+    if let Some((id, name)) = project {
+        items.push(
+            MenuItem::new(lf!("New Tab in {name}", "在 {name} 中新建标签"), move |app: &mut App| {
+                app.open_terminal(id, None);
+            })
+            .shortcut("Ctrl+Shift+T"),
+        );
+    }
+    items.push(MenuItem::new(l("New Tab in Home Folder", "在主目录新建标签"), |app: &mut App| {
+        app.open_terminal_home();
+    }));
+    app.open_menu(at, items);
+}
+
 /// In the top bar's row: the panel's name and buttons, and the layout button when this is the top right part; a narrow
-/// column drops the name.
-fn panel_header(app: &mut App, ui: &mut Ui, header: Rect, project: ProjectId, column: bool) {
+/// one drops the name. Maximized, the panel reaches the caption buttons.
+fn panel_header(app: &mut App, ui: &mut Ui, header: Rect, column: bool, maximized: bool) {
     use crate::layout::Region;
     let t = ui.theme;
     let cy = header.center().y;
-    let caption = if app.is_top_right(Region::Terminal) { app.caption_width } else { 0.0 };
+    let caption = if maximized || app.is_top_right(Region::Terminal) { app.caption_width } else { 0.0 };
     let mut right = header.right() - if caption > 0.0 { caption + t.s(6.0) } else { t.s(10.0) };
     let title = l("Terminal", "终端");
     let font = t.font_w(12.0, Weight::Semibold);
     let title_w = ui.text_width(&title, font).ceil();
     let left = header.x + t.s(14.0);
-    if app.hosts_switches(Region::Terminal) {
+    if !maximized && app.hosts_switches(Region::Terminal) {
         right = super::layout_switches::button(app, ui, right, cy, false);
         right -= t.s(5.0);
         ui.vline(right, cy - t.s(7.0), t.s(14.0), t.hairline);
         right -= t.s(6.0);
     }
-    let start = buttons(app, ui, right, cy - t.s(11.0), project, column);
-    if start - left >= title_w + t.s(8.0) {
-        ui.label_with(Rect::new(left, header.y, title_w + 1.0, header.h), &title, font, t.text2, Align::Left, Overflow::Clip);
+    let start = buttons(app, ui, right, cy - t.s(11.0), column, maximized);
+    if start - left < title_w + t.s(8.0) {
+        return;
+    }
+    ui.label_with(Rect::new(left, header.y, title_w + 1.0, header.h), &title, font, t.text2, Align::Left, Overflow::Clip);
+    // The program in the tab on screen, after the name.
+    let Some(s) = app.shown_terminal().and_then(|id| app.terminals.session(id)) else { return };
+    let x = left + title_w + t.s(8.0);
+    let process = s.process_name.clone();
+    let pfont = t.font(11.5);
+    let w = (start - t.s(8.0) - x).max(0.0);
+    if w > t.s(24.0) {
+        ui.label_with(Rect::new(x, header.y, w, header.h), &process, pfont, t.text3, Align::Left, Overflow::Ellipsis);
     }
 }
 
-/// No terminal yet in this project: a line saying so and a button to open one.
+/// No tab yet in this project: a line saying so and a button to open one.
 fn empty(app: &mut App, ui: &mut Ui, rect: Rect, project: ProjectId) {
     let t = ui.theme;
+    ui.fill(rect, Color::hex(t.terminal.background));
     let name = app.project(project).map(|p| p.name.clone()).unwrap_or_default();
     let line_h = t.s(18.0);
     let button_h = t.s(30.0);
@@ -152,7 +186,7 @@ fn empty(app: &mut App, ui: &mut Ui, rect: Rect, project: ProjectId) {
     ui.label_with(Rect::new(rect.x, top, rect.w, line_h), &text, t.font(12.5), t.text3, Align::Center, Overflow::Ellipsis);
 
     let font = t.font_w(12.5, Weight::Medium);
-    let title = l("New Terminal", "新建终端");
+    let title = l("New Terminal Tab", "新建终端标签");
     let keys = "Ctrl+Shift+T";
     let icon = t.s(12.0);
     let gap_in = t.s(7.0);
@@ -178,39 +212,169 @@ fn empty(app: &mut App, ui: &mut Ui, rect: Rect, project: ProjectId) {
     }
 }
 
-/// The line between two terminals: dragging it moves room from one to the other, width side by side, height stacked.
-fn divider(app: &mut App, ui: &mut Ui, rect: Rect, left: SessionId, right: SessionId, per_weight: f32, column: bool) {
-    let id = Id::new("terminal-divider").with(left);
-    let r = ui.interact(id, rect);
-    if r.hovered || r.dragging {
-        ui.set_cursor(if column { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal });
+// MARK: - The tab list
+
+/// What a tab's row shows, gathered before drawing.
+struct TabRow {
+    id: SessionId,
+    project: Option<ProjectId>,
+    name: String,
+    detail: String,
+    dot: Color,
+    icon: Option<(crate::paint::ImageSource, Size)>,
+    avatar_name: String,
+}
+
+/// Every tab, of every project, in the sidebar's order (those of no project last), the one on screen picked.
+fn tab_list(app: &mut App, ui: &mut Ui, rect: Rect, shown: Option<SessionId>, compact: bool) {
+    let t = ui.theme;
+    ui.fill(rect, t.panel);
+    let rows: Vec<TabRow> = app
+        .terminal_tabs()
+        .into_iter()
+        .filter_map(|id| {
+            let s = app.terminals.session(id)?;
+            let project = s.project.and_then(|p| app.project(p));
+            let dot = dot_color(ui, s);
+            let name = match project {
+                Some(p) if !same_dir(&s.directory, &p.url) => {
+                    let folder = s.directory.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    format!("{} › {folder}", p.name)
+                }
+                Some(p) => p.name.clone(),
+                None => l("Home", "主目录"),
+            };
+            let subtitle = s.subtitle();
+            let detail = if subtitle.is_empty() { s.process_name.clone() } else { format!("{} · {subtitle}", s.process_name) };
+            Some(TabRow {
+                id,
+                project: s.project,
+                name,
+                detail,
+                dot,
+                icon: project.and_then(|p| p.icon.clone()),
+                avatar_name: project.map(|p| p.name.clone()).unwrap_or_default(),
+            })
+        })
+        .collect();
+    let row_h = t.s(if compact { 40.0 } else { 44.0 });
+    let scroll_id = Id::new("terminal-tabs-scroll");
+    let content_h = rows.len() as f32 * row_h + t.s(8.0);
+    let mut scroll = app.terminals.tab_scroll;
+    if let Some(d) = ui.scroll_target(scroll_id, rect) {
+        scroll.offset += d.y;
     }
-    let (Some(lw), Some(rw)) = (app.terminals.session(left).map(|s| s.weight), app.terminals.session(right).map(|s| s.weight)) else {
-        return;
-    };
+    scroll.clamp(content_h, rect.h);
+    ui.push_clip(rect);
+    let mut y = rect.y + t.s(4.0) - scroll.offset;
+    for row in rows {
+        let r = Rect::new(rect.x, y, rect.w, row_h);
+        y += row_h;
+        if r.bottom() < rect.y || r.y > rect.bottom() {
+            continue;
+        }
+        tab_row(app, ui, r, &row, shown == Some(row.id), compact);
+    }
+    ui.pop_clip();
+    // After the rows, so it takes the clicks over them.
+    vscrollbar(ui, scroll_id.with("bar"), rect, content_h, &mut scroll);
+    app.terminals.tab_scroll = scroll;
+}
+
+fn tab_row(app: &mut App, ui: &mut Ui, rect: Rect, row: &TabRow, selected: bool, compact: bool) {
+    let t = ui.theme;
+    let id = row.id;
+    let rid = Id::new("terminal-tab").with(id);
+    let close_id = Id::new("terminal-tab-close").with(id);
+    let r = ui.interact(rid, rect);
+    let hovering = r.hovered || ui.is_hovered(close_id);
+    let card = rect.inset_by(t.s(5.0), t.s(1.0), t.s(5.0), t.s(1.0));
+    if selected {
+        ui.round(card, t.s(7.0), t.selection);
+    } else if hovering {
+        ui.round(card, t.s(7.0), t.hover);
+    }
+    let mark_s = t.s(20.0);
+    let mark_x = if compact { card.center().x - mark_s / 2.0 } else { card.x + t.s(8.0) };
+    let mark = Rect::new(mark_x, card.center().y - mark_s / 2.0, mark_s, mark_s);
+    match (&row.icon, row.project) {
+        (Some((image, size)), _) => super::components::project_icon(ui, mark, image, *size),
+        (None, Some(_)) => super::components::avatar(ui, mark, &row.avatar_name),
+        (None, None) => {
+            ui.round(mark, mark_s * 0.28, t.chip);
+            ui.icon(Icon::Folder, mark.inset(t.s(4.0)), t.text2);
+        }
+    }
+    // The tab's state, at the mark's corner: running something, or rang while out of sight.
+    let d = t.s(7.0);
+    let dot_c = Point::new(mark.right() - d * 0.3, mark.bottom() - d * 0.3);
+    ui.painter.fill_ellipse(dot_c, d / 2.0 + 1.5, d / 2.0 + 1.5, if selected { t.selection } else { t.panel });
+    ui.painter.fill_ellipse(dot_c, d / 2.0, d / 2.0, row.dot);
+
+    let close_w = t.s(18.0);
+    let close = Rect::new(card.right() - t.s(4.0) - close_w, card.center().y - close_w / 2.0, close_w, close_w);
+    if !compact {
+        let x = mark.right() + t.s(8.0);
+        let limit = if hovering { close.x - t.s(2.0) } else { card.right() - t.s(6.0) };
+        let w = (limit - x).max(0.0);
+        let name_font = t.font_w(12.0, if selected { Weight::Semibold } else { Weight::Medium });
+        let cy = card.center().y;
+        ui.label_with(Rect::new(x, cy - t.s(15.0), w, t.s(16.0)), &row.name, name_font, if selected { t.text } else { t.text2 }, Align::Left, Overflow::Ellipsis);
+        ui.label_with(Rect::new(x, cy + t.s(1.0), w, t.s(14.0)), &row.detail, t.font(10.5), t.text3, Align::Left, Overflow::Ellipsis);
+    }
+    ui.tooltip(&r, &format!("{}\n{}", row.name, row.detail));
+    if !compact && hovering {
+        let cr = ui.interact(close_id, close);
+        if cr.hovered {
+            ui.round(close, t.s(5.0), t.hover);
+        }
+        let g = t.s(9.0);
+        ui.icon(Icon::Dismiss, close.centered(Size::new(g, g)), t.text3);
+        ui.tooltip(&cr, &l("Close Terminal Tab (Ctrl+Shift+W)", "关闭终端标签 (Ctrl+Shift+W)"));
+        if cr.clicked {
+            app.close_terminal_session(id);
+            return;
+        }
+    }
     if r.pressed {
-        ui.st.drag_value = Some((id, lw));
+        app.select_terminal(id);
     }
-    if !r.dragging || per_weight <= 0.0 {
-        return;
+    if r.secondary {
+        tab_menu(app, id, ui.mouse());
     }
-    let start = match ui.st.drag_value {
-        Some((i, v)) if i == id => v,
-        _ => lw,
-    };
-    let sum = lw + rw;
-    let floor = if column { MIN_PANE_H } else { MIN_PANE_W } / per_weight;
-    if sum <= floor * 2.0 {
-        return;
-    }
-    let moved_by = if column { ui.mouse().y - ui.press_pos().y } else { ui.mouse().x - ui.press_pos().x };
-    let moved = start + moved_by / per_weight;
-    let clamped = moved.clamp(floor, sum - floor);
-    if let Some(s) = app.terminals.session_mut(left) {
-        s.weight = clamped;
-    }
-    if let Some(s) = app.terminals.session_mut(right) {
-        s.weight = sum - clamped;
+}
+
+/// A tab's right-click menu.
+fn tab_menu(app: &mut App, id: SessionId, at: Point) {
+    let project = app.terminals.session(id).and_then(|s| s.project).filter(|p| app.project(*p).is_some());
+    let items = vec![
+        MenuItem::new(l("New Tab Here", "在这里新建标签"), move |app: &mut App| match project {
+            Some(p) => {
+                app.open_terminal(p, None);
+            }
+            None => {
+                app.open_terminal_home();
+            }
+        }),
+        MenuItem::new(l("Clear", "清屏"), move |app: &mut App| {
+            if let Some(s) = app.terminals.session(id) {
+                s.clear();
+            }
+        }),
+        MenuItem::separator(),
+        MenuItem::new(l("Close Terminal Tab", "关闭终端标签"), move |app: &mut App| app.close_terminal_session(id)).shortcut("Ctrl+Shift+W"),
+    ];
+    app.open_menu(at, items);
+}
+
+fn dot_color(ui: &Ui, s: &crate::terminal::Session) -> Color {
+    let t = ui.theme;
+    if s.needs_attention {
+        orange(ui)
+    } else if s.is_busy {
+        t.added
+    } else {
+        t.text3.alpha(0.6)
     }
 }
 
@@ -223,17 +387,7 @@ fn cell_size(ui: &Ui, font: Font) -> Size {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pane(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, id: SessionId, project: ProjectId, holds_buttons: bool) {
-    let tid = ids::terminal(id);
-    let focused = ui.has_focus(tid) || app.focus == Some(tid);
-    let header = Rect::new(rect.x, rect.y, rect.w, header_h(ui));
-    let body = Rect::new(rect.x, header.bottom(), rect.w, (rect.h - header.h).max(0.0));
-    pane_header(app, ui, platform, header, id, project, focused, holds_buttons);
-    pane_body(app, ui, platform, body, id, project, focused);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: Rect, id: SessionId, project: ProjectId, focused: bool, holds_buttons: bool) {
+fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: Rect, id: SessionId, focused: bool, holds_buttons: bool) {
     let t = ui.theme;
     let hid = Id::new("terminal-header").with(id);
     let close_id = Id::new("terminal-close").with(id);
@@ -253,7 +407,7 @@ fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: 
     };
     let name = s.process_name.clone();
     let subtitle = s.subtitle().to_string();
-    let root = app.project(project).map(|p| p.url.clone());
+    let root = s.project.and_then(|p| app.project(p)).map(|p| p.url.clone());
     let folder = match &root {
         Some(root) if !same_dir(&s.directory, root) => s.directory.file_name().map(|n| n.to_string_lossy().into_owned()),
         _ => None,
@@ -261,7 +415,7 @@ fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: 
 
     let cy = header.center().y;
     // A pane's header may share its right end with the panel's own buttons.
-    let trailing = if holds_buttons { t.s(26.0) * 2.0 + t.s(12.0) } else { t.s(6.0) };
+    let trailing = if holds_buttons { t.s(24.0) * 3.0 + t.s(12.0) } else { t.s(6.0) };
     let close_w = t.s(18.0);
     let close = Rect::new(header.right() - trailing - close_w, cy - close_w / 2.0, close_w, close_w);
     let limit = close.x - t.s(4.0);
@@ -290,7 +444,7 @@ fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: 
         app.focus_terminal_session(id);
     }
     if r.secondary {
-        context_menu(app, platform, id, project, ui.mouse());
+        context_menu(app, platform, id, ui.mouse());
     }
 
     if hovering || focused {
@@ -300,15 +454,16 @@ fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: 
         }
         let g = t.s(9.0);
         ui.icon(Icon::Dismiss, close.centered(Size::new(g, g)), t.text3);
-        ui.tooltip(&cr, &l("Close Terminal (Ctrl+Shift+W)", "关闭终端 (Ctrl+Shift+W)"));
+        ui.tooltip(&cr, &l("Close Terminal Tab (Ctrl+Shift+W)", "关闭终端标签 (Ctrl+Shift+W)"));
         if cr.clicked {
             app.close_terminal_session(id);
         }
     }
 }
 
-fn context_menu(app: &mut App, platform: &mut dyn Platform, id: SessionId, project: ProjectId, at: Point) {
+fn context_menu(app: &mut App, platform: &mut dyn Platform, id: SessionId, at: Point) {
     let Some(s) = app.terminals.session(id) else { return };
+    let project = s.project.filter(|p| app.project(*p).is_some());
     let selected = s.selected_text();
     let clip = platform.clipboard().get().filter(|c| !c.is_empty());
     let has_selection = selected.is_some();
@@ -330,8 +485,13 @@ fn context_menu(app: &mut App, platform: &mut dyn Platform, id: SessionId, proje
         .shortcut("Ctrl+Shift+V")
         .disabled(!has_clip),
         MenuItem::separator(),
-        MenuItem::new(l("New Terminal", "新建终端"), move |app: &mut App| {
-            app.open_terminal(project, None);
+        MenuItem::new(l("New Terminal Tab", "新建终端标签"), move |app: &mut App| match project {
+            Some(p) => {
+                app.open_terminal(p, None);
+            }
+            None => {
+                app.open_terminal_home();
+            }
         })
         .shortcut("Ctrl+Shift+T"),
         MenuItem::new(l("Clear", "清屏"), move |app: &mut App| {
@@ -341,7 +501,7 @@ fn context_menu(app: &mut App, platform: &mut dyn Platform, id: SessionId, proje
             }
         }),
         MenuItem::separator(),
-        MenuItem::new(l("Close Terminal", "关闭终端"), move |app: &mut App| app.close_terminal_session(id)).shortcut("Ctrl+Shift+W"),
+        MenuItem::new(l("Close Terminal Tab", "关闭终端标签"), move |app: &mut App| app.close_terminal_session(id)).shortcut("Ctrl+Shift+W"),
     ];
     app.open_menu(at, items);
 }
@@ -476,7 +636,7 @@ fn read_screen(term: &crate::terminal::Session, palette: &Palette, columns: usiz
     Screen { rows, cursor, cursor_char, display_offset, history: term.grid().history_size(), mode: *term.mode() }
 }
 
-fn pane_body(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, body: Rect, id: SessionId, project: ProjectId, focused: bool) {
+fn pane_body(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, body: Rect, id: SessionId, focused: bool) {
     let t = ui.theme;
     let tid = ids::terminal(id);
     let scroll_id = Id::new("terminal-scrollbar").with(id);
@@ -488,7 +648,9 @@ fn pane_body(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, body: Rect
     let columns = ((inner.w / cell.w).floor() as usize).max(2);
     let lines = ((inner.h / cell.h).floor() as usize).max(1);
     app.terminals.pane_rects.push((id, body));
-    {
+    // While the panel grows or shrinks, the program keeps its size and is told the new one once, at the end.
+    let moving = app.terminals.motion.is_some();
+    if !moving {
         let Some(s) = app.terminals.session_mut(id) else { return };
         if !s.is_started && !s.has_ended {
             if inner.w > 80.0 && inner.h > 40.0 {
@@ -754,7 +916,7 @@ fn pane_body(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, body: Rect
     }
 
     if r.secondary {
-        context_menu(app, platform, id, project, ui.mouse());
+        context_menu(app, platform, id, ui.mouse());
     }
 
     // The keyboard.

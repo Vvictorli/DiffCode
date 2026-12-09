@@ -2573,6 +2573,10 @@ impl Program for App {
         self.update_commit_ticks();
         self.drain_terminal_events();
         self.poll_terminals(platform);
+        if self.step_terminal_motion() {
+            // The terminals are growing to fill the window, or shrinking back.
+            ui.request_repaint();
+        }
         commands::handle_shortcuts(self, ui);
         crate::views::root(self, ui, platform);
         self.drain_events();

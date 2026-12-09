@@ -313,8 +313,24 @@ pub fn commands(app: &App) -> Vec<Command> {
     ];
     if app.has_terminal() {
         list.extend([
-            Command::new("term.new", l("New Terminal", "新建终端"), Icon::Add, Terminal, |a| a.open_terminal_in_current_project())
+            Command::new("term.new", l("New Terminal Tab", "新建终端标签"), Icon::Add, Terminal, |a| a.open_terminal_in_current_project())
                 .key(Char('t'), CTRL_SHIFT),
+            Command::new("term.newHome", l("New Terminal Tab in Home Folder", "在主目录新建终端标签"), Icon::Add, Terminal, |a| {
+                a.open_terminal_home();
+            }),
+            // As in the IDE (Maximize Tool Window): the terminals fill the window, and go back. Shift+' types " on Linux.
+            Command::new("term.maximize", l("Maximize Terminal", "最大化终端"), Icon::ArrowMaximize, Terminal, |a| a.toggle_maximized_terminal())
+                .key(Char('\''), CTRL_SHIFT)
+                .also(Char('"'), CTRL_SHIFT),
+            // Ctrl+Tab and Alt+1–9 pick tabs while a terminal has the keyboard (handle_shortcuts).
+            Command::new("term.nextTab", l("Next Terminal Tab", "下一个终端标签"), Icon::ArrowDown, Terminal, |a| {
+                a.cycle_terminal(1);
+            })
+            .label(if cfg!(target_os = "linux") { "Ctrl+PgDn" } else { "Ctrl+Tab" }),
+            Command::new("term.prevTab", l("Previous Terminal Tab", "上一个终端标签"), Icon::ArrowUp, Terminal, |a| {
+                a.cycle_terminal(-1);
+            })
+            .label(if cfg!(target_os = "linux") { "Ctrl+PgUp" } else { "Ctrl+Shift+Tab" }),
             Command::new("term.focus", l("Focus Terminal", "聚焦终端"), Icon::WindowConsole, Terminal, |a| a.focus_terminal()),
             Command::new("term.insertPath", l("Insert File Path into Terminal", "把当前文件路径插入终端"), Icon::TextExpand, Terminal, |a| {
                 a.insert_reference_in_terminal()
@@ -323,7 +339,7 @@ pub fn commands(app: &App) -> Vec<Command> {
             // No key of its own: in a terminal, Ctrl+K belongs to the shell (delete to the end of the line) and Ctrl+L
             // clears the screen there already, as in Windows Terminal.
             Command::new("term.clear", l("Clear Terminal", "清空终端"), Icon::Dismiss, Terminal, |a| a.clear_terminal()).sep(),
-            Command::new("term.close", l("Close Terminal", "关闭终端"), Icon::DismissCircle, Terminal, |a| a.close_terminal()).label("Ctrl+Shift+W"),
+            Command::new("term.close", l("Close Terminal Tab", "关闭终端标签"), Icon::DismissCircle, Terminal, |a| a.close_terminal()).label("Ctrl+Shift+W"),
         ]);
     } else {
         list.retain(|c| c.id != "view.terminal");
@@ -411,6 +427,18 @@ pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
         (Key::Char('w'), CTRL_SHIFT) if app.terminal_has_focus() => {
             ui.consume();
             app.close_terminal();
+            return;
+        }
+        // The tab keys, as in the platform's terminals, while a terminal has the keyboard.
+        _ if app.terminal_has_focus() && super::terminal::tab_key(key, mods).is_some() => {
+            ui.consume();
+            match super::terminal::tab_key(key, mods) {
+                Some(super::terminal::TabKey::Number(n)) => app.select_terminal_number(n),
+                Some(super::terminal::TabKey::Step(delta)) => {
+                    app.cycle_terminal(delta);
+                }
+                None => {}
+            }
             return;
         }
         // A terminal takes typing, Ctrl+letters and F-keys for its program; Alt with a digit, an arrow or an F-key,
