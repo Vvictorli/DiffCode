@@ -168,11 +168,14 @@ pub struct Menu {
     pub reveal: Option<usize>,
     /// Opened from inside a dialog: it sits over the dialog, and goes when the dialog does (#45).
     pub over_dialog: bool,
+    /// Where its bottom goes when there is no room below: the top of the button it drops from, so that it does not
+    /// cover the button. None: `at`, as for a menu at the pointer.
+    pub above: Option<f32>,
 }
 
 impl Menu {
     pub fn new(at: Point, items: Vec<MenuItem>) -> Self {
-        Menu { at, items, hovered: None, scroll: Default::default(), reveal: None, over_dialog: false }
+        Menu { at, items, hovered: None, scroll: Default::default(), reveal: None, over_dialog: false, above: None }
     }
 }
 

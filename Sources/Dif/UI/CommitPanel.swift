@@ -192,26 +192,48 @@ struct CommitPanel: View {
             if AppEnvironment.canRunAI, project.status.operation == nil {
                 GenerateMessageButton(target: .project(project.id))
             }
-            Button { store.commitCurrent() } label: {
-                HStack(spacing: 6) {
-                    if project.isCommitting {
-                        ProgressView().controlSize(.small).scaleEffect(0.55).frame(width: UI.s(12), height: UI.s(12))
+            // Commit, and joined to it a ▾ with the other ways to commit (#68): Commit and Push.
+            HStack(spacing: 0) {
+                Button { store.commitCurrent() } label: {
+                    HStack(spacing: 6) {
+                        if project.isCommitting {
+                            ProgressView().controlSize(.small).scaleEffect(0.55).frame(width: UI.s(12), height: UI.s(12))
+                        }
+                        Text(project.status.operation == .merge ? L("Commit Merge", "提交合并")
+                             : amend ? L("Amend Commit", "修改提交") : L("Commit", "提交")).font(.ui(size: 12, weight: .semibold))
+                        Text("⌘↩").font(.ui(size: 10, weight: .medium, design: .rounded)).opacity(0.65)
                     }
-                    Text(project.status.operation == .merge ? L("Commit Merge", "提交合并")
-                         : amend ? L("Amend Commit", "修改提交") : L("Commit", "提交")).font(.ui(size: 12, weight: .semibold))
-                    Text("⌘↩").font(.ui(size: 10, weight: .medium, design: .rounded)).opacity(0.65)
+                    .padding(.leading, 11)
+                    .padding(.trailing, 9)
+                    .frame(height: UI.s(24))
+                    .contentShape(Rectangle())
                 }
-                .foregroundStyle(Color.difOnAccent)
-                .padding(.horizontal, 11)
-                .frame(height: UI.s(24))
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.difAccent.opacity(canCommit ? 1 : 0.38)))
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .help(commitHelp(included: included, amend: amend))
+                Rectangle().fill(Color.difOnAccent.opacity(0.35)).frame(width: 1, height: UI.s(14))
+                Button { commitMenu() } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.ui(size: 8.5, weight: .bold))
+                        .frame(width: UI.s(20), height: UI.s(24))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L("More ways to commit", "更多提交方式"))
             }
-            .buttonStyle(.plain)
+            .foregroundStyle(Color.difOnAccent)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.difAccent.opacity(canCommit ? 1 : 0.38)))
             .fixedSize()
             .disabled(!canCommit)
-            .help(commitHelp(included: included, amend: amend))
         }
+    }
+
+    /// The ▾ beside Commit: Commit and Push, the push dialog after it unless Settings say to push at once (#62, #68).
+    private func commitMenu() {
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(L("Commit and Push…", "提交并推送…"), key: "k", modifiers: [.command, .option]) { [store] in
+            store.commitCurrent(thenPush: true)
+        })
+        popUpAtPointer(menu)
     }
 
     private func undoButton(label: String?) -> some View {

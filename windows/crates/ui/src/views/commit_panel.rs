@@ -5,7 +5,7 @@ use super::components::{self, ViewState};
 use crate::app::ai_actions::MessageTarget;
 use crate::app::project::ProjectId;
 use crate::app::settings::COMMIT_BOX_RANGE;
-use crate::app::{ids, App};
+use crate::app::{ids, App, MenuItem};
 use crate::core::git::FileChange;
 use crate::core::lang::l;
 use crate::core::lf;
@@ -220,8 +220,12 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     let spin = if committing { t.s(12.0) + t.s(6.0) } else { 0.0 };
     let tw = ui.text_width(&title, font).ceil();
     let hw = ui.text_width(hint, hint_font).ceil();
-    let w = t.s(11.0) + spin + tw + t.s(6.0) + hw + t.s(11.0);
-    let cb = Rect::new(buttons.right() - w, buttons.y, w, buttons.h);
+    let w = t.s(11.0) + spin + tw + t.s(6.0) + hw + t.s(9.0);
+    // Commit, and joined to it a ▾ with the other ways to commit (#68): Commit and Push.
+    let chevron_w = t.s(20.0);
+    let pill = Rect::new(buttons.right() - w - chevron_w, buttons.y, w + chevron_w, buttons.h);
+    let cb = Rect::new(pill.x, buttons.y, w, buttons.h);
+    let chevron = Rect::new(cb.right(), buttons.y, chevron_w, buttons.h);
     // Where the buttons on the right begin (the AI button sits left of Commit): Undo must stop short of them.
     let free_right = cb.x - t.s(6.0) - if s.operation.is_none() { t.s(4.0) + t.s(26.0) } else { 0.0 };
     // In a narrow column Undo shrinks to its arrow, and gives way altogether before it would run under the buttons.
@@ -262,8 +266,23 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
         generate_button(ui, app, MessageTarget::Project(id), buttons, cb.x - t.s(4.0));
     }
     let r = ui.interact(Id::new("commit-button"), cb);
-    let fill = t.accent.alpha(if s.can_commit { if r.hovered { 0.88 } else { 1.0 } } else { 0.38 });
-    ui.round(cb, t.s(6.0), fill);
+    let more = ui.interact(Id::new("commit-more"), chevron);
+    ui.round(pill, t.s(6.0), t.accent.alpha(if s.can_commit { 1.0 } else { 0.38 }));
+    // Each half lightens on its own under the pointer.
+    for (half, hovered) in [(cb, r.hovered), (chevron, more.hovered)] {
+        if s.can_commit && hovered {
+            ui.push_clip(half);
+            ui.round(pill, t.s(6.0), t.on_accent.alpha(0.12));
+            ui.pop_clip();
+        }
+    }
+    ui.fill(Rect::new(chevron.x, cy - t.s(7.0), 1.0, t.s(14.0)), t.on_accent.alpha(0.35));
+    let icon = t.s(11.0);
+    ui.icon(Icon::ChevronDown, Rect::new(chevron.center().x - icon / 2.0, cy - icon / 2.0, icon, icon), t.on_accent);
+    ui.tooltip(&more, &l("More ways to commit", "更多提交方式"));
+    if more.clicked && s.can_commit {
+        app.open_menu_from(pill, vec![MenuItem::new(l("Commit and Push…", "提交并推送…"), |app| app.commit_current(true)).shortcut("Ctrl+Alt+K")]);
+    }
     let mut bx = cb.x + t.s(11.0);
     if committing {
         components::spinner(ui, Point::new(bx + t.s(6.0), cy), t.s(6.0), t.on_accent);
