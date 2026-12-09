@@ -176,7 +176,8 @@ pub fn commands(app: &App) -> Vec<Command> {
             .key(Char('c'), CTRL_ALT_SHIFT),
         Command::new("app.settings", l("Settings…", "设置…"), Icon::Settings, File, |a| a.present(Popup::Settings)).key(Char('s'), CTRL_ALT).sep(),
         // View
-        Command::new("view.projects", l("Sidebar", "侧边栏"), Icon::PanelLeft, View, |a| a.toggle_sidebar()),
+        // Ctrl+B, as in VS Code and the AI coding tools (#69); the Markdown editor keeps it for bold while it has the keyboard.
+        Command::new("view.projects", l("Sidebar", "侧边栏"), Icon::PanelLeft, View, |a| a.toggle_sidebar()).key(Char('b'), CTRL),
         Command::new("view.files", l("Project Files", "项目文件"), Icon::Folder, View, |a| a.toggle_file_tree()).key(Char('1'), ALT),
         Command::new("view.changes", l("Local Changes", "本地变更"), Icon::TextBulletListTree, View, |a| a.toggle_tab(ProjectTab::Changes))
             .key(Char('0'), ALT),
@@ -444,6 +445,8 @@ pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
         // A terminal takes typing, Ctrl+letters and F-keys for its program; Alt with a digit, an arrow or an F-key,
         // and Ctrl+Shift or Ctrl+Alt chords still reach DiffCode (Ctrl+Shift+C and V copy and paste in the terminal).
         _ if app.terminal_has_focus() && terminal_keeps(key, mods) => return,
+        // Bold, in the Markdown editor; elsewhere Ctrl+B shows and hides the sidebar.
+        (Key::Char('b'), CTRL) if app.focus == Some(ids::markdown()) => return,
         // Find in the file belongs to the viewer; in another field Ctrl+F is left alone.
         (Key::Char('f'), CTRL) | (Key::F(3), _) if in_text && app.focus != Some(ids::find_field()) => return,
         // A text field takes plain keys; F-keys and modified keys still reach the commands.
