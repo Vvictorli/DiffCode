@@ -44,7 +44,7 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     let header = area.take_top(t.s(34.0));
     components::section_label(ui, header.x + t.s(16.0), header.center().y + t.s(1.0), header.w - t.s(88.0), &l("Projects", "项目"));
     let b = Rect::new(header.right() - t.s(8.0) - t.s(26.0), header.center().y - t.s(12.0) + t.s(1.0), t.s(26.0), t.s(24.0));
-    let add = icon_button(ui, Id::new("add-project"), b, Icon::Add, &l("Add Project (Ctrl+N) · right-click for SSH", "添加项目 (Ctrl+N) · 右键可通过 SSH 添加"), true, false);
+    let add = icon_button(ui, Id::new("add-project"), b, Icon::Add, &(app.tip(l("Add Project", "添加项目"), "project.add") + &l(" · right-click for SSH", " · 右键可通过 SSH 添加")), true, false);
     if add.clicked {
         app.present_add_project();
     }
@@ -714,7 +714,7 @@ fn branch_label(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) -> bool {
     if let Some(u) = upstream {
         tip.push(lf!("Tracking {u}", "跟踪 {u}"));
     }
-    tip.push(l("Branches and commit graph (Ctrl+Shift+`)", "分支与提交树 (Ctrl+Shift+`)"));
+    tip.push(app.tip(l("Branches and commit graph", "分支与提交树"), "git.graph"));
     ui.tooltip(&r, &tip.join("\n"));
     if r.clicked {
         app.toggle_git_graph_for(id, Point::new(hit.x, hit.bottom() + t.s(4.0)));
@@ -781,10 +781,10 @@ fn sidebar_footer(app: &mut App, ui: &mut Ui, rect: Rect) {
     let size = Size::new(t.s(26.0), t.s(24.0));
     let settings = Rect::new(rect.right() - t.s(8.0) - size.w, rect.center().y - size.h / 2.0, size.w, size.h);
     let keymap = settings.offset(-(size.w + t.s(2.0)), 0.0);
-    if icon_button(ui, Id::new("footer-keymap"), keymap, Icon::Keyboard, &l("Keymap Reference (Ctrl+/)", "快捷键一览 (Ctrl+/)"), true, false).clicked {
+    if icon_button(ui, Id::new("footer-keymap"), keymap, Icon::Keyboard, &app.tip(l("Keymap", "快捷键"), "help.keymap"), true, false).clicked {
         app.present(Popup::Keymap);
     }
-    if icon_button(ui, Id::new("footer-settings"), settings, Icon::Settings, &l("Settings (Ctrl+Alt+S)", "设置 (Ctrl+Alt+S)"), true, false).clicked {
+    if icon_button(ui, Id::new("footer-settings"), settings, Icon::Settings, &app.tip(l("Settings", "设置"), "app.settings"), true, false).clicked {
         app.present(Popup::Settings);
     }
 

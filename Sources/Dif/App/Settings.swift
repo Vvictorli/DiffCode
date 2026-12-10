@@ -181,6 +181,9 @@ final class Settings {
     /// How often, in minutes, the remotes of every project are fetched while a window shows (#51); 0 never.
     var autoFetchMinutes: Int
     static let autoFetchChoices = [0, 5, 10, 30, 60]
+    /// The user's own shortcuts (#74): a command and its keys as the keymap writes them ("⌥⌘J"), empty for none. Those
+    /// not here are the defaults.
+    var shortcuts: [String: String] = [:]
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -244,6 +247,7 @@ final class Settings {
         }
         aiCommand = defaults.string(forKey: "aiCommand").flatMap { $0.isEmpty ? nil : $0 }
         networkProxy = defaults.string(forKey: "networkProxy").flatMap { $0.isEmpty ? nil : $0 }
+        shortcuts = defaults.dictionary(forKey: "shortcuts") as? [String: String] ?? [:]
     }
 
     func save() {
@@ -272,6 +276,7 @@ final class Settings {
         defaults.set(sidebarHeight, forKey: "sidebarHeight")
         defaults.set(columnWidth, forKey: "columnWidth")
         defaults.set(layout.rawValue, forKey: "layout")
+        defaults.set(shortcuts, forKey: "shortcuts")
         // The keys before the floor plans, see init.
         defaults.removeObject(forKey: "terminalPlacement")
         defaults.removeObject(forKey: "terminalUnderDiff")

@@ -51,6 +51,13 @@ struct AppCommand: Identifiable {
     var shortcut: String {
         shortcutLabel ?? KeyLabel.describe(key: key, modifiers: modifiers)
     }
+
+    /// Its keys are handled outside the menu (double Shift, ⌫ in a list), so they can't be changed (#74).
+    var isFixed: Bool { shortcutLabel != nil }
+
+    func matches(key: String, modifiers: NSEvent.ModifierFlags) -> Bool {
+        !key.isEmpty && self.key == key && self.modifiers == modifiers
+    }
 }
 
 enum KeyLabel {
@@ -68,20 +75,65 @@ enum KeyLabel {
         let value = Int(scalar.value)
         if value >= NSF1FunctionKey, value <= NSF35FunctionKey {
             label += "F\(value - NSF1FunctionKey + 1)"
+        } else if let name = names.first(where: { $0.key == key })?.label {
+            label += name
         } else {
-            switch key {
-            case "\r": label += "↩"
-            case " ": label += "Space"
-            default: label += key.uppercased()
-            }
+            label += key.uppercased()
         }
         return label
+    }
+
+    /// Keys with a sign of their own, as menus show them.
+    private static let names: [(key: String, label: String)] = [
+        ("\r", "↩"), (" ", "Space"), ("\t", "⇥"), ("\u{1b}", "⎋"), ("\u{7f}", "⌫"),
+        (String(UnicodeScalar(UInt32(NSUpArrowFunctionKey))!), "↑"), (String(UnicodeScalar(UInt32(NSDownArrowFunctionKey))!), "↓"),
+        (String(UnicodeScalar(UInt32(NSLeftArrowFunctionKey))!), "←"), (String(UnicodeScalar(UInt32(NSRightArrowFunctionKey))!), "→"),
+        (String(UnicodeScalar(UInt32(NSHomeFunctionKey))!), "↖"), (String(UnicodeScalar(UInt32(NSEndFunctionKey))!), "↘"),
+        (String(UnicodeScalar(UInt32(NSPageUpFunctionKey))!), "⇞"), (String(UnicodeScalar(UInt32(NSPageDownFunctionKey))!), "⇟"),
+        (String(UnicodeScalar(UInt32(NSDeleteFunctionKey))!), "⌦"),
+    ]
+
+    /// The key and modifiers a label names, as `describe` writes it: "⌥⌘J", "F4", "⇧⌘]" (#74).
+    static func parse(_ label: String) -> (key: String, modifiers: NSEvent.ModifierFlags)? {
+        var modifiers: NSEvent.ModifierFlags = []
+        var rest = Substring(label.trimmingCharacters(in: .whitespaces))
+        let signs: [(Character, NSEvent.ModifierFlags)] = [("⌃", .control), ("⌥", .option), ("⇧", .shift), ("⌘", .command)]
+        while rest.count > 1, let first = rest.first, let flag = signs.first(where: { $0.0 == first })?.1 {
+            modifiers.insert(flag)
+            rest = rest.dropFirst()
+        }
+        let name = String(rest)
+        if let key = names.first(where: { $0.label == name })?.key { return (key, modifiers) }
+        if name.count > 1, name.first == "F", let n = Int(name.dropFirst()), (1...35).contains(n) { return (function(n), modifiers) }
+        guard name.count == 1 else { return nil }
+        return (name.lowercased(), modifiers)
+    }
+
+    /// The key a key press is, as the commands name keys: the character the key types with no modifier held
+    /// (so ⇧⌘] is "]" with ⇧), or the function key's own.
+    static func key(of event: NSEvent) -> String? {
+        if let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first, (0xF700...0xF8FF).contains(scalar.value) {
+            return String(scalar)
+        }
+        switch event.keyCode {
+        case 36, 76: return "\r"
+        case 48: return "\t"
+        case 49: return " "
+        case 51: return "\u{7f}"
+        case 53: return "\u{1b}"
+        default: break
+        }
+        guard let typed = event.characters(byApplyingModifiers: []), typed.count == 1 else { return nil }
+        return typed.lowercased()
     }
 }
 
 extension AppStore {
+    /// Every command, with the user's own shortcuts (#74) in place of the defaults.
+    var commands: [AppCommand] { Keymap.apply(settings.shortcuts, to: defaultCommands) }
+
     /// Shortcuts mirror Android Studio's default macOS keymap wherever an equivalent action exists.
-    var commands: [AppCommand] {
+    var defaultCommands: [AppCommand] {
         let viewer = self.viewer
         return [
             // File
@@ -225,7 +277,7 @@ extension AppStore {
                        key: "]", modifiers: [.command, .option]) { [weak self] in self?.selectProject(offset: 1) },
             AppCommand(id: "nav.prevProject", title: L("Previous Project", "上一个项目"), symbol: "chevron.up.square", group: .navigate,
                        key: "[", modifiers: [.command, .option]) { [weak self] in self?.selectProject(offset: -1) },
-            AppCommand(id: "help.keymap", title: L("Keymap Reference", "快捷键一览"), symbol: "keyboard", group: .navigate,
+            AppCommand(id: "help.keymap", title: L("Keymap…", "快捷键…"), symbol: "keyboard", group: .navigate,
                        key: "/", modifiers: .command, separatorBefore: true) { [weak self] in self?.present(.keymap) },
 
             // Git. Dif reads the repository and otherwise leaves it alone; these are the exceptions.

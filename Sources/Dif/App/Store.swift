@@ -34,6 +34,8 @@ final class AppStore {
     let finder = FindInPathModel()
     let terminals = TerminalManager()
     let gitGraph = GitGraphModel()
+    /// Waits for the keys of a command's new shortcut in the keymap (#74).
+    let shortcutRecorder = ShortcutRecorder()
     /// Where each project's branch sits in the sidebar, in window coordinates: ⌥⌘B opens the graph under it.
     @ObservationIgnored var branchLabelFrames: [UUID: CGRect] = [:]
 

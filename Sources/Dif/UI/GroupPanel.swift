@@ -70,7 +70,7 @@ struct GroupPanel: View {
     /// count, then its buttons.
     private func tabs(total: Int) -> some View {
         HStack(spacing: 4) {
-            TabButton(title: L("Changes", "变更"), count: total, shortcut: "⌘0", isSelected: true) { store.focusList() }
+            TabButton(title: L("Changes", "变更"), count: total, shortcut: store.shortcutLabel("view.changes"), isSelected: true) { store.focusList() }
             Text((folder as NSString).lastPathComponent)
                 .font(.ui(size: 11.5))
                 .foregroundStyle(Color.difText3)
@@ -79,12 +79,12 @@ struct GroupPanel: View {
                 .help(folder)
             Spacer(minLength: 0)
             let targets = store.groupSelectedFiles().map { ($0.project, $0.files.filter(AppStore.canRollback)) }.filter { !$0.1.isEmpty }
-            IconButton(symbol: "arrow.uturn.backward", help: L("Rollback… (⌥⌘Z)", "回滚… (⌥⌘Z)"), size: 11.5) {
+            IconButton(symbol: "arrow.uturn.backward", help: store.tip(L("Rollback…", "回滚…"), "git.rollback"), size: 11.5) {
                 store.rollbackInGroup(store.groupSelectedFiles())
             }
             .disabled(targets.isEmpty)
             .opacity(targets.isEmpty ? 0.35 : 1)
-            IconButton(symbol: "arrow.clockwise", help: L("Refresh (⌘R)", "刷新 (⌘R)"), size: 11.5) { store.refreshGroup(folder) }
+            IconButton(symbol: "arrow.clockwise", help: store.tip(L("Refresh", "刷新"), "git.refresh"), size: 11.5) { store.refreshGroup(folder) }
             IconButton(symbol: store.settings.flatList ? "list.bullet" : "list.bullet.indent",
                        help: L("Toggle Tree / Flat List", "切换 目录树 / 平铺列表"), size: 12) {
                 store.settings.flatList.toggle()

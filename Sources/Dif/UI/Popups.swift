@@ -692,13 +692,16 @@ private struct OutlineRow: View {
 
 struct KeymapView: View {
     @Environment(AppStore.self) private var store
+    /// Waits for the keys of the line clicked (#74).
+    private var recorder: ShortcutRecorder { store.shortcutRecorder }
 
     var body: some View {
         let commands = store.commands
+        let changed = store.settings.shortcuts.count
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("Keymap", "快捷键")).font(.ui(size: 15, weight: .semibold)).foregroundStyle(Color.difText)
-                Text(L("Aligned with Android Studio's macOS keymap", "与 Android Studio 的 macOS 键位保持一致"))
+                Text(L("Click a line to change its keys", "点一行修改它的快捷键"))
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                 Spacer()
@@ -718,17 +721,51 @@ struct KeymapView: View {
                 }
                 .padding(20)
             }
-            .frame(maxHeight: 620)
+            .frame(maxHeight: 560)
+            Rectangle().fill(Color.difHairline).frame(height: 1)
+            // Import, export and every default back; while keys are awaited, what they do.
+            HStack(spacing: 8) {
+                Group {
+                    if recorder.commandID != nil {
+                        Text(L("Press the new keys · Esc keeps the old ones · ⌫ removes them", "按下新的快捷键 · Esc 取消 · ⌫ 移除"))
+                            .foregroundStyle(Color.difAccent)
+                    } else if changed > 0 {
+                        Text(L("\(changed) changed · the rest follow the IDE's macOS keymap", "已改 \(changed) 个 · 其余与 IDE 的 macOS 键位一致"))
+                            .foregroundStyle(Color.difText3)
+                    } else {
+                        Text(L("Aligned with the IDE's macOS keymap", "与 IDE 的 macOS 键位保持一致")).foregroundStyle(Color.difText3)
+                    }
+                }
+                .font(.ui(size: 11.5))
+                .lineLimit(1)
+                Spacer()
+                BannerButton(title: L("Import…", "导入…"), prominent: false) { store.presentImportShortcuts() }
+                BannerButton(title: L("Export…", "导出…"), prominent: false) { store.presentExportShortcuts() }
+                    .disabled(changed == 0)
+                    .opacity(changed == 0 ? 0.5 : 1)
+                BannerButton(title: L("Reset All", "全部恢复默认"), prominent: false) { store.resetAllShortcuts() }
+                    .disabled(changed == 0)
+                    .opacity(changed == 0 ? 0.5 : 1)
+            }
+            .padding(.horizontal, 20)
+            .frame(height: UI.s(44))
         }
+        .onDisappear { recorder.stop() }
     }
 
     private func column(_ commands: [AppCommand], groups: [AppCommand.Group]) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(groups, id: \.self) { group in
-                VStack(alignment: .leading, spacing: 7) {
-                    SectionLabel(text: group.title)
-                    ForEach(commands.filter { $0.group == group && !$0.shortcut.isEmpty }) { command in
-                        shortcutRow(command.title.replacingOccurrences(of: "…", with: ""), command.shortcut)
+                VStack(alignment: .leading, spacing: 1) {
+                    SectionLabel(text: group.title).padding(.bottom, 6)
+                    ForEach(commands.filter { $0.group == group }) { command in
+                        KeymapRow(title: command.title.replacingOccurrences(of: "…", with: ""), keys: command.shortcut,
+                                  editable: !command.isFixed, changed: store.shortcutChanged(command.id),
+                                  recording: recorder.commandID == command.id,
+                                  onTap: {
+                                      if recorder.commandID == command.id { recorder.stop() } else { recorder.start(command.id, in: store) }
+                                  },
+                                  onReset: { store.resetShortcut(command.id) })
                     }
                 }
             }
@@ -737,27 +774,68 @@ struct KeymapView: View {
     }
 
     private var extras: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            SectionLabel(text: L("In the viewer", "查看器内"))
-            shortcutRow(L("Next / Previous Change", "下一处 / 上一处变更"), "⌃⌥⇧↓ / ⌃⌥⇧↑")
-            shortcutRow(L("Find in File", "在文件中查找"), "⌘F")
-            shortcutRow(L("Next / Previous Occurrence", "下一个 / 上一个匹配"), "⌘G / ⇧⌘G")
-            shortcutRow(L("Top / Bottom of File", "文件开头 / 末尾"), "⌘↑ / ⌘↓")
-            shortcutRow(L("Back to the File List", "回到文件列表"), "Esc")
-            shortcutRow(L("Zoom Text", "缩放文字"), L("Pinch", "双指捏合"))
+        VStack(alignment: .leading, spacing: 1) {
+            SectionLabel(text: L("In the viewer", "查看器内")).padding(.bottom, 6)
+            fixed(L("Next / Previous Change", "下一处 / 上一处变更"), "⌃⌥⇧↓ / ⌃⌥⇧↑")
+            fixed(L("Find in File", "在文件中查找"), "⌘F")
+            fixed(L("Next / Previous Occurrence", "下一个 / 上一个匹配"), "⌘G / ⇧⌘G")
+            fixed(L("Top / Bottom of File", "文件开头 / 末尾"), "⌘↑ / ⌘↓")
+            fixed(L("Back to the File List", "回到文件列表"), "Esc")
+            fixed(L("Zoom Text", "缩放文字"), L("Pinch", "双指捏合"))
             if AppEnvironment.hasTerminal {
-                shortcutRow(L("Close Terminal (when focused)", "关闭终端（聚焦时）"), "⌘W")
-                shortcutRow(L("Next / Previous Terminal (when focused)", "下一个 / 上一个终端（聚焦时）"), "⇧⌘] / ⇧⌘[")
+                fixed(L("Close Terminal (when focused)", "关闭终端（聚焦时）"), "⌘W")
+                fixed(L("Next / Previous Terminal (when focused)", "下一个 / 上一个终端（聚焦时）"), "⇧⌘] / ⇧⌘[")
             }
         }
     }
 
-    private func shortcutRow(_ title: String, _ shortcut: String) -> some View {
-        HStack {
-            Text(title).font(.ui(size: 12.5)).foregroundStyle(Color.difText2).lineLimit(1)
+    private func fixed(_ title: String, _ keys: String) -> some View {
+        KeymapRow(title: title, keys: keys, editable: false, changed: false, recording: false, onTap: {}, onReset: {})
+    }
+}
+
+/// A line of the keymap: a command and its keys, which a click lets the user change (#74) unless they are fixed.
+private struct KeymapRow: View {
+    var title: String
+    var keys: String
+    var editable: Bool
+    var changed: Bool
+    var recording: Bool
+    var onTap: () -> Void
+    var onReset: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.ui(size: 12.5, weight: changed ? .medium : .regular))
+                .foregroundStyle(changed ? Color.difText : Color.difText2)
+                .lineLimit(1)
             Spacer(minLength: 12)
-            KeyCaps(shortcut: shortcut)
+            if changed && !recording {
+                IconButton(symbol: "arrow.uturn.backward", help: L("Back to the default", "恢复默认"), size: 10.5, action: onReset)
+            }
+            if recording {
+                Text(L("Press keys…", "按下快捷键…"))
+                    .font(.ui(size: 11, weight: .medium))
+                    .foregroundStyle(Color.difAccent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(Color.difAccent, lineWidth: 1))
+            } else if !keys.isEmpty {
+                KeyCaps(shortcut: keys)
+            } else if hovering && editable {
+                Text(L("Click to set", "点击设置")).font(.ui(size: 11.5)).foregroundStyle(Color.difText3)
+            }
         }
+        .padding(.horizontal, 6)
+        .frame(height: UI.s(24))
+        .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+            .fill(recording ? Color.difSelection : (hovering && editable ? Color.difText.opacity(0.07) : .clear)))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { if editable { onTap() } }
+        .padding(.horizontal, -6)
     }
 }
 
@@ -907,6 +985,17 @@ struct SettingsView: View {
             row(L("Color scheme", "配色方案")) { schemePicker(settings.scheme) }
             row(L("Layout", "布局")) {
                 LayoutChoices()
+            }
+            // Any command's keys, changed in the keymap (#74).
+            row(L("Keymap", "快捷键")) {
+                HStack(spacing: 10) {
+                    if !settings.shortcuts.isEmpty {
+                        Text(L("\(settings.shortcuts.count) changed", "已改 \(settings.shortcuts.count) 个"))
+                            .font(.ui(size: 11.5))
+                            .foregroundStyle(Color.difText3)
+                    }
+                    BannerButton(title: L("Customize…", "自定义…"), prominent: false) { store.present(.keymap) }
+                }
             }
         }
         .padding(20)
@@ -1063,7 +1152,7 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if AppEnvironment.canOpenEditors {
-                row(L("External editor (F4)", "外部编辑器（F4）")) { editorPicker(settings.editor) }
+                row({ let keys = store.shortcutLabel("file.openInEditor"); return keys.isEmpty ? L("External editor", "外部编辑器") : L("External editor (\(keys))", "外部编辑器（\(keys)）") }()) { editorPicker(settings.editor) }
             }
             if AppEnvironment.canRunAI {
                 VStack(alignment: .trailing, spacing: 6) {

@@ -19,6 +19,7 @@ pub mod group_changes;
 pub mod history_actions;
 pub mod history_edit_actions;
 pub mod jobs;
+pub mod keymap;
 pub mod launch;
 pub mod layout_actions;
 pub mod partial;
@@ -333,6 +334,10 @@ pub struct App {
     pub pending_clipboard: Option<ClipboardCommand>,
     /// The keymap reference's filter.
     pub keymap_filter: crate::text_field::TextField,
+    /// The command whose new shortcut the keymap is waiting for (#74).
+    pub keymap_recording: Option<&'static str>,
+    /// Each command's keys as tooltips show them, for the user's shortcuts they were worked out for.
+    pub keymap_labels: std::cell::RefCell<Option<keymap::Labels>>,
     /// The user agreed to quit and lose what could not be saved.
     pub quit_confirmed: bool,
     /// Quitting waits for the writes to other computers still on their way (#13), until then at the latest.
@@ -445,6 +450,8 @@ impl App {
             last_shift: None,
             pending_clipboard: None,
             keymap_filter: Default::default(),
+            keymap_recording: None,
+            keymap_labels: Default::default(),
             quit_confirmed: false,
             quit_after_remote_writes: None,
             waited_for_remote_writes: false,
@@ -2234,6 +2241,7 @@ impl App {
         }
         let unanswered = if self.popup == Some(Popup::Dialog) { self.dialog.take() } else { None };
         self.dialog = None;
+        self.keymap_recording = None;
         self.popup = None;
         if restore_focus {
             match self.focus_before_popup {

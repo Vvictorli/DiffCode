@@ -3,7 +3,8 @@
 
 use super::components::{self, ViewState};
 use super::{dialog, git_graph};
-use crate::app::commands::{commands, Group};
+use crate::app::commands::{commands, Group, Shortcut};
+use crate::app::keymap;
 use crate::app::search::{QuickItem, QuickOpenMode};
 use crate::app::settings::{Appearance, Language, SettingsSection};
 use crate::app::{ids, App, MenuItem, Popup};
@@ -13,12 +14,12 @@ use crate::core::lf;
 use crate::core::util::{file_name, relative_text};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
-use crate::input::{Key, Modifiers};
+use crate::input::{Event, Key, Modifiers};
 use crate::paint::{ColorRun, Overflow, TextRequest, TextStyle, Weight};
 use crate::platform::Platform;
 use crate::text_field::{FieldOutcome, TextField};
 use crate::ui::{layer, Align, Id, Ui};
-use crate::widgets::{icon_button, scroll_area};
+use crate::widgets::{self, icon_button, scroll_area, ButtonKind};
 
 pub fn popups(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform) {
     let Some(popup) = app.popup else { return };
@@ -791,8 +792,54 @@ fn outline(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect) 
 
 // MARK: - Keymap
 
+/// A line of the keymap: a command and its keys, which a click lets the user change (#74) unless it is fixed.
+struct KeyRow {
+    name: String,
+    keys: String,
+    /// The command, when its keys can be changed.
+    id: Option<&'static str>,
+    changed: bool,
+}
+
+/// The keys pressed while the keymap waits for a command's new shortcut (#74): Esc stops, Backspace takes the
+/// shortcut away, anything else becomes it unless it is a key DiffCode can't give away.
+fn record_shortcut(app: &mut App, ui: &mut Ui) {
+    let Some(id) = app.keymap_recording else { return };
+    match ui.event.clone() {
+        // A click anywhere stops it; a click on a row starts it again there.
+        Some(Event::MouseDown { .. }) => app.keymap_recording = None,
+        Some(Event::Text(_)) | Some(Event::Preedit { .. }) => ui.consume(),
+        Some(Event::Key { key, mods, .. }) if key != Key::Shift => {
+            ui.consume();
+            let key = match key {
+                Key::Char(c) => Key::Char(c.to_ascii_lowercase()),
+                other => other,
+            };
+            match (key, mods.none()) {
+                (Key::Escape, true) => app.keymap_recording = None,
+                (Key::Backspace | Key::Delete, true) => {
+                    app.keymap_recording = None;
+                    app.set_shortcut(id, None);
+                }
+                _ => {
+                    let shortcut = Shortcut { key, mods };
+                    match keymap::refusal(shortcut) {
+                        Some(why) => app.show_toast(why),
+                        None => {
+                            app.keymap_recording = None;
+                            app.set_shortcut(id, Some(shortcut));
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn keymap(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, room: Rect) {
     let t = ui.theme;
+    record_shortcut(app, ui);
     let h = t.s(668.0).min(room.h);
     let rect = Rect::new(room.x, room.y, room.w, h).snapped(ui.painter.scale());
     panel(ui, rect);
@@ -802,7 +849,7 @@ fn keymap(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Pla
     let tf = t.font_w(15.0, Weight::Semibold);
     let tw = ui.text_width(&title, tf).ceil();
     ui.label_with(Rect::new(header.x + t.s(20.0), header.y, tw + 1.0, header.h), &title, tf, t.text, Align::Left, Overflow::Clip);
-    let sub = l("Aligned with the IDE's Windows keymap", "与 IDE 的 Windows 键位保持一致");
+    let sub = l("Click a line to change its keys", "点一行修改它的快捷键");
     let esc_w = components::key_caps_width(ui, "Esc", 11.0);
     components::key_caps(ui, header.right() - t.s(20.0) - esc_w, cy, "Esc", 11.0);
     // A filter, for finding a key quickly.
@@ -824,30 +871,61 @@ fn keymap(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Pla
     }
     ui.hline(rect.x, header.bottom(), rect.w, t.hairline);
 
+    // Import, export and every default back, along the bottom; while keys are awaited, what they do.
+    let footer = Rect::new(rect.x, rect.bottom() - t.s(48.0), rect.w, t.s(48.0));
+    ui.hline(rect.x, footer.y, rect.w, t.hairline);
+    let changed = app.settings.shortcuts.len();
+    let note = if app.keymap_recording.is_some() {
+        l("Press the new keys · Esc keeps the old ones · Backspace removes them", "按下新的快捷键 · Esc 取消 · Backspace 移除")
+    } else if changed > 0 {
+        lf!("{changed} changed · the rest follow the IDE's Windows keymap", "已改 {changed} 个 · 其余与 IDE 的 Windows 键位一致")
+    } else {
+        l("Aligned with the IDE's Windows keymap", "与 IDE 的 Windows 键位保持一致")
+    };
+    let mut bx = footer.right() - t.s(20.0);
+    let mut clicked = None;
+    for (i, label) in [l("Reset All", "全部恢复默认"), l("Export…", "导出…"), l("Import…", "导入…")].iter().enumerate() {
+        let bw = widgets::button_width(ui, label);
+        bx -= bw;
+        let enabled = i == 2 || changed > 0;
+        let b = Rect::new(bx, footer.center().y - t.s(13.0), bw, t.s(26.0));
+        if widgets::button(ui, Id::new("keymap-footer").with(i), b, label, ButtonKind::Secondary, enabled).clicked {
+            clicked = Some(i);
+        }
+        bx -= t.s(8.0);
+    }
+    let note_color = if app.keymap_recording.is_some() { t.accent } else { t.text3 };
+    ui.label(Rect::new(footer.x + t.s(20.0), footer.y, (bx - footer.x - t.s(28.0)).max(0.0), footer.h), &note, t.font(11.5), note_color);
+    match clicked {
+        Some(0) => app.reset_all_shortcuts(),
+        Some(1) => app.present_export_shortcuts(),
+        Some(2) => app.present_import_shortcuts(),
+        _ => {}
+    }
+
     let filter = app.keymap_filter.text.trim().to_lowercase();
     let list = commands(app);
     let has_terminal = app.has_terminal();
-    let rows_for = |group: Group| -> Vec<(String, String)> {
-        list.iter()
-            .filter(|c| c.group == group)
-            .map(|c| (c.title.replace('…', ""), c.shortcut_label()))
-            .filter(|(_, s)| !s.is_empty())
-            .collect()
+    let row_of = |c: &crate::app::commands::Command| KeyRow {
+        name: c.title.replace('…', ""),
+        keys: c.shortcut_label(),
+        id: (!c.fixed()).then_some(c.id),
+        changed: app.shortcut_changed(c.id),
     };
+    let rows_for = |group: Group| -> Vec<KeyRow> { list.iter().filter(|c| c.group == group).map(row_of).collect() };
+    let fixed = |name: String, keys: &str| KeyRow { name, keys: keys.to_string(), id: None, changed: false };
     let extras = vec![
-        (l("Find in File", "在文件中查找"), "Ctrl+F".to_string()),
-        (l("Next / Previous Occurrence", "下一个 / 上一个匹配"), "F3 / Shift+F3".to_string()),
-        (l("Top / Bottom of File", "文件开头 / 末尾"), "Ctrl+Home / Ctrl+End".to_string()),
-        (l("Delete Line", "删除行"), "Ctrl+Y".to_string()),
-        (l("Redo", "重做"), "Ctrl+Shift+Z".to_string()),
-        (l("Back to the File List", "回到文件列表"), "Esc".to_string()),
-        (l("Zoom Text", "缩放文字"), "Ctrl+Wheel".to_string()),
+        fixed(l("Top / Bottom of File", "文件开头 / 末尾"), "Ctrl+Home / Ctrl+End"),
+        fixed(l("Delete Line", "删除行"), "Ctrl+Y"),
+        fixed(l("Redo", "重做"), "Ctrl+Shift+Z"),
+        fixed(l("Back to the File List", "回到文件列表"), "Esc"),
+        fixed(l("Zoom Text", "缩放文字"), "Ctrl+Wheel"),
     ];
-    let mut left: Vec<(String, Vec<(String, String)>)> = vec![(Group::Navigate.title(), rows_for(Group::Navigate))];
+    let mut left: Vec<(String, Vec<KeyRow>)> = vec![(Group::Navigate.title(), rows_for(Group::Navigate))];
     if has_terminal {
         let mut rows = rows_for(Group::Terminal);
-        rows.push((l("Next / Previous Terminal (when focused)", "下一个 / 上一个终端（聚焦时）"), "Alt+→ / Alt+←".to_string()));
-        rows.push((l("Copy / Paste in Terminal", "终端内复制 / 粘贴"), "Ctrl+Shift+C / V".to_string()));
+        rows.push(fixed(l("Next / Previous Terminal (when focused)", "下一个 / 上一个终端（聚焦时）"), "Alt+→ / Alt+←"));
+        rows.push(fixed(l("Copy / Paste in Terminal", "终端内复制 / 粘贴"), "Ctrl+Shift+C / V"));
         left.push((Group::Terminal.title(), rows));
     }
     let right = vec![
@@ -856,14 +934,14 @@ fn keymap(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Pla
         (Group::File.title(), rows_for(Group::File)),
         (l("In the viewer", "查看器内"), extras),
     ];
-    let keep = |sections: Vec<(String, Vec<(String, String)>)>| -> Vec<(String, Vec<(String, String)>)> {
+    let keep = |sections: Vec<(String, Vec<KeyRow>)>| -> Vec<(String, Vec<KeyRow>)> {
         sections
             .into_iter()
             .map(|(title, rows)| {
-                let rows: Vec<(String, String)> = if filter.is_empty() {
+                let rows: Vec<KeyRow> = if filter.is_empty() {
                     rows
                 } else {
-                    rows.into_iter().filter(|(a, b)| a.to_lowercase().contains(&filter) || b.to_lowercase().contains(&filter)).collect()
+                    rows.into_iter().filter(|r| r.name.to_lowercase().contains(&filter) || r.keys.to_lowercase().contains(&filter)).collect()
                 };
                 (title, rows)
             })
@@ -875,16 +953,19 @@ fn keymap(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Pla
     let row_h = t.s(25.0);
     let label_h = t.s(22.0);
     let section_gap = t.s(18.0);
-    let height_of = |sections: &[(String, Vec<(String, String)>)]| -> f32 {
+    let height_of = |sections: &[(String, Vec<KeyRow>)]| -> f32 {
         sections.iter().map(|(_, rows)| label_h + rows.len() as f32 * row_h + section_gap).sum::<f32>()
     };
-    let body = Rect::new(rect.x, header.bottom() + 1.0, rect.w, rect.h - header.h - 1.0);
+    let body = Rect::new(rect.x, header.bottom() + 1.0, rect.w, (footer.y - header.bottom() - 1.0).max(0.0));
     let pad = t.s(20.0);
     let content = height_of(&left).max(height_of(&right)) + pad * 2.0;
     let scroll = vs.scroll(Id::new("keymap-scroll"));
     scroll_area(ui, Id::new("keymap-scroll"), body, content, scroll);
     let offset = scroll.offset;
     let col_w = (body.w - pad * 2.0 - t.s(28.0)) / 2.0;
+    let recording = app.keymap_recording;
+    let mut start = None;
+    let mut reset = None;
     ui.clipped(body, |ui| {
         for (c, sections) in [left, right].into_iter().enumerate() {
             let x = body.x + pad + c as f32 * (col_w + t.s(28.0));
@@ -892,16 +973,60 @@ fn keymap(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Pla
             for (title, rows) in sections {
                 components::section_label(ui, x, y + label_h / 2.0, col_w, &title);
                 y += label_h;
-                for (name, keys) in rows {
-                    let kw = components::key_caps_width(ui, &keys, 11.0);
-                    components::key_caps(ui, x + col_w - kw, y + row_h / 2.0, &keys, 11.0);
-                    ui.label(Rect::new(x, y, (col_w - kw - t.s(12.0)).max(0.0), row_h), &name, t.font(12.5), t.text2);
+                for row in rows {
+                    let line = Rect::new(x - t.s(6.0), y, col_w + t.s(12.0), row_h);
+                    let hit = row.id.map(|id| ui.interact(Id::new("keymap-row").with(id), line));
+                    let hovered = hit.as_ref().is_some_and(|h| h.hovered);
+                    let waiting = row.id.is_some() && row.id == recording;
+                    if waiting {
+                        ui.round(line, t.s(5.0), t.selection);
+                    } else if hovered {
+                        ui.round(line, t.s(5.0), t.hover);
+                    }
+                    let cyr = y + row_h / 2.0;
+                    let mut right = x + col_w;
+                    if waiting {
+                        let text = l("Press keys…", "按下快捷键…");
+                        let f = t.font_w(11.0, Weight::Medium);
+                        let w = ui.text_width(&text, f).ceil() + t.s(14.0);
+                        let pill = Rect::new(right - w, cyr - t.s(10.0), w, t.s(20.0));
+                        ui.painter.stroke_round_rect(pill.inset(0.5), t.s(4.0), 1.0, t.accent);
+                        ui.label_with(pill, &text, f, t.accent, Align::Center, Overflow::Clip);
+                        right = pill.x;
+                    } else if !row.keys.is_empty() {
+                        let kw = components::key_caps_width(ui, &row.keys, 11.0);
+                        components::key_caps(ui, right - kw, cyr, &row.keys, 11.0);
+                        right -= kw;
+                    } else if hovered {
+                        let text = l("Click to set", "点击设置");
+                        let w = ui.text_width(&text, t.font(11.5)).ceil();
+                        ui.label_with(Rect::new(right - w, y, w + 1.0, row_h), &text, t.font(11.5), t.text3, Align::Left, Overflow::Clip);
+                        right -= w;
+                    }
+                    // A changed one goes back to its default with the arrow beside its keys.
+                    if let (true, Some(id)) = (row.changed && !waiting, row.id) {
+                        let b = Rect::new(right - t.s(26.0), cyr - t.s(10.0), t.s(20.0), t.s(20.0));
+                        if icon_button(ui, Id::new("keymap-reset").with(id), b, Icon::ArrowUndo, &l("Back to the default", "恢复默认"), true, false).clicked {
+                            reset = Some(id);
+                        }
+                        right = b.x;
+                    }
+                    let (color, weight) = if row.changed { (t.text, Weight::Medium) } else { (t.text2, Weight::Regular) };
+                    ui.label_with(Rect::new(x, y, (right - x - t.s(12.0)).max(0.0), row_h), &row.name, t.font_w(12.5, weight), color, Align::Left, Overflow::Ellipsis);
+                    if hit.is_some_and(|h| h.clicked) && reset.is_none() {
+                        start = row.id;
+                    }
                     y += row_h;
                 }
                 y += section_gap;
             }
         }
     });
+    if let Some(id) = reset {
+        app.reset_shortcut(id);
+    } else if let Some(id) = start {
+        app.keymap_recording = if recording == Some(id) { None } else { Some(id) };
+    }
     if left_empty(&filter, content, pad) {
         ui.label_with(body, &l("No shortcut matches", "没有匹配的快捷键"), t.font(12.5), t.text3, Align::Center, Overflow::Ellipsis);
     }
@@ -1034,6 +1159,22 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
 
                 let r = row(ui, &mut y, &l("Layout", "布局"));
                 super::layout_switches::settings_choices(app, ui, r.right(), r.center().y);
+
+                // Any command's keys, changed in the keymap (#74).
+                let r = row(ui, &mut y, &l("Keymap", "快捷键"));
+                let changed = app.settings.shortcuts.len();
+                let label = l("Customize…", "自定义…");
+                let bw = widgets::button_width(ui, &label);
+                let b = Rect::new(r.right() - bw, r.center().y - t.s(13.0), bw, t.s(26.0));
+                if widgets::button(ui, Id::new("set-keymap"), b, &label, ButtonKind::Secondary, true).clicked {
+                    app.present(Popup::Keymap);
+                    return;
+                }
+                if changed > 0 {
+                    let note = lf!("{changed} changed", "已改 {changed} 个");
+                    let nw = ui.text_width(&note, t.font(11.5)).ceil();
+                    ui.label_with(Rect::new(b.x - t.s(10.0) - nw, r.y, nw + 1.0, r.h), &note, t.font(11.5), t.text3, Align::Left, Overflow::Clip);
+                }
                 if updates {
                     let r = row(ui, &mut y, &l("Check for updates", "检查更新"));
                     let titles = vec![l("Automatically", "自动"), l("Manually", "手动")];
@@ -1235,7 +1376,8 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
                 y += t.s(28.0);
 
-                let r = row(ui, &mut y, &l("External editor (F4)", "外部编辑器（F4）"));
+                let editor_keys = app.shortcut_label("file.openInEditor");
+                let r = row(ui, &mut y, &if editor_keys.is_empty() { l("External editor", "外部编辑器") } else { lf!("External editor ({editor_keys})", "外部编辑器（{editor_keys}）") });
                 let title = app.settings.editor.as_ref().map_or_else(|| l("Not set", "未设置"), |e| e.name.clone());
                 if let Some(at) = dropdown_button(ui, Id::new("set-editor"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
                     // The installed editors are looked for only now, on a thread of their own.
@@ -1285,7 +1427,7 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
     let t = ui.theme;
     let (rows, notes, extra) = match section {
         // Restart Now under the language, and the version with Check Now under the updates.
-        SettingsSection::General => (4 + usize::from(updates), 0, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
+        SettingsSection::General => (5 + usize::from(updates), 0, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
         SettingsSection::Fonts => (if app.has_terminal() { 5 } else { 3 }, 0, 0.0),
         // The web pictures' line.
         SettingsSection::Viewer => (5, 1, 0.0),

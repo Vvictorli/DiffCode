@@ -71,7 +71,7 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 
 **Everything else**
 - Dark, light or system appearance, in DiffCode's own colors, Solarized, Dracula or [a theme of your own](themes/README.md): export one, change the colors, import it. English or Simplified Chinese interface. Your choice of font for code and for the terminal (say, the Nerd Font your prompt draws its icons with), and separate font sizes for code, interface and terminal.
-- A shortcut for everything. Press `⌘/` in the app to see them all.
+- A shortcut for everything. Press `⌘/` in the app to see them all; click one to change it to your own, and carry them to another computer in a file.
 
 ## Screenshots
 

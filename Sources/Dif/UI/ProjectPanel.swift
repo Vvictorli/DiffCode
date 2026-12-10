@@ -43,16 +43,16 @@ struct ProjectPanel: View {
     private func tabRow(buttons: RowButtons) -> some View {
         HStack(spacing: 4) {
             TabButton(title: L("Changes", "变更"), count: project.comparison != nil ? project.compareChanges.count : project.changedFiles.count,
-                      shortcut: "⌘0", isSelected: project.tab == .changes) {
+                      shortcut: store.shortcutLabel("view.changes"), isSelected: project.tab == .changes) {
                 store.setTab(.changes)
             }
-            TabButton(title: L("Log", "历史"), count: nil, shortcut: "⌘9", isSelected: project.tab == .log) {
+            TabButton(title: L("Log", "历史"), count: nil, shortcut: store.shortcutLabel("view.log"), isSelected: project.tab == .log) {
                 store.setTab(.log)
             }
             Spacer(minLength: 0)
             if buttons == .all, project.tab == .changes, project.comparison == nil {
                 let targets = store.selectedChanges(in: project).filter(AppStore.canRollback)
-                IconButton(symbol: "arrow.uturn.backward", help: L("Rollback… (⌥⌘Z)", "回滚… (⌥⌘Z)"), size: 11.5) {
+                IconButton(symbol: "arrow.uturn.backward", help: store.tip(L("Rollback…", "回滚…"), "git.rollback"), size: 11.5) {
                     store.rollback(targets, in: project)
                 }
                 .disabled(targets.isEmpty)
@@ -61,7 +61,7 @@ struct ProjectPanel: View {
             if buttons != .none {
                 // The spinner takes the button's place, so nothing shifts while a refresh runs.
                 ZStack {
-                    IconButton(symbol: "arrow.clockwise", help: L("Refresh (⌘R)", "刷新 (⌘R)"), size: 11.5) { store.refreshCurrent() }
+                    IconButton(symbol: "arrow.clockwise", help: store.tip(L("Refresh", "刷新"), "git.refresh"), size: 11.5) { store.refreshCurrent() }
                         .opacity(project.isRefreshing ? 0 : 1)
                     if project.isRefreshing {
                         ProgressView().controlSize(.small).scaleEffect(0.6).allowsHitTesting(false)
@@ -117,7 +117,7 @@ struct TabButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("\(title) (\(shortcut))")
+        .help(shortcut.isEmpty ? title : "\(title) (\(shortcut))")
     }
 }
 
@@ -151,7 +151,7 @@ struct ChangesList: View {
             } else if project.changes.isEmpty {
                 if project.hasLoaded {
                     EmptyListState(symbol: "checkmark.seal", title: L("Working tree clean", "工作区很干净"),
-                                   detail: L("Nothing to compare. Press ⌘9 to browse history.", "没有改动。按 ⌘9 查看提交历史。"))
+                                   detail: { let keys = store.shortcutLabel("view.log"); return keys.isEmpty ? L("Nothing to compare.", "没有改动。") : L("Nothing to compare. Press \(keys) to browse history.", "没有改动。按 \(keys) 查看提交历史。") }())
                 } else {
                     Spacer()
                 }

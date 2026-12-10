@@ -50,7 +50,7 @@ pub fn button(app: &mut App, ui: &mut Ui, right: f32, cy: f32, terminal: bool) -
     if terminal_button(app, terminal) {
         let r = Rect::new(right - size.w, cy - size.h / 2.0, size.w, size.h);
         let visible = app.terminals.visible;
-        let tip = if visible { l("Hide Terminal (Alt+F12)", "隐藏终端 (Alt+F12)") } else { l("Show Terminal (Alt+F12)", "显示终端 (Alt+F12)") };
+        let tip = if visible { app.tip(l("Hide Terminal", "隐藏终端"), "view.terminal") } else { app.tip(l("Show Terminal", "显示终端"), "view.terminal") };
         if icon_button(ui, Id::new("terminal-toggle"), r, Icon::WindowConsole, &tip, true, visible).clicked {
             app.toggle_terminal();
         }
@@ -100,8 +100,8 @@ fn region_tip(app: &App, region: Region, on: bool) -> String {
         (Region::List, false) => l("Show Changes", "显示变更列表"),
         (Region::Viewer, true) => l("Hide Diff", "隐藏 diff"),
         (Region::Viewer, false) => l("Show Diff", "显示 diff"),
-        (Region::Terminal, true) => l("Hide Terminal (Alt+F12)", "隐藏终端 (Alt+F12)"),
-        (Region::Terminal, false) => l("Show Terminal (Alt+F12)", "显示终端 (Alt+F12)"),
+        (Region::Terminal, true) => app.tip(l("Hide Terminal", "隐藏终端"), "view.terminal"),
+        (Region::Terminal, false) => app.tip(l("Show Terminal", "显示终端"), "view.terminal"),
     };
     let key = alone_key();
     what + &l(&format!(" · {key}-click: this alone"), &format!(" · {key}+单击：只显示这一块"))
@@ -267,7 +267,7 @@ pub fn picker(app: &mut App, ui: &mut Ui) {
         let on = shown == [Region::Viewer];
         let cw = chip_width(ui, &only, on);
         let r = Rect::new(title.right() - cw, title.center().y - chip_h / 2.0, cw, chip_h);
-        let tip = l("Diff Only (Ctrl+Shift+F12) · again to put the rest back", "只看 diff (Ctrl+Shift+F12) · 再按一次恢复");
+        let tip = app.tip(l("Diff Only", "只看 diff"), "view.maximize") + &l(" · again to put the rest back", " · 再按一次恢复");
         if chip(ui, Id::new("picker-diff-only"), r, preset, &[Region::Viewer], &[Region::Viewer], None, &only, &tip, on).clicked {
             alone = true;
         }

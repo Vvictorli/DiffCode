@@ -262,7 +262,7 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     }
     if has_request && essential(right, 1.0) {
         let find = app.viewer.find_visible;
-        if icon_button(ui, Id::new("viewer-find"), next(&mut right), Icon::Search, &l("Find in File (Ctrl+F)", "在文件中查找 (Ctrl+F)"), is_text, find).clicked {
+        if icon_button(ui, Id::new("viewer-find"), next(&mut right), Icon::Search, &app.tip(l("Find in File", "在文件中查找"), "nav.find"), is_text, find).clicked {
             if find {
                 app.viewer.hide_find();
             } else {
@@ -302,10 +302,10 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
         }
         let step_buttons = |app: &mut App, ui: &mut Ui, right: &mut f32| {
             divider(ui, right);
-            if icon_button(ui, Id::new("viewer-next"), next(right), Icon::ArrowDown, &l("Next Difference (F7)", "下一处差异 (F7)"), true, false).clicked {
+            if icon_button(ui, Id::new("viewer-next"), next(right), Icon::ArrowDown, &app.tip(l("Next Difference", "下一处差异"), "nav.nextDiff"), true, false).clicked {
                 app.viewer.step_difference(1);
             }
-            if icon_button(ui, Id::new("viewer-prev"), next(right), Icon::ArrowUp, &l("Previous Difference (Shift+F7)", "上一处差异 (Shift+F7)"), true, false).clicked {
+            if icon_button(ui, Id::new("viewer-prev"), next(right), Icon::ArrowUp, &app.tip(l("Previous Difference", "上一处差异"), "nav.prevDiff"), true, false).clicked {
                 app.viewer.step_difference(-1);
             }
         };
@@ -315,14 +315,14 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
         if is_diff && shows_code && fits(right, 3.0) {
             divider(ui, &mut right);
             let ws = app.settings.ignore_whitespace;
-            if icon_button(ui, Id::new("viewer-ws"), next(&mut right), Icon::TextWholeWord, &l("Ignore Whitespace (Ctrl+Alt+W)", "忽略空白差异 (Ctrl+Alt+W)"), true, ws).clicked {
+            if icon_button(ui, Id::new("viewer-ws"), next(&mut right), Icon::TextWholeWord, &app.tip(l("Ignore Whitespace", "忽略空白差异"), "view.whitespace"), true, ws).clicked {
                 app.toggle_whitespace();
             }
             let unified = app.settings.unified;
-            if icon_button(ui, Id::new("viewer-unified"), next(&mut right), Icon::SplitHorizontal, &l("Unified (Ctrl+Alt+V)", "合并视图 (Ctrl+Alt+V)"), true, unified).clicked && !unified {
+            if icon_button(ui, Id::new("viewer-unified"), next(&mut right), Icon::SplitHorizontal, &app.tip(l("Unified", "合并视图"), "view.unified"), true, unified).clicked && !unified {
                 app.toggle_unified();
             }
-            if icon_button(ui, Id::new("viewer-split"), next(&mut right), Icon::SplitVertical, &l("Side-by-Side (Ctrl+Alt+V)", "并排视图 (Ctrl+Alt+V)"), true, !unified).clicked && unified {
+            if icon_button(ui, Id::new("viewer-split"), next(&mut right), Icon::SplitVertical, &app.tip(l("Side-by-Side", "并排视图"), "view.unified"), true, !unified).clicked && unified {
                 app.toggle_unified();
             }
             if fits(right, 2.0) {
@@ -331,11 +331,14 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
         }
         if let Some(mode) = markdown.filter(|_| fits(right, 0.0)) {
             divider(ui, &mut right);
-            if icon_button(ui, Id::new("viewer-md-outline"), next(&mut right), Icon::TextBulletListTree, &l("Outline (Ctrl+F12)", "大纲 (Ctrl+F12)"), true, false).clicked {
+            if icon_button(ui, Id::new("viewer-md-outline"), next(&mut right), Icon::TextBulletListTree, &app.tip(l("Outline", "大纲"), "nav.outline"), true, false).clicked {
                 app.show_outline();
             }
             let switches = [
-                (MarkdownMode::Rendered, "viewer-md-rendered", Icon::DocumentText, l("Rendered · edit as it reads (Ctrl+Shift+M switches)", "渲染视图 · 所见即所得地编辑（Ctrl+Shift+M 切换）")),
+                (MarkdownMode::Rendered, "viewer-md-rendered", Icon::DocumentText, match app.shortcut_label("view.markdown") {
+                    keys if keys.is_empty() => l("Rendered · edit as it reads", "渲染视图 · 所见即所得地编辑"),
+                    keys => lf!("Rendered · edit as it reads ({keys} switches)", "渲染视图 · 所见即所得地编辑（{keys} 切换）"),
+                }),
                 (MarkdownMode::Split, "viewer-md-split", Icon::SplitPreview, l("Source and Rendered Side by Side", "源码与渲染并排")),
                 (MarkdownMode::Source, "viewer-md-source", Icon::Code, l("Markdown Source", "Markdown 源码")),
             ];
@@ -572,10 +575,10 @@ fn find_bar(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect)
     if icon_button(ui, Id::new("find-close"), close, Icon::Dismiss, &l("Close (Esc)", "关闭 (Esc)"), true, false).clicked {
         app.viewer.hide_find();
     }
-    if icon_button(ui, Id::new("find-next"), down, Icon::ArrowDown, &l("Next (F3)", "下一个 (F3)"), true, false).clicked {
+    if icon_button(ui, Id::new("find-next"), down, Icon::ArrowDown, &app.tip(l("Next", "下一个"), "nav.findNext"), true, false).clicked {
         app.viewer.step_find(1);
     }
-    if icon_button(ui, Id::new("find-prev"), up, Icon::ArrowUp, &l("Previous (Shift+F3)", "上一个 (Shift+F3)"), true, false).clicked {
+    if icon_button(ui, Id::new("find-prev"), up, Icon::ArrowUp, &app.tip(l("Previous", "上一个"), "nav.findPrevious"), true, false).clicked {
         app.viewer.step_find(-1);
     }
 
@@ -704,14 +707,20 @@ fn empty_state(app: &mut App, ui: &mut Ui, id: ProjectId, area: Rect) {
     if r.pressed {
         ui.focus(ids::canvas());
     }
-    let hints = [
-        (l("Search Everywhere", "随处搜索"), l("Double Shift", "双击 Shift")),
-        (l("Go to File", "查找文件"), "Ctrl+Shift+N".to_string()),
-        (l("Find in Files", "在文件中查找"), "Ctrl+Shift+F".to_string()),
-        (l("Recent Files", "最近的文件"), "Ctrl+E".to_string()),
-        (l("Next / Previous Difference", "下一处 / 上一处差异"), "F7 / Shift+F7".to_string()),
-        (l("Git Log", "提交历史"), "Alt+9".to_string()),
-    ];
+    // The keys as they are now, the user's own included (#74); one with none is left out.
+    let keys = |id: &str| app.shortcut_label(id);
+    let both = |a: String, b: String| if a.is_empty() || b.is_empty() { String::new() } else { format!("{a} / {b}") };
+    let hints: Vec<(String, String)> = [
+        (l("Search Everywhere", "随处搜索"), keys("nav.everywhere")),
+        (l("Go to File", "查找文件"), keys("nav.file")),
+        (l("Find in Files", "在文件中查找"), keys("nav.findInPath")),
+        (l("Recent Files", "最近的文件"), keys("nav.recent")),
+        (l("Next / Previous Difference", "下一处 / 上一处差异"), both(keys("nav.nextDiff"), keys("nav.prevDiff"))),
+        (l("Git Log", "提交历史"), keys("view.log")),
+    ]
+    .into_iter()
+    .filter(|(_, k)| !k.is_empty())
+    .collect();
     let clean = app.project(id).is_some_and(|p| p.has_loaded && p.changes().is_empty() && p.tab == ProjectTab::Changes);
     let font = t.font(13.0);
     let row_h = t.s(28.0);

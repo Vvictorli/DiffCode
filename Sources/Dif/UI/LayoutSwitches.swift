@@ -47,7 +47,7 @@ private struct TerminalToggle: View {
 
     var body: some View {
         let terminals = store.terminals
-        IconButton(symbol: "terminal", help: terminals.isVisible ? L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)") : L("Show Terminal (⌥F12)", "显示终端 (⌥F12)"),
+        IconButton(symbol: "terminal", help: terminals.isVisible ? store.tip(L("Hide Terminal", "隐藏终端"), "view.terminal") : store.tip(L("Show Terminal", "显示终端"), "view.terminal"),
                    isActive: terminals.isVisible, size: 12.5) {
             terminals.toggle()
         }
@@ -91,14 +91,14 @@ private struct RegionSwitch: View {
         let alone = L(" · ⌥-click: this alone", " · ⌥ 单击：只显示这一块")
         let tab = store.currentProject?.tab ?? .changes
         let what = switch (region, on) {
-        case (.sidebar, true): L("Hide Sidebar (⌃⌘S)", "隐藏侧边栏 (⌃⌘S)")
-        case (.sidebar, false): L("Show Sidebar (⌃⌘S)", "显示侧边栏 (⌃⌘S)")
+        case (.sidebar, true): store.tip(L("Hide Sidebar", "隐藏侧边栏"), "view.projects")
+        case (.sidebar, false): store.tip(L("Show Sidebar", "显示侧边栏"), "view.projects")
         case (.list, true): tab == .log ? L("Hide Log", "隐藏提交历史") : L("Hide Changes", "隐藏变更列表")
         case (.list, false): tab == .log ? L("Show Log", "显示提交历史") : L("Show Changes", "显示变更列表")
         case (.viewer, true): L("Hide Diff", "隐藏 diff")
         case (.viewer, false): L("Show Diff", "显示 diff")
-        case (.terminal, true): L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)")
-        case (.terminal, false): L("Show Terminal (⌥F12)", "显示终端 (⌥F12)")
+        case (.terminal, true): store.tip(L("Hide Terminal", "隐藏终端"), "view.terminal")
+        case (.terminal, false): store.tip(L("Show Terminal", "显示终端"), "view.terminal")
         }
         return what + alone
     }

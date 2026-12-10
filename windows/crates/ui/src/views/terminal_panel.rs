@@ -96,7 +96,7 @@ fn buttons(app: &mut App, ui: &mut Ui, right: f32, y: f32, column: bool, maximiz
     let hide = Rect::new(right - b, y, b, b);
     let maximize = hide.offset(-(b + gap), 0.0);
     let add = maximize.offset(-(b + gap), 0.0);
-    let add_r = icon_button(ui, Id::new("terminal-new"), add, Icon::Add, &l("New Terminal Tab (Ctrl+Shift+T)", "新建终端标签 (Ctrl+Shift+T)"), true, false);
+    let add_r = icon_button(ui, Id::new("terminal-new"), add, Icon::Add, &app.tip(l("New Terminal Tab", "新建终端标签"), "term.new"), true, false);
     if add_r.clicked {
         if maximized {
             // Maximized, the tab may go to the project of the tab on screen, or to the home folder.
@@ -106,15 +106,15 @@ fn buttons(app: &mut App, ui: &mut Ui, right: f32, y: f32, column: bool, maximiz
         }
     }
     let (icon, tip) = if maximized {
-        (Icon::ArrowMinimize, l("Restore Terminal (Ctrl+Shift+')", "还原终端 (Ctrl+Shift+')"))
+        (Icon::ArrowMinimize, app.tip(l("Restore Terminal", "还原终端"), "term.maximize"))
     } else {
-        (Icon::ArrowMaximize, l("Maximize Terminal (Ctrl+Shift+')", "最大化终端 (Ctrl+Shift+')"))
+        (Icon::ArrowMaximize, app.tip(l("Maximize Terminal", "最大化终端"), "term.maximize"))
     };
     if icon_button(ui, Id::new("terminal-maximize"), maximize, icon, &tip, true, false).clicked {
         app.toggle_maximized_terminal();
     }
     let icon = if column && !maximized { Icon::ChevronRight } else { Icon::ChevronDown };
-    if icon_button(ui, Id::new("terminal-hide"), hide, icon, &l("Hide Terminal (Alt+F12)", "隐藏终端 (Alt+F12)"), true, false).clicked {
+    if icon_button(ui, Id::new("terminal-hide"), hide, icon, &app.tip(l("Hide Terminal", "隐藏终端"), "view.terminal"), true, false).clicked {
         app.hide_terminals();
     }
     add.x

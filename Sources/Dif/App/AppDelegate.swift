@@ -57,6 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainStore.settings.applyAppearance()
         buildMenu()
         NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
+        // The user's own shortcuts (#74) go on the menu bar's items as they change.
+        NotificationCenter.default.addObserver(forName: .difShortcutsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.buildMenu() }
+        }
         window = makeWindow(for: mainStore)
         window.center()
         window.setFrameAutosaveName("DifMainWindow")

@@ -451,7 +451,7 @@ private struct BranchLabel: View {
 
     private var help: String {
         let tracking = project.status.upstream.map { L("Tracking \($0)", "跟踪 \($0)") }
-        let action = L("Branches and commit graph (⌥⌘B)", "分支与提交树 (⌥⌘B)")
+        let action = store.tip(L("Branches and commit graph", "分支与提交树"), "git.graph")
         return [tracking, action].compactMap { $0 }.joined(separator: "\n")
     }
 
@@ -904,7 +904,7 @@ private struct SidebarFooter: View {
             .foregroundStyle(Color.difText3)
             .help(L("Memory used by \(appName) right now", "\(appName) 当前占用的内存"))
             Spacer()
-            IconButton(symbol: "keyboard", help: L("Keymap Reference (⌘/)", "快捷键一览 (⌘/)"), size: 12) { store.present(.keymap) }
+            IconButton(symbol: "keyboard", help: store.tip(L("Keymap", "快捷键"), "help.keymap"), size: 12) { store.present(.keymap) }
             IconButton(symbol: "gearshape", help: L("Settings (⌘,)", "设置 (⌘,)"), size: 12) { store.present(.settings) }
         }
         .padding(.leading, 14)

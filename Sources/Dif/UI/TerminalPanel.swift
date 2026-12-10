@@ -67,11 +67,11 @@ struct TerminalPanel: View {
 
     private var buttons: some View {
         HStack(spacing: 2) {
-            IconButton(symbol: "plus", help: L("New Terminal Tab (⌘T)", "新建终端标签 (⌘T)"), size: 11.5) { newTab() }
+            IconButton(symbol: "plus", help: store.tip(L("New Terminal Tab", "新建终端标签"), "term.new"), size: 11.5) { newTab() }
             IconButton(symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                       help: maximized ? L("Restore Terminal (⇧⌘')", "还原终端 (⇧⌘')") : L("Maximize Terminal (⇧⌘')", "最大化终端 (⇧⌘')"),
+                       help: maximized ? store.tip(L("Restore Terminal", "还原终端"), "term.maximize") : store.tip(L("Maximize Terminal", "最大化终端"), "term.maximize"),
                        size: 10.5) { store.terminals.toggleMaximized() }
-            IconButton(symbol: column && !maximized ? "chevron.right" : "chevron.down", help: L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)"),
+            IconButton(symbol: column && !maximized ? "chevron.right" : "chevron.down", help: store.tip(L("Hide Terminal", "隐藏终端"), "view.terminal"),
                        size: 11) { store.hideTerminals() }
         }
     }

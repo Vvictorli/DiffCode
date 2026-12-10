@@ -66,11 +66,12 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let hosts = app.hosts_switches(Region::List);
     let tabs_stop = if hosts { right - super::layout_switches::width(app, ui, true) - t.s(4.0) } else { rect.right() };
     ui.push_clip(Rect::new(rect.x, rect.y, (tabs_stop - rect.x).max(0.0), rect.h));
-    if tab_button(ui, &mut x, cy, &changes, Some(count), "Alt+0", tab == ProjectTab::Changes) {
+    let (changes_keys, log_keys) = (app.shortcut_label("view.changes"), app.shortcut_label("view.log"));
+    if tab_button(ui, &mut x, cy, &changes, Some(count), &changes_keys, tab == ProjectTab::Changes) {
         app.set_tab(ProjectTab::Changes);
     }
     x += t.s(4.0);
-    if tab_button(ui, &mut x, cy, &log, None, "Alt+9", tab == ProjectTab::Log) {
+    if tab_button(ui, &mut x, cy, &log, None, &log_keys, tab == ProjectTab::Log) {
         app.set_tab(ProjectTab::Log);
     }
     ui.pop_clip();
@@ -159,7 +160,7 @@ pub(super) fn tab_button(ui: &mut Ui, x: &mut f32, cy: f32, title: &str, count: 
             Overflow::Clip,
         );
     }
-    ui.tooltip(&r, &format!("{title} ({shortcut})"));
+    ui.tooltip(&r, &if shortcut.is_empty() { title.to_string() } else { format!("{title} ({shortcut})") });
     *x += w;
     r.clicked
 }
@@ -528,7 +529,10 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
                 area,
                 Icon::CheckmarkCircle,
                 &l("Working tree clean", "工作区很干净"),
-                &l("Nothing to compare. Press Alt+9 to browse history.", "没有改动。按 Alt+9 查看提交历史。"),
+                &match app.shortcut_label("view.log") {
+                    keys if keys.is_empty() => l("Nothing to compare.", "没有改动。"),
+                    keys => lf!("Nothing to compare. Press {keys} to browse history.", "没有改动。按 {keys} 查看提交历史。"),
+                },
             );
         }
         return;

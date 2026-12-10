@@ -32,7 +32,7 @@ struct FileTreePanel: View {
                 Group {
                     IconButton(symbol: "eye", help: L("Show Ignored Files", "显示被忽略的文件"),
                                isActive: store.settings.showIgnoredFiles, size: 12) { store.toggleIgnoredFiles() }
-                    IconButton(symbol: "scope", help: L("Select Opened File (⌥F1)", "定位当前文件 (⌥F1)"),
+                    IconButton(symbol: "scope", help: store.tip(L("Select Opened File", "定位当前文件"), "nav.locate"),
                                isActive: store.settings.followFile, size: 12) { store.locateInTree() }
                         .contextMenu {
                             Toggle(L("Always Select Opened File", "始终定位打开的文件"), isOn: Binding(

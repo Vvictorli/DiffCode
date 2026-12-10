@@ -144,7 +144,7 @@ private struct RemoteButtons: View {
                 FooterButton(symbol: "arrow.down", title: project.status.behind > 0 ? L("Pull \(project.status.behind)", "拉取 \(project.status.behind)") : L("Pull", "拉取"),
                              help: L("Update the branch from its upstream", "从上游更新当前分支")) { store.pull(in: project) }
                 FooterButton(symbol: "arrow.up", title: project.status.ahead > 0 ? L("Push \(project.status.ahead)", "推送 \(project.status.ahead)") : L("Push", "推送"),
-                             help: L("Push the branch (⇧⌘K)", "推送当前分支 (⇧⌘K)")) {
+                             help: store.tip(L("Push the branch", "推送当前分支"), "git.push")) {
                     store.dismissPopup(restoreFocus: false)
                     store.push(in: project)
                 }

@@ -190,6 +190,9 @@ pub struct Settings {
     /// The window's place: x, y, width, height in pixels, and whether maximised.
     pub window: Option<(i32, i32, i32, i32, bool)>,
     pub recent_actions: Vec<String>,
+    /// The user's own shortcuts (#74): a command and its keys ("Ctrl+Shift+K"), empty for none. Those not here are the
+    /// defaults.
+    pub shortcuts: Vec<(String, String)>,
     /// Look for a newer release at launch and daily (Windows).
     pub check_updates: bool,
     /// A release the user chose to skip: not offered again until a newer one.
@@ -298,6 +301,7 @@ impl Default for Settings {
             groups: Vec::new(),
             window: None,
             recent_actions: Vec::new(),
+            shortcuts: Vec::new(),
             check_updates: true,
             skipped_update: None,
             editor: None,
@@ -330,6 +334,10 @@ impl Settings {
                 "group" => s.groups.push(PathBuf::from(v)),
                 "inactive" => s.inactive.push(PathBuf::from(v)),
                 "recentAction" => s.recent_actions.push(v.to_string()),
+                "shortcut" => {
+                    let (id, keys) = v.split_once(' ').unwrap_or((v, ""));
+                    s.shortcuts.push((id.to_string(), keys.trim().to_string()));
+                }
                 _ => {
                     map.insert(k, v);
                 }
@@ -537,6 +545,9 @@ impl Settings {
         put("inactiveFolded", self.inactive_folded.to_string());
         for a in &self.recent_actions {
             put("recentAction", a.clone());
+        }
+        for (id, keys) in &self.shortcuts {
+            put("shortcut", if keys.is_empty() { id.clone() } else { format!("{id} {keys}") });
         }
         out
     }
