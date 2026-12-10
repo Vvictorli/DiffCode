@@ -632,15 +632,16 @@ final class TerminalManager {
     }
 
     /// The terminal that commands act on in a project: the focused one, else the one last used there.
-    /// Whether the panel lists its tabs (#76). With one terminal in each project and none in the home folder the list
-    /// only repeats the sidebar's projects, so it goes; it comes back with a second terminal in a project or one in the
-    /// home folder. Maximized or with the sidebar hidden it always shows: there it is the way to the other tabs.
+    /// Whether the panel lists its tabs (#76). With one terminal in each project the list only repeats the sidebar's
+    /// projects, so it goes; it comes back with a second terminal in a project. A home folder's tab doesn't bring it:
+    /// people seldom work there. Maximized or with the sidebar hidden it always shows: there it is the way to the
+    /// other tabs.
     func listShown(sidebarVisible: Bool) -> Bool {
         guard !sessions.isEmpty else { return false }
         if isMaximized || !sidebarVisible { return true }
         var seen = Set<Project.ID>()
         return sessions.contains { session in
-            guard let project = session.projectID else { return true }
+            guard let project = session.projectID else { return false }
             return !seen.insert(project).inserted
         }
     }

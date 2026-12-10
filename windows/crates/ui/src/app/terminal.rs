@@ -211,15 +211,16 @@ impl App {
         self.selected.and_then(|p| self.active_terminal(p))
     }
 
-    /// Whether the panel lists its tabs (#76). With one terminal in each project and none in the home folder the list
-    /// only repeats the sidebar's projects, so it goes; it comes back with a second terminal in a project or one in the
-    /// home folder. Maximized or with the sidebar hidden it always shows: there it is the way to the other tabs.
+    /// Whether the panel lists its tabs (#76). With one terminal in each project the list only repeats the sidebar's
+    /// projects, so it goes; it comes back with a second terminal in a project. A home folder's tab doesn't bring it:
+    /// people seldom work there. Maximized or with the sidebar hidden it always shows: there it is the way to the
+    /// other tabs.
     pub fn terminal_list_shown(&self) -> bool {
         if self.terminals.maximized || !self.sidebar_visible {
             return true;
         }
         let mut seen = std::collections::HashSet::new();
-        self.terminals.sessions.iter().any(|s| s.project.is_none_or(|p| !seen.insert(p)))
+        self.terminals.sessions.iter().any(|s| s.project.is_some_and(|p| !seen.insert(p)))
     }
 
     /// The terminal commands act on in a project: the focused one, else the one last used there.
