@@ -30,11 +30,9 @@ impl App {
         self.settings.save();
         let host = typed.target.label();
         self.show_toast(lf!("Connecting to {host}…", "正在连接 {host}…"));
-        // Asked for now: whatever failed before is tried again.
+        // Asked for now: whatever failed before is tried again. Whether the computer runs Windows is found by the
+        // connection itself (see `ssh::Session::connect`), in the background, so nothing is asked here.
         ssh::retry(&typed.target);
-        // Whether it runs Windows decides how the shell there is started, and it is asked once for all later
-        // connections. A computer that answers with `cmd.exe` gets the Git Bash it has; see `ssh::shell_command`.
-        ssh::detect(&typed.target);
         // Asked before going in, so a missing folder is told apart from one we may not enter, in our words rather than the
         // shell's.
         let folder = typed.shell_word();
