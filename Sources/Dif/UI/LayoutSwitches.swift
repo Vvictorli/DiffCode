@@ -18,7 +18,7 @@ struct LayoutSwitches: View {
                        help: L("Layout and the parts shown…", "布局与显示的区域…"), isActive: choosing) { choosing = true }
                 .popover(isPresented: $choosing, arrowEdge: .bottom) {
                     LayoutPicker { choosing = false }
-                        .onDisappear { [weak store] in Self.giveKeyboardBack(to: store?.window) }
+                        .onDisappear { Self.giveKeyboardBack(to: store.window) }
                 }
             // Showing the terminal is done all the time, unlike changing the layout: it keeps a button of its own.
             if terminalButton, AppEnvironment.hasTerminal, let project = store.currentProject {

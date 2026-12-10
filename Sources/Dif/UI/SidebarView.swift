@@ -530,6 +530,7 @@ struct DropTarget: Equatable {
 }
 
 /// What a drag in the projects' list reads as it goes, without making the list draw again.
+@MainActor
 private final class ListScroll {
     /// A view in the list's content, to find the scroll view it is in when needed.
     weak var probe: NSView?
