@@ -70,16 +70,7 @@ struct RootView: View {
         }
         .background(Color.difWindow)
         .ignoresSafeArea()
-        .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
-            Task { @MainActor in
-                var urls: [URL] = []
-                for provider in providers {
-                    if let url = await Self.fileURL(from: provider) { urls.append(url) }
-                }
-                store.addProjects(urls)
-            }
-            return true
-        }
+        .onDrop(of: [UTType.fileURL], delegate: FolderDropDelegate(targeted: $dropTargeted) { urls in store.addProjects(urls) })
     }
 
     /// Every part where the floor plan puts it (#43), all in one layer: a part that moves or comes and goes changes
@@ -185,5 +176,33 @@ extension RootView {
         await withCheckedContinuation { continuation in
             _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
         }
+    }
+}
+
+/// Folders dropped on the window open as projects. Rows dragged out of one of the window's own lists (the file tree's,
+/// #81) are not folders to open, wherever they are let go.
+private struct FolderDropDelegate: DropDelegate {
+    @Binding var targeted: Bool
+    var open: ([URL]) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        RowDrag.current == nil && info.hasItemsConforming(to: [UTType.fileURL])
+    }
+
+    func dropEntered(info: DropInfo) { targeted = true }
+
+    func dropExited(info: DropInfo) { targeted = false }
+
+    func performDrop(info: DropInfo) -> Bool {
+        targeted = false
+        let providers = info.itemProviders(for: [UTType.fileURL])
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in providers {
+                if let url = await RootView.fileURL(from: provider) { urls.append(url) }
+            }
+            open(urls)
+        }
+        return true
     }
 }

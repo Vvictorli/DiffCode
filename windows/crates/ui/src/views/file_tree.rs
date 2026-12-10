@@ -3,7 +3,7 @@
 //! and a name with no second icon, and a path bar says where the top row lives.
 
 use super::components::{self, ListView, ViewState, LIST_PAD};
-use crate::app::edits::{can_delete, can_rollback};
+use crate::app::edits::can_rollback;
 use crate::app::file_tree::{self, TreeRow};
 use crate::app::project::ProjectId;
 use crate::app::{ids, App, MenuItem, PlatformRequest};
@@ -156,8 +156,39 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
             toggle(app, id, &rows[i]);
         }
     }
+    // A drag starts inside the tree, where it moves the row into the folder it is let go on (#81); once it leaves the
+    // tree it goes on to other apps as the file.
     if let Some(i) = result.drag {
-        app.drag_out(id, vec![rows[i].path.clone()]);
+        app.tree_drag = Some(file_tree::TreeDrag { project: id, path: rows[i].path.clone(), is_directory: rows[i].is_directory });
+    }
+    if let Some(drag) = app.tree_drag.clone().filter(|d| d.project == id) {
+        let mouse = ui.mouse();
+        let offset = vs.list(list_key).scroll.offset;
+        let pad = t.s(LIST_PAD);
+        let row_at = |y: f32| -> Option<usize> {
+            let i = ((y - area.y + offset - pad) / row_h).floor();
+            (i >= 0.0 && (i as usize) < rows.len()).then_some(i as usize)
+        };
+        let over = if area.contains(mouse) { row_at(mouse.y) } else { None };
+        if result.dragging.is_some() && !area.contains(mouse) {
+            app.tree_drag = None;
+            app.drag_out(id, vec![drag.path.clone()]);
+        } else if result.dragging.is_some() {
+            // The folder it would land in, lit up.
+            if let Some(row) = over.map(|i| &rows[i]).filter(|row| file_tree::drop_destination(&drag.path, row).is_some()) {
+                let folder = if row.is_directory { row.path.clone() } else { row.parent_path().to_string() };
+                if let Some(at) = rows.iter().position(|r| r.is_directory && r.path == folder) {
+                    let rect = Rect::new(area.x, area.y + pad + at as f32 * row_h - offset, area.w, row_h).inset_xy(t.s(6.0), 0.0);
+                    ui.clipped(area, |ui| ui.round(rect, t.s(6.0), t.accent.alpha(0.22)));
+                }
+            }
+        } else {
+            app.tree_drag = None;
+            let released = matches!(ui.event, Some(crate::input::Event::MouseUp { button: crate::input::MouseButton::Left, .. }));
+            if let Some(destination) = over.filter(|_| released).and_then(|i| file_tree::drop_destination(&drag.path, &rows[i])) {
+                app.move_in_tree(drag.path, drag.is_directory, destination, id);
+            }
+        }
     }
     if let Some(i) = result.double_clicked {
         if !rows[i].is_directory {
@@ -169,7 +200,19 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         app.open_menu(at, items);
     }
     if let Some((key, mods, index)) = result.key {
-        if mods.none() && handle_key(app, id, key, index.map(|i| &rows[i]), &rows, filtering) {
+        // F2 or Shift+F6 renames, Delete deletes (#81).
+        let row = index.map(|i| &rows[i]).filter(|r| !matches!(r.change.as_ref().map(|c| c.kind), Some(ChangeKind::Deleted)));
+        let rename = (key == Key::F(2) && mods.none()) || (key == Key::F(6) && mods.shift && !mods.ctrl && !mods.alt);
+        if rename || (key == Key::Delete && mods.none()) {
+            if let Some(row) = row {
+                if rename {
+                    app.rename_in_tree(row.path.clone(), row.is_directory, id);
+                } else {
+                    app.delete_from_tree(row.path.clone(), row.is_directory, id);
+                }
+            }
+            ui.consume();
+        } else if mods.none() && handle_key(app, id, key, index.map(|i| &rows[i]), &rows, filtering) {
             ui.consume();
         }
     }
@@ -302,6 +345,13 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     let Some(p) = app.project(id) else { return Vec::new() };
     let full = crate::core::diff::join_repo_path(&p.url, &row.path);
     let mut items = Vec::new();
+    let file_items = |items: &mut Vec<MenuItem>| {
+        items.push(MenuItem::separator());
+        let (path, dir) = (row.path.clone(), row.is_directory);
+        items.push(MenuItem::new(l("Rename…", "重命名…"), move |app| app.rename_in_tree(path, dir, id)).shortcut("F2"));
+        let path = row.path.clone();
+        items.push(MenuItem::new(l("Delete…", "删除…"), move |app| app.delete_from_tree(path, dir, id)).shortcut("Delete"));
+    };
     if row.is_directory {
         let r = row.clone();
         items.push(MenuItem::new(if row.expanded { l("Collapse", "折叠") } else { l("Expand", "展开") }, move |app| toggle(app, id, &r)));
@@ -317,6 +367,7 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
                 app.open_terminal(id, Some(dir));
             }));
         }
+        file_items(&mut items);
     } else {
         let r = row.clone();
         items.push(MenuItem::new(l("Open", "打开"), move |app| open(app, id, &r)));
@@ -333,16 +384,13 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
             let path = row.path.clone();
             items.push(MenuItem::new(l("Insert Path into Terminal", "把路径插入终端"), move |app| app.insert_path_in_terminal(&path, id)));
         }
-        if let Some(change) = row.change.as_ref().filter(|_| !remote) {
+        if let Some(change) = row.change.as_ref().filter(|c| !remote && can_rollback(c)) {
             items.push(MenuItem::separator());
-            if can_rollback(change) {
-                let c = change.clone();
-                items.push(MenuItem::new(l("Rollback…", "回滚…"), move |app| app.rollback(vec![c], id, true)));
-            }
-            if can_delete(change) {
-                let c = change.clone();
-                items.push(MenuItem::new(l("Delete…", "删除…"), move |app| app.delete(vec![c], id, true)));
-            }
+            let c = change.clone();
+            items.push(MenuItem::new(l("Rollback…", "回滚…"), move |app| app.rollback(vec![c], id, true)));
+        }
+        if !matches!(row.change.as_ref().map(|c| c.kind), Some(ChangeKind::Deleted)) {
+            file_items(&mut items);
         }
     }
     let ignore = app.ignore_menu_items(ignore_targets(app, id, row), id);

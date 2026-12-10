@@ -306,6 +306,8 @@ pub struct App {
     pub requests: Vec<PlatformRequest>,
     /// Where the keyboard goes at the start of the next frame.
     pub focus_request: Option<Id>,
+    /// A file tree row being dragged inside the tree (#81).
+    pub tree_drag: Option<file_tree::TreeDrag>,
     /// The widget with the keyboard, as of the start of this frame.
     pub focus: Option<Id>,
     /// Where the keyboard was before a popup opened, to give it back.
@@ -431,6 +433,7 @@ impl App {
             is_applying_edit: false,
             requests: Vec::new(),
             focus_request: None,
+            tree_drag: None,
             focus: None,
             focus_before_popup: None,
             panels_before_maximize: None,

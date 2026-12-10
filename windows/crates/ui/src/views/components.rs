@@ -155,6 +155,8 @@ pub struct ListResult {
     pub at_end: bool,
     /// A row dragged far enough to take out of the window.
     pub drag: Option<usize>,
+    /// The row a drag under way started from, while the button is held (the file tree moves it into a folder, #81).
+    pub dragging: Option<usize>,
 }
 
 impl ListResult {
@@ -297,6 +299,9 @@ pub fn list(
                     mem.pending = None;
                     out.drag = Some(i);
                 }
+            }
+            if view.draggable && r.dragging && mem.dragged {
+                out.dragging = Some(i);
             }
             if r.secondary {
                 ui.focus(view.id);

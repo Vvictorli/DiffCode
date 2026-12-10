@@ -521,7 +521,7 @@ extension AppStore {
 
     /// Runs one operation at a time, in one project or one after another in several, then refreshes them and offers to
     /// undo all of it at once. `summary`: what the toast says when it did something in more than one.
-    private func perform(_ work: [(Project, Work)], failure: String, summary: String) {
+    private func perform(_ work: [(Project, Work)], failure: String, summary: String, done: (() -> Void)? = nil) {
         guard !isApplyingEdit, !work.isEmpty else { return }
         isApplyingEdit = true
         Task { @MainActor [weak self] in
@@ -550,8 +550,105 @@ extension AppStore {
                     : L("Part of it was done. ⌘Z takes that part back.", "有一部分已经完成，按 ⌘Z 可以撤销这一部分。"))
             } else {
                 self.showUndoToast()
+                if !parts.isEmpty { done?() }
             }
         }
+    }
+
+    // MARK: Rename, move and delete in the file tree (#81)
+
+    /// Asks for the new path of a file or folder (a new name, or a path into another folder), then moves it there.
+    func rename(_ path: String, isDirectory: Bool, in project: Project) {
+        let name = (path as NSString).lastPathComponent
+        // Every path in use, folders too, worked out once for the checks while typing.
+        var taken: Set<String>?
+        let listed = project.treeIndex?.paths ?? []
+        var request = DialogRequest(style: .info, symbol: "pencil",
+                                    title: isDirectory ? L("Rename folder “\(name)”", "重命名文件夹“\(name)”") : L("Rename “\(name)”", "重命名“\(name)”"),
+                                    message: L("Change the folders in the path to move it there.", "改路径里的文件夹，就会移到那里。"),
+                                    confirmTitle: L("Rename", "重命名"))
+        request.input = .init(placeholder: L("New path", "新路径"), text: path, problem: { text in
+            WorkingTree.newPathProblem(text, from: path) { candidate in
+                if taken == nil {
+                    var all = Set<String>()
+                    for file in listed {
+                        all.insert(file)
+                        for folder in FileTree.ancestors(of: file) { all.insert(folder) }
+                    }
+                    taken = all
+                }
+                return taken!.contains(candidate)
+            }
+        })
+        // The name without its extension is picked, ready to be typed over.
+        let stem = isDirectory ? name : ((name as NSString).deletingPathExtension.isEmpty ? name : (name as NSString).deletingPathExtension)
+        request.input?.selection = NSRange(location: (path as NSString).length - (name as NSString).length, length: (stem as NSString).length)
+        request.onSubmit = { [weak self] text in
+            let destination = WorkingTree.normalizedPath(text)
+            guard destination != path else { return }
+            self?.move(path, isDirectory: isDirectory, to: destination, in: project)
+        }
+        ask(request)
+    }
+
+    /// Moves a file or folder of the tree to `destination` (`git mv` for what git tracks), then shows it there: in the
+    /// tree, and in the viewer when that showed it or something in it.
+    func move(_ path: String, isDirectory: Bool, to destination: String, in project: Project) {
+        guard !isApplyingEdit, viewer.saveEdits() else { return }
+        let root = project.url
+        let from = (path as NSString).deletingLastPathComponent, to = (destination as NSString).deletingLastPathComponent
+        let renamed = from == to
+        let name = (destination as NSString).lastPathComponent
+        perform([(project, {
+            let record = try await WorkingTree.move(path, to: destination, in: root)
+            return Outcome(record: record,
+                           summary: renamed ? L("Renamed to \(name)", "已重命名为 \(name)")
+                                            : L("Moved \(name) to \(to.isEmpty ? project.name : to)", "已把 \(name) 移到 \(to.isEmpty ? project.name : to)"),
+                           failure: nil)
+        })], failure: renamed ? L("Could not rename", "无法重命名") : L("Could not move", "无法移动"), summary: "", done: { [weak self] in
+            guard let self else { return }
+            func moved(_ old: String) -> String? {
+                old == path ? destination : old.hasPrefix(path + "/") ? destination + old.dropFirst(path.count) : nil
+            }
+            project.treeExpanded = Set(project.treeExpanded.map { moved($0) ?? $0 })
+            for folder in FileTree.ancestors(of: destination) { project.treeExpanded.insert(folder) }
+            project.treeSelectedID = isDirectory ? TreeRow.directoryID(destination) : TreeRow.fileID(destination)
+            project.treeRevealToken += 1
+            if let shown = project.browsedPath, let now = moved(shown) {
+                self.browse(now, in: project, line: nil)
+            }
+        })
+    }
+
+    /// Asks, then moves a file or folder of the tree to the Trash (on another computer: aside, while it can be undone).
+    func deleteFromTree(_ path: String, isDirectory: Bool, in project: Project) {
+        let name = (path as NSString).lastPathComponent
+        let inside = isDirectory ? (project.treeIndex?.paths.filter { $0.hasPrefix(path + "/") }.count ?? 0) : 0
+        let host = project.url.sshTarget?.label
+        var message = isDirectory && inside > 0 ? L("The \(inside) files in it go too. ", "里面的 \(inside) 个文件也会一起移走。") : ""
+        message += host == nil ? L("It can be taken out of the Trash, or brought back with ⌘Z.", "可以从废纸篓里找回，也可以用 ⌘Z 撤销。")
+                               : L("There is no Trash over SSH: ⌘Z brings it back while DiffCode stays open.", "SSH 上没有废纸篓：DiffCode 退出之前，可以用 ⌘Z 恢复。")
+        let title = host.map { L("Delete “\(name)” on \($0)?", "删除 \($0) 上的“\(name)”？") }
+            ?? L("Move “\(name)” to the Trash?", "把“\(name)”移到废纸篓？")
+        ask(DialogRequest(style: .destructive, symbol: "trash", title: title, message: message,
+                          confirmTitle: host == nil ? L("Move to Trash", "移到废纸篓") : L("Delete", "删除"),
+                          onConfirm: { [weak self] in self?.deleteFromTreeNow(path, in: project) }))
+    }
+
+    func deleteFromTreeNow(_ path: String, in project: Project) {
+        guard !isApplyingEdit, viewer.saveEdits() else { return }
+        let root = project.url
+        let remote = project.isRemote
+        let name = (path as NSString).lastPathComponent
+        perform([(project, {
+            let (record, _) = try await WorkingTree.trashPaths([path], in: root)
+            guard !record.entries.isEmpty else {
+                throw WorkingTree.Failure(message: remote ? L("“\(name)” could not be deleted.", "无法删除“\(name)”。")
+                                                          : L("“\(name)” could not be moved to the Trash.", "“\(name)”无法移到废纸篓。"))
+            }
+            return Outcome(record: record, summary: remote ? L("Deleted \(name)", "已删除 \(name)") : L("Moved \(name) to the Trash", "已把 \(name) 移到废纸篓"),
+                           failure: nil)
+        })], failure: L("Could not delete", "删除失败"), summary: "")
     }
 
     /// Before files leave the list, move its highlight to the nearest file that stays.

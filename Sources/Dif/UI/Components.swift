@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - AppKit bridges
 
@@ -246,6 +247,20 @@ enum KeyboardListName {
     static let tree = "tree"
 }
 
+/// A list's own rows dropped onto one of its rows (#81: the file tree moves a file into the folder it lands on).
+struct ListDrop<Row> {
+    /// Whether rows dragged from this list (as the files they stand for) can land on `row`: the id of the row to
+    /// outline while they hover there ("" for none), or nil when they cannot.
+    var outline: (_ row: Row, _ dragged: [URL]) -> String?
+    var perform: (_ row: Row, _ dragged: [URL]) -> Void
+}
+
+/// What a list is dragging right now, so that a drop can tell its own rows from files dragged in from elsewhere.
+@MainActor
+enum RowDrag {
+    static var current: (list: String, urls: [URL])?
+}
+
 /// Which rows a click or an arrow key leaves selected in a list that allows several.
 enum ListSelection {
     /// The rows from `anchor` to `target`, whichever comes first. Just `target` when the anchor is gone.
@@ -295,12 +310,16 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
     /// Files a row stands for, to drag out of the window (into Finder, a mail, a chat, another app's terminal).
     /// The same AppKit view starts the drag, so the rows carry no drag gesture of their own.
     var dragURLs: ((Row) -> [URL])?
+    /// Rows of this list dropped back onto it; needs `dragURLs`.
+    var drop: ListDrop<Row>?
     @ViewBuilder var content: (Row, _ selected: Bool, _ focused: Bool) -> Content
 
     @State private var isFocused = false
     @State private var focus = ListFocus()
     /// Where a ⇧-extended selection started.
     @State private var anchor: String?
+    /// The row outlined under rows being dragged onto the list.
+    @State private var dropOutline: String?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -316,6 +335,15 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
                                     .fill(selected ? (isFocused ? Color.difSelection : Color.difHover) : Color.clear)
                                     .padding(.horizontal, 6)
                             )
+                            .overlay {
+                                if dropOutline == row.id {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Color.difAccent, lineWidth: 1.5)
+                                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.difAccent.opacity(0.1)))
+                                        .padding(.horizontal, 6)
+                                        .allowsHitTesting(false)
+                                }
+                            }
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 let flags = NSApp.currentEvent?.modifierFlags ?? []
@@ -347,9 +375,12 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
                             }
                     }
                 }
+                .onDrop(of: [UTType.fileURL], delegate: RowDropDelegate(list: name, rowHeight: UI.s(rowHeight), outline: $dropOutline,
+                                                                           row: { index in rows.indices.contains(index) ? rows[index] : nil },
+                                                                           drop: drop))
                 .overlay {
                     if menu != nil || dragURLs != nil {
-                        RowMenuCatcher(rowHeight: UI.s(rowHeight),
+                        RowMenuCatcher(list: name, rowHeight: UI.s(rowHeight),
                                        menu: menu.map { menu in { index in rows.indices.contains(index) ? menu(rows[index]) : nil } },
                                        drag: dragURLs.map { urls in { index in rows.indices.contains(index) ? urls(rows[index]) : [] } })
                     }
@@ -423,7 +454,47 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
 /// Lies over a list of rows of one height and gives them their right-click menu, and drags their files out of the
 /// window. Only a right-click (or ⌃-click) stops here; every other click, and the scroll wheel, goes through to the
 /// rows. A drag is noticed on its way to them (a local event monitor, there only while the list is on screen).
+/// Rows of a list dragged back onto it (#81). Only what the list itself is dragging lands; files from elsewhere pass
+/// on to the window, which opens folders dropped on it.
+private struct RowDropDelegate<Row>: DropDelegate {
+    var list: String
+    var rowHeight: CGFloat
+    @Binding var outline: String?
+    var row: (Int) -> Row?
+    var drop: ListDrop<Row>?
+
+    private func target(_ info: DropInfo) -> (row: Row, urls: [URL], outline: String)? {
+        guard let drop, rowHeight > 0, let dragged = RowDrag.current, dragged.list == list,
+              info.location.y >= 0, let row = row(Int(info.location.y / rowHeight)),
+              let outline = drop.outline(row, dragged.urls) else { return nil }
+        return (row, dragged.urls, outline)
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        drop != nil && RowDrag.current?.list == list
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let found = target(info)
+        let id = found.map { $0.outline.isEmpty ? nil : $0.outline } ?? nil
+        if outline != id { outline = id }
+        return DropProposal(operation: found == nil ? .forbidden : .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        outline = nil
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        outline = nil
+        guard let found = target(info) else { return false }
+        drop?.perform(found.row, found.urls)
+        return true
+    }
+}
+
 private struct RowMenuCatcher: NSViewRepresentable {
+    var list: String
     var rowHeight: CGFloat
     var menu: ((Int) -> NSMenu?)?
     var drag: ((Int) -> [URL])?
@@ -431,12 +502,14 @@ private struct RowMenuCatcher: NSViewRepresentable {
     func makeNSView(context: Context) -> CatcherView { CatcherView() }
 
     func updateNSView(_ view: CatcherView, context: Context) {
+        view.list = list
         view.rowHeight = rowHeight
         view.menuForRow = menu
         view.urlsForRow = drag
     }
 
     final class CatcherView: NSView, NSDraggingSource {
+        var list = ""
         var rowHeight: CGFloat = 24
         var menuForRow: ((Int) -> NSMenu?)?
         var urlsForRow: ((Int) -> [URL])? {
@@ -519,6 +592,7 @@ private struct RowMenuCatcher: NSViewRepresentable {
                                       contents: icon)
                 return item
             }
+            RowDrag.current = (list, urls)
             let session = beginDraggingSession(with: items, event: event, source: self)
             session.animatesToStartingPositionsOnCancelOrFail = true
             session.draggingFormation = .pile
@@ -527,9 +601,14 @@ private struct RowMenuCatcher: NSViewRepresentable {
             #endif
         }
 
-        /// A copy outside the app (Finder never moves a file out of the repository); nothing inside it.
+        /// A copy outside the app (Finder never moves a file out of the repository). Inside it, a move within the list
+        /// (the file tree's, #81), or a copy of the path (into a terminal); the window takes no folders from a list.
         nonisolated func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-            context == .outsideApplication ? [.copy, .generic] : []
+            context == .outsideApplication ? [.copy, .generic] : [.move, .copy]
+        }
+
+        nonisolated func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+            Task { @MainActor in RowDrag.current = nil }
         }
 
         deinit {

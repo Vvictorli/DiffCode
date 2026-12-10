@@ -112,6 +112,52 @@ extension WorkingTree {
         _ = try await runThere("rm -f -- \(paths.map(SSH.quote).joined(separator: " "))", in: root)
     }
 
+    /// Moves the file or folder at `path` to `destination` as it is, making the folders above it as needed (#81).
+    /// A change of case alone goes by way of another name, for disks that see both names as one.
+    static func moveItem(_ path: String, to destination: String, in root: URL) async throws {
+        let caseOnly = path != destination && path.lowercased() == destination.lowercased()
+        guard root.isSSH else {
+            let fm = FileManager.default
+            let from = root.appendingPathComponent(path), to = root.appendingPathComponent(destination)
+            try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if caseOnly {
+                let aside = root.appendingPathComponent(path + ".diffcode-rename-" + UUID().uuidString.prefix(8))
+                try fm.moveItem(at: from, to: aside)
+                try fm.moveItem(at: aside, to: to)
+            } else {
+                try fm.moveItem(at: from, to: to)
+            }
+            return
+        }
+        let parent = (destination as NSString).deletingLastPathComponent
+        _ = try await runThere((parent.isEmpty ? "" : "mkdir -p -- \(SSH.quote(parent)) && ")
+                               + "mv -- \(SSH.quote(path)) \(SSH.quote(destination))", in: root)
+    }
+
+    /// Removes the folders at `paths`, in that order, where they are empty; leaves the others.
+    static func removeEmptyFolders(_ paths: [String], in root: URL) async {
+        guard !paths.isEmpty else { return }
+        guard root.isSSH else {
+            let fm = FileManager.default
+            for path in paths {
+                let url = root.appendingPathComponent(path)
+                if (try? fm.contentsOfDirectory(atPath: url.path))?.isEmpty == true { try? fm.removeItem(at: url) }
+            }
+            return
+        }
+        _ = try? await runThere(paths.map { "rmdir -- \(SSH.quote($0)) 2>/dev/null" }.joined(separator: "\n") + "\ntrue", in: root)
+    }
+
+    /// Makes the folder at `path` and those above it.
+    static func makeFolder(_ path: String, in root: URL) async throws {
+        guard !path.isEmpty else { return }
+        guard root.isSSH else {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(path), withIntermediateDirectories: true)
+            return
+        }
+        _ = try await runThere("mkdir -p -- \(SSH.quote(path))", in: root)
+    }
+
     /// On another computer, where there is no Trash: moves the files and folders at `paths` into `directory`, named
     /// by their place in the list. Returns where each went, nil for a path with nothing there, and the paths that
     /// could not be moved.

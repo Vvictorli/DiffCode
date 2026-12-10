@@ -94,6 +94,8 @@ enum WorkingTree {
         var moreDirectories: [URL] = []
         /// What the index had before (#35): undoing gives it back, if the index still has what the operation left.
         var index: IndexSnapshot?
+        /// Folders the operation made (a move into a new folder, #81), deepest first: undoing removes those left empty.
+        var createdFolders: [String] = []
 
         func discard() {
             WorkingTree.discardBackups([directory].compactMap { $0 } + moreDirectories)
@@ -327,7 +329,6 @@ enum WorkingTree {
     /// none, into a folder of copies, where they stay until the operation can no longer be undone.
     /// Returns what was moved and the paths that could not be.
     static func trash(_ changes: [FileChange], in root: URL) async throws -> (record: Record, failed: [String]) {
-        let fm = FileManager.default
         let candidates = changes.filter { $0.kind == .untracked || $0.kind == .added }
         // A file that has been committed in the meantime is no longer a new file; it stays.
         let inHead = await pathsInHead(candidates.map(\.path), in: root)
@@ -337,30 +338,50 @@ enum WorkingTree {
         let staged = targets.filter { $0.kind == .added }.map(\.path)
         try await git(["rm", "--cached", "-f", "-q", "--ignore-unmatch"], paths: staged, in: root)
         record.restagePresent = staged
+        failed += try await moveToTrash(targets.map(\.path), record: &record)
+        return (record, failed)
+    }
 
+    /// Moves files and folders of the file tree to the Trash (on another computer: aside, while it can be undone),
+    /// whatever git makes of them (#81). What git tracks then shows as deleted. Files staged as new and never
+    /// committed are taken out of the index first, so that it does not keep what is gone; undoing stages them again.
+    static func trashPaths(_ paths: [String], in root: URL) async throws -> (record: Record, failed: [String]) {
+        var record = Record(root: root)
+        let data = try await Git.run(["--literal-pathspecs", "diff", "--cached", "--name-only", "-z", "--no-renames",
+                                      "--diff-filter=A", "--"] + paths, in: root)
+        let staged = data.split(separator: 0, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
+        try await git(["rm", "--cached", "-f", "-q", "--ignore-unmatch"], paths: staged, in: root)
+        record.restagePresent = staged
+        let failed = try await moveToTrash(paths, record: &record)
+        return (record, failed)
+    }
+
+    /// Moves `paths` to the Trash (aside, on another computer), adding an entry to `record` for each that went.
+    /// Returns the paths that could not be moved.
+    private static func moveToTrash(_ paths: [String], record: inout Record) async throws -> [String] {
+        let root = record.root
         if root.isSSH {
             let directory = try await makeBackupDirectory(for: root)
             record.directory = directory
-            let paths = targets.map(\.path)
             let (moved, notMoved) = try await moveAway(paths, in: root, to: directory)
             for (path, place) in zip(paths, moved) {
                 if let place { record.entries.append(Entry(path: path, backup: place, moved: true)) }
             }
-            failed += notMoved
-            return (record, failed)
+            return notMoved
         }
-        for change in targets {
-            let url = root.appendingPathComponent(change.path)
+        var failed: [String] = []
+        for path in paths {
+            let url = root.appendingPathComponent(path)
             guard stamp(url) != nil else { continue }
             do {
                 var resulting: NSURL?
-                try fm.trashItem(at: url, resultingItemURL: &resulting)
-                record.entries.append(Entry(path: change.path, backup: resulting as URL?, moved: true))
+                try FileManager.default.trashItem(at: url, resultingItemURL: &resulting)
+                record.entries.append(Entry(path: path, backup: resulting as URL?, moved: true))
             } catch {
-                failed.append(change.path)
+                failed.append(path)
             }
         }
-        return (record, failed)
+        return failed
     }
 
     // MARK: Ignoring
@@ -460,6 +481,7 @@ enum WorkingTree {
                 skipped += 1
             }
         }
+        await removeEmptyFolders(record.createdFolders, in: record.root)
         if let index = record.index {
             // The index as it was, where nothing has changed it since.
             let now = (try? await indexEntries(Array(index.after.keys), in: record.root)) ?? [:]

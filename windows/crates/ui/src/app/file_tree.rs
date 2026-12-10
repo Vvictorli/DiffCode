@@ -384,6 +384,24 @@ pub fn match_rows(matches: &[Ranked], changes: &[FileChange], ignored: impl Fn(&
         .collect()
 }
 
+/// A row of the file tree being dragged inside it, to move into the folder it is let go on (#81).
+#[derive(Clone, Debug)]
+pub struct TreeDrag {
+    pub project: super::project::ProjectId,
+    pub path: String,
+    pub is_directory: bool,
+}
+
+/// Where `dragged` goes when let go on `row`: into it when it is a folder, else into the folder it is in. None where
+/// it is already there, or for a folder dragged into itself.
+pub fn drop_destination(dragged: &str, row: &TreeRow) -> Option<String> {
+    let folder = if row.is_directory { row.path.as_str() } else { row.parent_path() };
+    let name = dragged.rsplit('/').next().unwrap_or(dragged);
+    let destination = if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") };
+    let into_itself = folder == dragged || folder.starts_with(&format!("{dragged}/"));
+    (destination != dragged && !into_itself).then_some(destination)
+}
+
 /// Every directory that must be open for `path` to show: "a", "a/b" for "a/b/File.kt".
 pub fn ancestors(path: &str) -> Vec<String> {
     let mut out = Vec::new();

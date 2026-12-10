@@ -169,6 +169,25 @@ pub(super) fn move_away(paths: &[String], root: &Path, directory: &Path) -> Resu
 
 /// `undo`'s files there: in one command, each entry is put back only if its file is still what the operation left.
 /// Returns the new stamp of every path put back, and how many were left as they were.
+/// Moves the file or folder at `path` to `destination` (both relative to `root`), making the folders above it (#81).
+pub(super) fn move_item(path: &str, destination: &str, root: &Path) -> Result<()> {
+    let make = destination.rsplit_once('/').map(|(parent, _)| format!("mkdir -p -- {} && ", quote(parent))).unwrap_or_default();
+    run_there(root, &format!("{make}mv -- {} {}", quote(path), quote(destination)))?;
+    Ok(())
+}
+
+/// Makes the folder at `path` and those above it.
+pub(super) fn make_folder(path: &str, root: &Path) -> Result<()> {
+    run_there(root, &format!("mkdir -p -- {}", quote(path)))?;
+    Ok(())
+}
+
+/// Removes the folders at `paths`, in that order, where they are empty.
+pub(super) fn remove_empty_folders(paths: &[String], root: &Path) {
+    let script: Vec<String> = paths.iter().map(|p| format!("rmdir -- {} 2>/dev/null", quote(p))).collect();
+    let _ = run_there(root, &(script.join("\n") + "\ntrue"));
+}
+
 pub(super) fn undo_there(record: &Record) -> (Vec<(String, Option<Stamp>)>, usize) {
     if record.entries.is_empty() {
         return (Vec::new(), 0);
@@ -193,7 +212,7 @@ pub(super) fn undo_there(record: &Record) -> (Vec<(String, Option<Stamp>)>, usiz
     for entry in &record.entries {
         let (backup, moved) = match &entry.backup {
             Some(Backup::Copy(copy)) => (there(copy), 0),
-            Some(Backup::Aside(place)) => (there(place), 1),
+            Some(Backup::Aside(place)) | Some(Backup::Moved(place)) => (there(place), 1),
             _ => (String::new(), 0),
         };
         script.push_str(&format!("u {} {} {} {moved}\n", quote(&entry.path), quote(&stamp_text(&entry.after)), quote(&backup)));

@@ -243,6 +243,23 @@ enum DebugHooks {
                 let targets = argument.isEmpty ? store.selectedChanges(in: project) : project.changes.filter { $0.path == argument }
                 store.delete(targets, in: project, confirm: parts[0] == "asktrash")
             }
+        case "treerename", "treedelete", "treemove":
+            // #81: "treerename:src/a.js" and "treedelete:src" ask as the tree's menu does; "treemove:src/a.js|lib/a.js"
+            // moves straight away, as a drop does. A path the listing has no file at is taken for a folder.
+            guard let project = store.currentProject else { break }
+            let halves = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            let isDirectory = !(project.treeIndex?.paths.contains(halves[0]) ?? true)
+            switch parts[0] {
+            case "treerename": store.rename(halves[0], isDirectory: isDirectory, in: project)
+            case "treedelete": store.deleteFromTree(halves[0], isDirectory: isDirectory, in: project)
+            default: if halves.count == 2 { store.move(halves[0], isDirectory: isDirectory, to: halves[1], in: project) }
+            }
+        case "treestate":
+            if let project = store.currentProject {
+                let line = "tree: selected=\(project.treeSelectedID ?? "-") browsed=\(project.browsedPath ?? "-") expanded=\(project.treeExpanded.sorted()) "
+                    + "changes=\(project.changes.map { "\($0.kind.letter) \($0.oldPath.map { $0 + "→" } ?? "")\($0.path)" }) toast=\(store.toast ?? "-")\n"
+                FileHandle.standardError.write(Data(line.utf8))
+            }
         case "reverthunk":
             store.rollbackHunk(Int(argument) ?? 0)
         case "committick":

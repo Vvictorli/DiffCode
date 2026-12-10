@@ -379,6 +379,106 @@ class WorkingTreeTests: XCTestCase {
 
 /// The same, on a repository on another computer (#13): a local shell stands in for ssh, as in `SSHTests`, so the
 /// copies, moves and checks run as commands "there", and the files are looked at here.
+// MARK: Rename, move and delete in the file tree (#81)
+
+extension WorkingTreeTests {
+    func testATrackedFileIsRenamedWithGitMvAndComesBack() async throws {
+        let record = try await WorkingTree.move("src/Cart.kt", to: "src/model/Basket.kt", in: repo)
+        XCTAssertFalse(exists("src/Cart.kt"))
+        XCTAssertEqual(read("src/model/Basket.kt"), cart)
+        let now = try await changes()
+        XCTAssertEqual(now["src/model/Basket.kt"]?.kind, .renamed, "\(now)")
+        XCTAssertEqual(now["src/model/Basket.kt"]?.oldPath, "src/Cart.kt")
+
+        let undone = await WorkingTree.undo(record)
+        XCTAssertEqual(undone.skipped, 0)
+        XCTAssertEqual(read("src/Cart.kt"), cart)
+        XCTAssertFalse(exists("src/model/Basket.kt"))
+        XCTAssertFalse(exists("src/model"), "the folder the move made goes with it")
+        let after = try await changes()
+        XCTAssertEqual(after.count, 0, "\(after)")
+    }
+
+    func testAFolderMovesWithWhatGitDoesNotTrackInIt() async throws {
+        try write("src/notes.txt", "mine\n")
+        let record = try await WorkingTree.move("src", to: "lib/main", in: repo)
+        XCTAssertEqual(read("lib/main/Legacy.kt"), "class Legacy\n")
+        XCTAssertEqual(read("lib/main/notes.txt"), "mine\n")
+        XCTAssertFalse(exists("src"))
+        let now = try await changes()
+        XCTAssertEqual(now["lib/main/Cart.kt"]?.kind, .renamed, "\(now)")
+        XCTAssertEqual(now["lib/main/notes.txt"]?.kind, .untracked, "\(now)")
+
+        let undone = await WorkingTree.undo(record)
+        XCTAssertEqual(undone.skipped, 0)
+        XCTAssertEqual(read("src/notes.txt"), "mine\n")
+        XCTAssertEqual(read("src/Cart.kt"), cart)
+        XCTAssertFalse(exists("lib"))
+        let after = try await changes()
+        XCTAssertEqual(Set(after.keys), ["src/notes.txt"])
+    }
+
+    func testAnUntrackedFileIsMovedAsItIs() async throws {
+        try write("scratch.txt", "draft\n")
+        let record = try await WorkingTree.move("scratch.txt", to: "notes/scratch.txt", in: repo)
+        XCTAssertEqual(read("notes/scratch.txt"), "draft\n")
+        XCTAssertFalse(exists("scratch.txt"))
+        _ = await WorkingTree.undo(record)
+        XCTAssertEqual(read("scratch.txt"), "draft\n")
+    }
+
+    func testNothingIsMovedOntoWhatIsThere() async throws {
+        do {
+            _ = try await WorkingTree.move("docs.md", to: "run.sh", in: repo)
+            XCTFail("moved onto run.sh")
+        } catch {}
+        XCTAssertEqual(read("run.sh"), "#!/bin/sh\necho one\necho two\n")
+        XCTAssertTrue(exists("docs.md"))
+    }
+
+    func testATrackedFolderGoesAndComesBack() async throws {
+        let (record, failed) = try await WorkingTree.trashPaths(["src"], in: repo)
+        defer { record.discard() }
+        XCTAssertEqual(failed, [])
+        XCTAssertFalse(exists("src"))
+        _ = await WorkingTree.undo(record)
+        XCTAssertEqual(read("src/Cart.kt"), cart)
+        let after = try await changes()
+        XCTAssertEqual(after.count, 0, "\(after)")
+    }
+
+    func testAFileStagedAsNewLeavesTheIndexWithIt() async throws {
+        try write("src/New.kt", "class New\n")
+        try git("add", "src/New.kt")
+        let (record, _) = try await WorkingTree.trashPaths(["src/New.kt"], in: repo)
+        defer { record.discard() }
+        let now = try await changes()
+        XCTAssertNil(now["src/New.kt"], "\(now)")
+        _ = await WorkingTree.undo(record)
+        let after = try await changes()
+        XCTAssertEqual(after["src/New.kt"]?.kind, .added, "\(after)")
+    }
+
+    func testTypedPathsAreChecked() {
+        let taken: Set<String> = ["src", "src/Cart.kt", "docs.md"]
+        func problem(_ text: String, from old: String = "src/Cart.kt") -> String? {
+            WorkingTree.newPathProblem(text, from: old) { taken.contains($0) }
+        }
+        XCTAssertNil(problem("src/Basket.kt"))
+        XCTAssertNil(problem("./lib/Cart.kt/"))
+        XCTAssertNil(problem("src/Cart.kt"), "unchanged: nothing to do, nothing wrong")
+        XCTAssertNil(problem("src/cart.kt"), "a change of case")
+        XCTAssertNotNil(problem(""))
+        XCTAssertNotNil(problem("docs.md"))
+        XCTAssertNotNil(problem("/etc/Cart.kt"))
+        XCTAssertNotNil(problem("../Cart.kt"))
+        XCTAssertNotNil(problem("src//Cart.kt2"))
+        XCTAssertNotNil(problem(".git/Cart.kt"))
+        XCTAssertNotNil(problem("src/inner", from: "src"), "a folder into itself")
+        XCTAssertEqual(WorkingTree.normalizedPath(" ./a/b/ "), "a/b")
+    }
+}
+
 final class RemoteWorkingTreeTests: WorkingTreeTests {
     private static var savedLauncher: (@Sendable (SSHTarget, String) -> (executable: String, arguments: [String]))?
 

@@ -1172,7 +1172,7 @@ final class AppStore {
         follow(path, in: project)
     }
 
-    private func browse(_ path: String, in project: Project, line: Int?) {
+    func browse(_ path: String, in project: Project, line: Int?) {
         noteRecent(project, path)
         project.browsedPath = path
         viewer.setBaseStamp(project.status.headOID)
