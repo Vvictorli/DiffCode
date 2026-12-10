@@ -172,8 +172,9 @@ final class Project: Identifiable {
     var selectedCommitIDs: Set<String> = []
     var logQuery = ""
     var logAllBranches = false
-    /// A branch or tag whose history the Log lists instead of HEAD's (a full ref name), picked in the Git graph.
-    var logRef: String?
+    /// The branches (or tags) whose history the Log lists instead of HEAD's, as full ref names: ticked in its branch
+    /// menu (#73) or picked in the Git graph. Empty for HEAD's.
+    var logRefs: [String] = []
     /// The commits one side of a comparison has and the other does not (#37), listed instead of HEAD's history.
     var logRange: LogRange?
     /// The author whose commits alone the Log lists (#58); nil for everyone's.
@@ -191,6 +192,9 @@ final class Project: Identifiable {
     var selectedCommitID: String?
     var commitFiles: [FileChange] = []
     var commitBody = ""
+    /// Several commits picked together (#72): for each file listed, the two commits its diff is between. nil while
+    /// one commit is picked.
+    var combined: [String: (after: String, before: String?)]?
     var selectedCommitFileID: String?
     var commitCollapsed: Set<String> = []
 
@@ -311,21 +315,45 @@ final class Project: Identifiable {
         return (comparison.other?.title ?? status.branch ?? "HEAD", comparison.title)
     }
 
-    /// What the Log lists: a comparison's one side (#37), every branch, a branch picked in the Git graph, or HEAD.
+    /// What the Log lists: a comparison's one side (#37), every branch, the branches picked (#73), or HEAD.
     var logScope: [String] {
         if let range = logRange { return range.revisions }
         if logAllBranches { return ["--all"] }
-        return logRef.map { [$0] } ?? []
+        return logRefs
     }
 
-    /// "main", "origin/main", "v1.0" for the Log's branch filter.
-    var logRefLabel: String? {
-        logRef.map { ref in
-            for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] where ref.hasPrefix(prefix) {
-                return String(ref.dropFirst(prefix.count))
-            }
-            return ref
+    /// "main", "main, origin/feature", "main, dev +2" for the Log's branch filter.
+    var logRefsLabel: String? {
+        let names = logRefs.map(Self.shortRefName)
+        switch names.count {
+        case 0: return nil
+        case 1, 2: return names.joined(separator: ", ")
+        default: return "\(names[0]), \(names[1]) +\(names.count - 2)"
         }
+    }
+
+    /// "main", "origin/main", "v1.0" for a full ref name.
+    static func shortRefName(_ ref: String) -> String {
+        for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] where ref.hasPrefix(prefix) {
+            return String(ref.dropFirst(prefix.count))
+        }
+        return ref
+    }
+
+    /// Ticks or unticks a branch in the Log's branch filter (#73).
+    func toggleLogRef(_ name: String) {
+        if let index = logRefs.firstIndex(of: name) { logRefs.remove(at: index) } else { logRefs.append(name) }
+        logAllBranches = false
+        logRange = nil
+        loadLog(reset: true)
+    }
+
+    /// The current branch, or every branch, in the Log (#73).
+    func showLogBranches(all: Bool) {
+        logAllBranches = all
+        logRefs = []
+        logRange = nil
+        loadLog(reset: true)
     }
     var branchLabel: String {
         status.branch ?? (status.headOID.map { String($0.prefix(7)) } ?? (status.isInitial ? L("no commits", "无提交") : "—"))
@@ -475,13 +503,22 @@ final class Project: Identifiable {
     }
 
     func request(for change: FileChange, in commit: Commit, ignoreWhitespace: Bool) -> DiffRequest {
-        DiffRequest(root: url, path: change.path, oldPath: change.oldPath, kind: change.kind,
-                    source: .commit(hash: commit.hash, parent: commit.parents.first), ignoreWhitespace: ignoreWhitespace)
+        // Of several commits picked together (#72), between the two the file's changes are between.
+        let (hash, parent) = combined?[change.path].map { ($0.after, $0.before) } ?? (commit.hash, commit.parents.first)
+        return DiffRequest(root: url, path: change.path, oldPath: change.oldPath, kind: change.kind,
+                           source: .commit(hash: hash, parent: parent), ignoreWhitespace: ignoreWhitespace)
     }
 
     var selectedCommit: Commit? {
         guard let id = selectedCommitID else { return nil }
         return commits.first { $0.id == id }
+    }
+
+    /// The commits picked together in the Log (#72), newest first as it lists them; empty unless there are two or more.
+    var pickedCommits: [Commit] {
+        guard selectedCommitIDs.count > 1 else { return [] }
+        let picked = commits.filter { selectedCommitIDs.contains($0.hash) }
+        return picked.count > 1 ? picked : []
     }
 
     // MARK: Log
@@ -580,8 +617,27 @@ final class Project: Identifiable {
         guard let commit = selectedCommit else {
             commitFiles = []
             commitBody = ""
+            combined = nil
             selectedCommitFileID = nil
             completion()
+            return
+        }
+        // Several commits picked (#72): what they changed together, and their subjects in place of one message.
+        let picked = pickedCommits
+        if !picked.isEmpty {
+            let hashes = picked.map(\.hash)
+            commitTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let files = (try? await Git.combinedFiles(picked, in: self.url)) ?? []
+                if Task.isCancelled || self.pickedCommits.map(\.hash) != hashes { return }
+                self.combined = Dictionary(files.map { ($0.change.path, (after: $0.after, before: $0.before)) }, uniquingKeysWith: { a, _ in a })
+                self.commitFiles = files.map(\.change)
+                self.commitBody = picked.map { "\($0.shortHash)  \($0.subject)" }.joined(separator: "\n")
+                let keep = self.selectedCommitFileID.flatMap { id in self.commitFiles.contains { ChangeRow.fileID($0) == id } ? id : nil }
+                self.selectedCommitFileID = keep ?? ChangeTree.orderedFiles(changes: self.commitFiles, flat: false, filter: "", splitUnversioned: false)
+                    .first.map { ChangeRow.fileID($0) }
+                completion()
+            }
             return
         }
         commitTask = Task { @MainActor [weak self] in
@@ -593,6 +649,7 @@ final class Project: Identifiable {
             if Task.isCancelled || self.selectedCommitID != commit.id { return }
             self.commitFiles = files
             self.commitBody = body
+            self.combined = nil
             // A file's history shows that file in each commit, under whatever name it had there.
             if let history = self.history {
                 let path = self.historyPaths[commit.hash] ?? history.path

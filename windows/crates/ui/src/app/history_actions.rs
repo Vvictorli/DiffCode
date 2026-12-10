@@ -377,7 +377,7 @@ impl App {
         p.history = None;
         p.history_paths.clear();
         p.log_range = Some(range);
-        p.log_ref = None;
+        p.log_refs.clear();
         p.log_all_branches = false;
         p.log_query.set_text("");
         p.browsed_path = None;

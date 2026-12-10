@@ -214,8 +214,9 @@ pub struct Project {
     pub selected_commit_ids: HashSet<String>,
     pub log_query: crate::text_field::TextField,
     pub log_all_branches: bool,
-    /// A branch or tag whose history the Log lists instead of HEAD's (a full ref name), picked in the Git graph.
-    pub log_ref: Option<String>,
+    /// The branches (or tags) whose history the Log lists instead of HEAD's, as full ref names: ticked in its branch
+    /// menu (#73) or picked in the Git graph. Empty for HEAD's.
+    pub log_refs: Vec<String>,
     /// The commits one side of a comparison has and the other does not (#37), listed instead of HEAD's history.
     pub log_range: Option<LogRange>,
     /// The author whose commits alone the Log lists (#58); None for everyone's.
@@ -230,6 +231,9 @@ pub struct Project {
     pub selected_commit_id: Option<String>,
     pub commit_files: Vec<FileChange>,
     pub commit_body: String,
+    /// Several commits picked together (#72): for each file listed, the two commits its diff is between (after,
+    /// before). None while one commit is picked.
+    pub combined: Option<HashMap<String, (String, Option<String>)>>,
     /// The selected commit's message as the Log shows it, to select and copy part of (#65).
     pub commit_message_view: crate::text_field::TextField,
     pub selected_commit_file_id: Option<String>,
@@ -337,7 +341,7 @@ impl Project {
             selected_commit_ids: HashSet::new(),
             log_query: Default::default(),
             log_all_branches: false,
-            log_ref: None,
+            log_refs: Vec::new(),
             log_range: None,
             log_author: None,
             log_authors: Vec::new(),
@@ -348,6 +352,7 @@ impl Project {
             selected_commit_id: None,
             commit_files: Vec::new(),
             commit_body: String::new(),
+            combined: None,
             commit_message_view: crate::text_field::TextField::read_only(),
             selected_commit_file_id: None,
             commit_collapsed: HashSet::new(),
@@ -488,7 +493,7 @@ impl Project {
         }
     }
 
-    /// What the Log lists: a comparison's one side (#37), every branch, a branch picked in the Git graph, or HEAD.
+    /// What the Log lists: a comparison's one side (#37), every branch, the branches picked (#73), or HEAD.
     pub fn log_scope(&self) -> Vec<String> {
         if let Some(range) = &self.log_range {
             return range.revisions();
@@ -496,7 +501,7 @@ impl Project {
         if self.log_all_branches {
             return vec!["--all".to_string()];
         }
-        self.log_ref.clone().into_iter().collect()
+        self.log_refs.clone()
     }
 
     /// The two sides of a branch or commit comparison, for its commit counts (#37): the newer one (the current branch,
@@ -507,16 +512,34 @@ impl Project {
         Some((newer, c.title.clone()))
     }
 
-    /// "main", "origin/main", "v1.0" for the Log's branch filter.
-    pub fn log_ref_label(&self) -> Option<String> {
-        self.log_ref.as_ref().map(|r| {
-            for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
-                if let Some(rest) = r.strip_prefix(prefix) {
-                    return rest.to_string();
-                }
-            }
-            r.clone()
-        })
+    /// "main", "main, origin/feature", "main, dev +2" for the Log's branch filter.
+    pub fn log_refs_label(&self) -> Option<String> {
+        let names: Vec<String> = self.log_refs.iter().map(|r| short_ref_name(r)).collect();
+        match names.len() {
+            0 => None,
+            1..=2 => Some(names.join(", ")),
+            n => Some(format!("{}, {} +{}", names[0], names[1], n - 2)),
+        }
+    }
+
+    /// Reads the branches for the Log's branch menu (#73), then hands them to `show`.
+    pub fn with_branches(&mut self, show: impl FnOnce(&mut super::App, Vec<history::GitRef>) + 'static) {
+        let url = self.url.clone();
+        self.jobs.spawn(move || history::refs(&url).unwrap_or_default(), move |p: &mut Project, refs: Vec<history::GitRef>| {
+            p.events.push(ProjectEvent::Callback(Box::new(move |app: &mut super::App| show(app, refs))));
+        });
+    }
+
+    /// Ticks or unticks a branch in the Log's branch filter (#73).
+    pub fn toggle_log_ref(&mut self, name: &str) {
+        if let Some(i) = self.log_refs.iter().position(|r| r == name) {
+            self.log_refs.remove(i);
+        } else {
+            self.log_refs.push(name.to_string());
+        }
+        self.log_all_branches = false;
+        self.log_range = None;
+        self.load_log(true, 0, None);
     }
 
     pub fn branch_label(&self) -> String {
@@ -693,12 +716,17 @@ impl Project {
     }
 
     pub fn request_in_commit(&self, change: &FileChange, commit: &Commit, ignore_whitespace: bool) -> DiffRequest {
+        // Of several commits picked together (#72), between the two the file's changes are between.
+        let (hash, parent) = match self.combined.as_ref().and_then(|sides| sides.get(&change.path)) {
+            Some((after, before)) => (after.clone(), before.clone()),
+            None => (commit.hash.clone(), commit.parents.first().cloned()),
+        };
         DiffRequest {
             root: self.url.clone(),
             path: change.path.clone(),
             old_path: change.old_path.clone(),
             kind: Some(change.kind),
-            source: Source::Commit { hash: commit.hash.clone(), parent: commit.parents.first().cloned() },
+            source: Source::Commit { hash, parent },
             ignore_whitespace,
             index_version: None,
         }
@@ -733,6 +761,15 @@ impl Project {
     pub fn selected_commit(&self) -> Option<&Commit> {
         let id = self.selected_commit_id.as_ref()?;
         self.commits.iter().find(|c| &c.hash == id)
+    }
+
+    /// The commits picked together in the Log (#72), newest first as it lists them; empty unless there are two or more.
+    pub fn picked_commits(&self) -> Vec<Commit> {
+        if self.selected_commit_ids.len() < 2 {
+            return Vec::new();
+        }
+        let picked: Vec<Commit> = self.commits.iter().filter(|c| self.selected_commit_ids.contains(&c.hash)).cloned().collect();
+        if picked.len() < 2 { Vec::new() } else { picked }
     }
 
     // MARK: Log
@@ -881,11 +918,35 @@ impl Project {
         let Some(commit) = self.selected_commit().cloned() else {
             self.commit_files.clear();
             self.commit_body.clear();
+            self.combined = None;
             self.selected_commit_file_id = None;
             self.events.push(ProjectEvent::Callback(completion));
             return;
         };
         let url = self.url.clone();
+        // Several commits picked (#72): what they changed together, and their subjects in place of one message.
+        let picked = self.picked_commits();
+        if !picked.is_empty() {
+            let hashes: Vec<String> = picked.iter().map(|c| c.hash.clone()).collect();
+            let message = picked.iter().map(|c| format!("{}  {}", c.short_hash(), c.subject)).collect::<Vec<_>>().join("\n");
+            self.jobs.spawn(
+                move || history::combined_files(&picked, &url).unwrap_or_default(),
+                move |p: &mut Project, files: Vec<history::CombinedFile>| {
+                    if p.commit_generation != generation || p.picked_commits().iter().map(|c| &c.hash).ne(hashes.iter()) {
+                        return;
+                    }
+                    p.combined = Some(files.iter().map(|f| (f.change.path.clone(), (f.after.clone(), f.before.clone()))).collect());
+                    p.commit_files = files.into_iter().map(|f| f.change).collect();
+                    p.commit_body = message;
+                    let keep =
+                        p.selected_commit_file_id.clone().filter(|id| p.commit_files.iter().any(|f| ChangeRow::change_id(f) == *id));
+                    p.selected_commit_file_id =
+                        keep.or_else(|| change_tree::ordered_files(&p.commit_files, false, "", false).first().map(ChangeRow::change_id));
+                    p.events.push(ProjectEvent::Callback(completion));
+                },
+            );
+            return;
+        }
         self.jobs.spawn(
             {
                 let commit = commit.clone();
@@ -897,6 +958,7 @@ impl Project {
                 }
                 p.commit_files = files;
                 p.commit_body = body;
+                p.combined = None;
                 // A file's history shows that file in each commit, under whatever name it had there.
                 if let Some(filter) = &p.history {
                     let path = p.history_paths.get(&commit.hash).cloned().unwrap_or_else(|| filter.path.clone());
@@ -1205,4 +1267,14 @@ impl Project {
         }
         true
     }
+}
+
+/// "main", "origin/main", "v1.0" for a full ref name.
+pub fn short_ref_name(r: &str) -> String {
+    for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
+        if let Some(rest) = r.strip_prefix(prefix) {
+            return rest.to_string();
+        }
+    }
+    r.to_string()
 }

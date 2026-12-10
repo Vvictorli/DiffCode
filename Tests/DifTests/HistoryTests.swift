@@ -290,6 +290,43 @@ final class HistoryRepositoryTests: XCTestCase {
         XCTAssertNil(option)
     }
 
+    /// Several commits picked together (#72): a stretch of history as one difference, commits picked here and there
+    /// file by file and without the commits between them.
+    func testCommitsPickedTogetherShowWhatTheyChangedBetweenThem() async throws {
+        try write("h.txt", "h\n")
+        try git("add", "-A")
+        try commit("add h", date: "2026-05-02T10:00:00")
+        try git("rm", "-q", "h.txt")
+        try commit("remove h", date: "2026-05-03T10:00:00")
+        var c: [String: Commit] = [:]
+        for (name, rev) in [("removeH", "HEAD"), ("addH", "HEAD~1"), ("four", "HEAD~2"), ("rename", "HEAD~3"), ("second", "HEAD~4"), ("first", "HEAD~5")] {
+            let found = await Git.commit(rev, in: root)
+            c[name] = try XCTUnwrap(found)
+        }
+        func show(_ names: String...) async throws -> [String] {
+            try await Git.combinedFiles(names.map { c[$0]! }, in: root).map { file in
+                let parts = [file.change.kind.letter, file.change.oldPath.map { "\($0)→" } ?? "", file.change.path,
+                             " +\(file.change.additions ?? -1)", " \(file.before.map { String($0.prefix(7)) } ?? "none")..\(file.after.prefix(7))"]
+                return parts.joined()
+            }
+        }
+        func short(_ name: String) -> String { String(c[name]!.hash.prefix(7)) }
+        // Four and the rename follow one another: what differs from the second commit to four.
+        let following = try await show("four", "rename")
+        XCTAssertEqual(following, ["Rf.txt→g.txt +1 \(short("second"))..\(short("four"))"])
+        // Four and the second do not: each file by itself, and nothing of the rename between them.
+        let apart = try await show("four", "second")
+        XCTAssertEqual(apart, ["Mf.txt +1 \(short("first"))..\(short("second"))", "Mg.txt +1 \(short("rename"))..\(short("four"))"])
+        // A file added and removed again by the commits picked is no change at all; apart, its removal is one.
+        let nothing = try await show("removeH", "addH")
+        XCTAssertEqual(nothing, [])
+        let removal = try await show("removeH", "four")
+        XCTAssertEqual(removal, ["Mg.txt +1 \(short("rename"))..\(short("four"))", "Dh.txt +0 \(short("addH"))..\(short("removeH"))"])
+        // The first commit of all has nothing before it.
+        let fromStart = try await show("second", "first")
+        XCTAssertEqual(fromStart, ["Af.txt +6 none..\(short("second"))"])
+    }
+
     func testComparingWithTheForkPointIncludesCommittedAndUncommittedWork() async throws {
         let mainTip = try await hash("main")
         try git("checkout", "-q", "-b", "work")

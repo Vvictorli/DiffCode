@@ -13,8 +13,8 @@ final class GitGraphModel {
         case all
         /// HEAD, for a detached checkout that no branch row stands for.
         case head
-        /// A full ref name.
-        case ref(String)
+        /// Full ref names: one branch or tag picked, or several, ⌘-clicked in the branch list (#73).
+        case refs([String])
     }
 
     struct BranchRow: Identifiable, Equatable {
@@ -62,6 +62,8 @@ final class GitGraphModel {
     /// Every selected commit (⌘-click), for comparing two. Includes `selectedCommitID`.
     var selectedCommitIDs: Set<String> = []
     var selectedBranchID: String? = "scope:all"
+    /// Every branch row ⌘-clicked (#73), whose branches the graph shows together. Includes `selectedBranchID`.
+    var selectedBranchIDs: Set<String> = []
     var branchFilter = ""
     var collapsedSections: Set<String> = ["tags"]
     var graphFocusToken = 2_000_000
@@ -122,11 +124,23 @@ final class GitGraphModel {
         case .scope(let scope, _, _):
             setScope(scope, branchID: row.id)
         case .ref(let ref):
-            setScope(.ref(ref.name), branchID: row.id)
+            setScope(.refs([ref.name]), branchID: row.id)
         }
     }
 
+    /// Several branch rows ⌘-clicked (#73): the graph shows their branches together, in the order of the list.
+    func pick(rows picked: Set<String>, in rows: [BranchRow]) {
+        let names = rows.filter { picked.contains($0.id) }.compactMap { row -> String? in
+            if case .ref(let ref) = row.kind { return ref.name }
+            return nil
+        }
+        selectedBranchIDs = picked
+        // Down to one again, that one alone.
+        if !names.isEmpty { setScope(.refs(names), branchID: selectedBranchID ?? "") }
+    }
+
     private func setScope(_ scope: Scope, branchID: String) {
+        if case .refs(let names) = scope, names.count > 1 {} else { selectedBranchIDs = [branchID] }
         selectedBranchID = branchID
         guard scope != self.scope else { return }
         self.scope = scope
@@ -138,7 +152,13 @@ final class GitGraphModel {
         switch scope {
         case .all: return L("All branches", "全部分支")
         case .head: return "HEAD"
-        case .ref(let name): return refs.first { $0.name == name }?.shortName ?? name
+        case .refs(let names):
+            let short = names.map { name in refs.first { $0.name == name }?.shortName ?? name }
+            switch short.count {
+            case 0: return "HEAD"
+            case 1, 2: return short.joined(separator: ", ")
+            default: return "\(short[0]), \(short[1]) +\(short.count - 2)"
+            }
         }
     }
 
@@ -173,7 +193,7 @@ final class GitGraphModel {
                 switch scope {
                 case .all: page = try await Git.log(in: root, skip: skip, limit: Self.pageSize, query: "", allBranches: true)
                 case .head: page = try await Git.log(in: root, skip: skip, limit: Self.pageSize, query: "", allBranches: false)
-                case .ref(let name): page = try await Git.log(in: root, skip: skip, limit: Self.pageSize, query: "", allBranches: false, ref: name)
+                case .refs(let names): page = try await Git.log(in: root, skip: skip, limit: Self.pageSize, query: "", scope: names)
                 }
             } catch {
                 failure = error.localizedDescription
@@ -200,7 +220,7 @@ final class GitGraphModel {
 
     /// The picked branch's tip, or the commit HEAD is on.
     private func initialSelection() -> String? {
-        if case .ref(let name) = scope, let target = refs.first(where: { $0.name == name })?.target,
+        if case .refs(let names) = scope, let name = names.first, let target = refs.first(where: { $0.name == name })?.target,
            rows.contains(where: { $0.id == target }) {
             return target
         }
@@ -412,13 +432,13 @@ extension AppStore {
         switch gitGraph.scope {
         case .all:
             project.logAllBranches = true
-            project.logRef = nil
+            project.logRefs = []
         case .head:
             project.logAllBranches = false
-            project.logRef = nil
-        case .ref(let name):
+            project.logRefs = []
+        case .refs(let names):
             project.logAllBranches = false
-            project.logRef = name
+            project.logRefs = names
         }
         project.logQuery = ""
         dismissPopup(restoreFocus: false)

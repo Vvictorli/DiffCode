@@ -242,6 +242,87 @@ extension Git {
         changes.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         return changes
     }
+
+    /// One file of several commits picked together in the Log (#72), and the two revisions its diff is between.
+    struct CombinedFile: Equatable {
+        var change: FileChange
+        /// After the newest of the picked commits that changed it.
+        var after: String
+        /// Before the oldest of them that changed it: that commit's first parent (nil for the first commit of all).
+        var before: String?
+    }
+
+    /// What several commits picked in the Log changed together (#72); `picked` newest first, as the Log lists them.
+    ///
+    /// Commits that follow one another, each the first parent of the one above it, are one stretch of history: their
+    /// changes are what differs across it, as `git diff <oldest>^ <newest>` has them. Commits picked here and there are
+    /// put together file by file, as the JetBrains IDEs put them: only the files they changed, each from before the
+    /// first of them that changed it to after the last.
+    static func combinedFiles(_ picked: [Commit], in dir: URL) async throws -> [CombinedFile] {
+        guard let newest = picked.first, let oldest = picked.last else { return [] }
+        if zip(picked, picked.dropFirst()).allSatisfy({ $0.parents.first == $1.hash }) {
+            let before = oldest.parents.first
+            return try await compareFiles(base: before ?? emptyTree, head: newest.hash, in: dir)
+                .map { CombinedFile(change: $0, after: newest.hash, before: before) }
+        }
+        // Each file they changed, oldest commit first, followed through its renames: the name it had before the first
+        // of them and the one after the last, and the two revisions.
+        struct Span { var first: String; var last: String; var before: String?; var after: String }
+        var spans: [Span] = []
+        for commit in picked.reversed() {
+            for change in try await commitFiles(commit, in: dir) {
+                let was = change.oldPath ?? change.path
+                if let index = spans.firstIndex(where: { $0.last == was }) {
+                    spans[index].last = change.path
+                    spans[index].after = commit.hash
+                } else {
+                    spans.append(Span(first: was, last: change.path, before: commit.parents.first, after: commit.hash))
+                }
+            }
+        }
+        // Then what git sees between the two revisions of each, one command for the files that share them. A file
+        // changed and changed back is not listed, as git sees no difference.
+        var pairs: [(before: String?, after: String, names: [[String]])] = []
+        for span in spans {
+            let names = span.first == span.last ? [span.first] : [span.first, span.last]
+            if let index = pairs.firstIndex(where: { $0.before == span.before && $0.after == span.after }) {
+                pairs[index].names.append(names)
+            } else {
+                pairs.append((span.before, span.after, [names]))
+            }
+        }
+        var files: [CombinedFile] = []
+        var seen = Set<String>()
+        for pair in pairs {
+            for change in try await changes(between: pair.before ?? emptyTree, and: pair.after, of: pair.names, in: dir)
+            where seen.insert(change.path).inserted {
+                files.append(CombinedFile(change: change, after: pair.after, before: pair.before))
+            }
+        }
+        return files.sorted { $0.change.path.localizedStandardCompare($1.change.path) == .orderedAscending }
+    }
+
+    /// What differs between `base` and `head` in the files named (each by its names on the two sides) and no others.
+    private static func changes(between base: String, and head: String, of files: [[String]], in dir: URL) async throws -> [FileChange] {
+        var found: [FileChange] = []
+        // A few hundred names to a command, so that a command line stays short; a renamed file's two names go in the
+        // same one, for git to see the rename.
+        for start in stride(from: 0, to: files.count, by: 200) {
+            let tail = [base, head, "--"] + files[start..<min(start + 200, files.count)].flatMap { $0 }
+            async let namesData = run(["--literal-pathspecs", "diff", "--name-status", "-z", "-M"] + tail, in: dir)
+            async let statData = run(["--literal-pathspecs", "diff", "--numstat", "-z", "-M"] + tail, in: dir)
+            var changes = parseNameStatus(try await namesData)
+            let stats = parseNumstat((try? await statData) ?? Data())
+            for index in changes.indices {
+                if let s = stats[changes[index].path] {
+                    changes[index].additions = s.0
+                    changes[index].deletions = s.1
+                }
+            }
+            found += changes
+        }
+        return found
+    }
 }
 
 extension Hunk {

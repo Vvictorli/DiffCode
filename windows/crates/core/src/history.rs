@@ -661,6 +661,102 @@ pub fn parse_refs(data: &[u8]) -> Vec<GitRef> {
     refs
 }
 
+/// One file of several commits picked together in the Log (#72), and the two revisions its diff is between.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CombinedFile {
+    pub change: FileChange,
+    /// After the newest of the picked commits that changed it.
+    pub after: String,
+    /// Before the oldest of them that changed it: that commit's first parent (None for the first commit of all).
+    pub before: Option<String>,
+}
+
+/// What several commits picked in the Log changed together (#72); `picked` newest first, as the Log lists them.
+///
+/// Commits that follow one another, each the first parent of the one above it, are one stretch of history: their
+/// changes are what differs across it, as `git diff <oldest>^ <newest>` has them. Commits picked here and there are
+/// put together file by file, as the JetBrains IDEs put them: only the files they changed, each from before the first
+/// of them that changed it to after the last.
+pub fn combined_files(picked: &[Commit], dir: &Path) -> git::Result<Vec<CombinedFile>> {
+    let (Some(newest), Some(oldest)) = (picked.first(), picked.last()) else { return Ok(Vec::new()) };
+    if picked.windows(2).all(|w| w[0].parents.first() == Some(&w[1].hash)) {
+        let before = oldest.parents.first().cloned();
+        let changes = compare_files(before.as_deref().unwrap_or(git::EMPTY_TREE), Some(&newest.hash), dir)?;
+        return Ok(changes.into_iter().map(|change| CombinedFile { change, after: newest.hash.clone(), before: before.clone() }).collect());
+    }
+    // Each file they changed, oldest commit first, followed through its renames: the name it had before the first of
+    // them and the one after the last, and the two revisions.
+    struct Span {
+        first: String,
+        last: String,
+        before: Option<String>,
+        after: String,
+    }
+    let mut spans: Vec<Span> = Vec::new();
+    for commit in picked.iter().rev() {
+        for change in git::commit_files(commit, dir)? {
+            let was = change.old_path.clone().unwrap_or_else(|| change.path.clone());
+            match spans.iter_mut().find(|s| s.last == was) {
+                Some(span) => {
+                    span.last = change.path;
+                    span.after = commit.hash.clone();
+                }
+                None => spans.push(Span { first: was, last: change.path, before: commit.parents.first().cloned(), after: commit.hash.clone() }),
+            }
+        }
+    }
+    // Then what git sees between the two revisions of each, one command for the files that share them. A file changed
+    // and changed back is not listed, as git sees no difference.
+    struct Pair {
+        before: Option<String>,
+        after: String,
+        names: Vec<Vec<String>>,
+    }
+    let mut pairs: Vec<Pair> = Vec::new();
+    for span in spans {
+        let names = if span.first == span.last { vec![span.first] } else { vec![span.first, span.last] };
+        match pairs.iter_mut().find(|p| p.before == span.before && p.after == span.after) {
+            Some(pair) => pair.names.push(names),
+            None => pairs.push(Pair { before: span.before, after: span.after, names: vec![names] }),
+        }
+    }
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    for Pair { before, after, names } in pairs {
+        for change in files_between(before.as_deref().unwrap_or(git::EMPTY_TREE), &after, &names, dir)? {
+            if seen.insert(change.path.clone()) {
+                files.push(CombinedFile { change, after: after.clone(), before: before.clone() });
+            }
+        }
+    }
+    files.sort_by(|a, b| a.change.path.cmp(&b.change.path));
+    Ok(files)
+}
+
+/// What differs between `base` and `head` in the files named (each by its names on the two sides) and no others.
+fn files_between(base: &str, head: &str, files: &[Vec<String>], dir: &Path) -> git::Result<Vec<FileChange>> {
+    let mut found = Vec::new();
+    // A few hundred names to a command, so that a command line stays short enough for Windows; a renamed file's two
+    // names go in the same one, for git to see the rename.
+    for batch in files.chunks(200) {
+        let args = |what: &str| -> Vec<String> {
+            let mut a: Vec<String> = ["--literal-pathspecs", "diff", what, "-z", "-M", base, head, "--"].iter().map(|s| s.to_string()).collect();
+            a.extend(batch.iter().flatten().cloned());
+            a
+        };
+        let mut changes = parse_name_status(&git::run(dir, args("--name-status"))?);
+        let stats = parse_numstat(&git::run(dir, args("--numstat")).unwrap_or_default());
+        for change in &mut changes {
+            if let Some(&(a, d)) = stats.get(&change.path) {
+                change.additions = Some(a);
+                change.deletions = Some(d);
+            }
+        }
+        found.extend(changes);
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,5 +866,86 @@ refs/tags/v1\x1fv1\x1ftagobj\x1fpeeled\x1f\x1f\x1f \x1f50\x1f\x1e";
         assert_eq!(labels[2].r#ref, "refs/remotes/origin/fix");
         // A tag of the same name is not a branch: the remote branch stays apart.
         assert_eq!(describe(&RefLabel::labels(&strings(&["tag: refs/tags/fix", "refs/remotes/origin/fix"]))), ["fix (Tag)", "origin/fix (Remote)"]);
+    }
+
+    /// Several commits picked together (#72): a stretch of history as one difference, commits picked here and there
+    /// file by file and without the commits between them.
+    #[test]
+    fn commits_picked_together_show_what_they_changed_between_them() {
+        let root = std::env::temp_dir().join(format!("diffcode-combined-{}", crate::diff::unique_name()));
+        std::fs::create_dir_all(&root).unwrap();
+        let sh = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "Test Author"],
+            &["config", "user.email", "test@example.com"],
+            &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
+        ] {
+            sh(args);
+        }
+        let mut hashes = Vec::new();
+        let mut save = |message: &str| {
+            sh(&["add", "-A"]);
+            sh(&["commit", "-q", "-m", message]);
+            hashes.push(commit("HEAD", &root).unwrap());
+        };
+        write("a.txt", "1\n");
+        write("b.txt", "one\ntwo\nthree\nfour\nfive\n");
+        save("c1");
+        write("a.txt", "1\n2\n");
+        save("c2");
+        write("b.txt", "one\ntwo\nthree\nfour\nfive\nsix\n");
+        save("c3");
+        write("a.txt", "1\n2\n3\n");
+        std::fs::rename(root.join("b.txt"), root.join("c.txt")).unwrap();
+        save("c4");
+        write("d.txt", "d\n");
+        save("c5");
+        std::fs::remove_file(root.join("d.txt")).unwrap();
+        save("c6");
+        let [c1, c2, c3, c4, c5, c6] = <[Commit; 6]>::try_from(hashes).unwrap();
+        type Row = (String, Option<String>, ChangeKind, Option<usize>, String, Option<String>);
+        let show = |picked: &[&Commit]| -> Vec<Row> {
+            let picked: Vec<Commit> = picked.iter().map(|c| (*c).clone()).collect();
+            combined_files(&picked, &root)
+                .unwrap()
+                .into_iter()
+                .map(|f| (f.change.path, f.change.old_path, f.change.kind, f.change.additions, f.after, f.before))
+                .collect()
+        };
+        // c4 and c3 follow one another: what differs from c2 to c4, c3's line in b.txt included.
+        assert_eq!(
+            show(&[&c4, &c3]),
+            vec![
+                ("a.txt".into(), None, ChangeKind::Modified, Some(1), c4.hash.clone(), Some(c2.hash.clone())),
+                ("c.txt".into(), Some("b.txt".into()), ChangeKind::Renamed, Some(1), c4.hash.clone(), Some(c2.hash.clone())),
+            ]
+        );
+        // c4 and c2 do not: a.txt from before c2 to after c4, b.txt only as c4 renamed it, without c3's line.
+        assert_eq!(
+            show(&[&c4, &c2]),
+            vec![
+                ("a.txt".into(), None, ChangeKind::Modified, Some(2), c4.hash.clone(), Some(c1.hash.clone())),
+                ("c.txt".into(), Some("b.txt".into()), ChangeKind::Renamed, Some(0), c4.hash.clone(), Some(c3.hash.clone())),
+            ]
+        );
+        // A file added and removed again by the commits picked is no change at all.
+        assert_eq!(show(&[&c6, &c5]), vec![]);
+        // Picked apart from the one that added it, its removal is one.
+        assert_eq!(
+            show(&[&c6, &c2]),
+            vec![
+                ("a.txt".into(), None, ChangeKind::Modified, Some(1), c2.hash.clone(), Some(c1.hash.clone())),
+                ("d.txt".into(), None, ChangeKind::Deleted, Some(0), c6.hash.clone(), Some(c5.hash.clone())),
+            ]
+        );
+        // The first commit of all has nothing before it.
+        assert_eq!(show(&[&c2, &c1])[0].5, None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

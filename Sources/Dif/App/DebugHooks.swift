@@ -870,6 +870,24 @@ enum DebugHooks {
             // "graphscope:all", or a full ref name: as a click on that row of the branch list.
             let id = argument == "all" ? "scope:all" : (argument == "head" ? "scope:head" : "ref:" + argument)
             if let row = store.gitGraph.branchRows.first(where: { $0.id == id }) { store.gitGraph.pick(row) }
+        case "graphscopes":
+            // "graphscopes:refs/heads/a,refs/heads/b": as ⌘-clicks on those rows of the branch list (#73).
+            let model = store.gitGraph
+            let ids = Set(argument.split(separator: ",").map { "ref:" + $0 })
+            if let first = model.branchRows.first(where: { ids.contains($0.id) }) { model.pick(first) }
+            model.pick(rows: ids, in: model.branchRows)
+            FileHandle.standardError.write(Data("graphscopes: \(model.scopeTitle)\n".utf8))
+        case "logref":
+            // "logref:refs/heads/x": ticks or unticks that branch in the Log's branch menu (#73).
+            store.currentProject?.toggleLogRef(argument)
+        case "branchmenulog":
+            // Prints the Log's branch menu (#73), ticked items with ✓.
+            guard let project = store.currentProject else { break }
+            Task { @MainActor in
+                let refs = (try? await Git.refs(in: project.url)) ?? []
+                let items = LogBranchMenu.menu(for: project, refs: refs).items.map { $0.isSeparatorItem ? "—" : ($0.state == .on ? "✓" : "") + $0.title }
+                FileHandle.standardError.write(Data("branchmenulog: \(items)\n".utf8))
+            }
         case "graphpick":
             if let index = Int(argument), store.gitGraph.rows.indices.contains(index) { store.gitGraph.selectedCommitID = store.gitGraph.rows[index].id }
         case "graphopen":
@@ -929,7 +947,7 @@ enum DebugHooks {
             if let project = store.currentProject {
                 let history = project.history.map { "\($0.label)@\($0.rev.prefix(7))" } ?? "-"
                 let subjects = project.commits.prefix(8).map(\.subject)
-                FileHandle.standardError.write(Data("log: tab=\(project.tab.rawValue) commits=\(project.commits.count) selected=\(project.selectedCommitID?.prefix(7) ?? "-") ref=\(project.logRef ?? "-") all=\(project.logAllBranches) author=\(project.logAuthor?.label ?? "-") files=\(project.commitFiles.count) file=\(project.selectedCommitFileID ?? "-") history=\(history) subjects=\(subjects) viewer=\(describeViewer(store))\n".utf8))
+                FileHandle.standardError.write(Data("log: tab=\(project.tab.rawValue) commits=\(project.commits.count) selected=\(project.selectedCommitID?.prefix(7) ?? "-") ref=\(project.logRefs.isEmpty ? "-" : project.logRefs.joined(separator: ",")) all=\(project.logAllBranches) author=\(project.logAuthor?.label ?? "-") files=\(project.commitFiles.count) file=\(project.selectedCommitFileID ?? "-") history=\(history) subjects=\(subjects) viewer=\(describeViewer(store))\n".utf8))
             }
         // History, Annotate, comparing
         case "annotate": store.viewer.toggleAnnotate()

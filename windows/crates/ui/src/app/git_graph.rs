@@ -22,8 +22,8 @@ pub enum GraphScope {
     All,
     /// HEAD, for a detached checkout that no branch row stands for.
     Head,
-    /// A full ref name.
-    Ref(String),
+    /// Full ref names: one branch or tag picked, or several, Ctrl+clicked in the branch list (#73).
+    Refs(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +70,8 @@ pub struct GitGraph {
     /// Every selected commit (Ctrl+click), for comparing two. Includes `selected_commit_id`.
     pub selected_commit_ids: HashSet<String>,
     pub selected_branch_id: Option<String>,
+    /// Every branch row Ctrl+clicked (#73), whose branches the graph shows together. Includes `selected_branch_id`.
+    pub selected_branch_ids: HashSet<String>,
     pub branch_filter: TextField,
     pub collapsed_sections: HashSet<&'static str>,
     /// Where the dropdown hangs from (the branch label); None for the top left corner.
@@ -101,6 +103,7 @@ impl Default for GitGraph {
             selected_commit_id: None,
             selected_commit_ids: HashSet::new(),
             selected_branch_id: Some("scope:all".into()),
+            selected_branch_ids: HashSet::new(),
             branch_filter: TextField::new(),
             collapsed_sections: ["tags"].into_iter().collect(),
             anchor: None,
@@ -120,7 +123,15 @@ impl GitGraph {
         match &self.scope {
             GraphScope::All => l("All branches", "全部分支"),
             GraphScope::Head => "HEAD".into(),
-            GraphScope::Ref(name) => self.refs.iter().find(|r| &r.name == name).map(|r| r.short_name.clone()).unwrap_or(name.clone()),
+            GraphScope::Refs(names) => {
+                let short = |name: &String| self.refs.iter().find(|r| &r.name == name).map(|r| r.short_name.clone()).unwrap_or(name.clone());
+                match names.as_slice() {
+                    [one] => short(one),
+                    [a, b] => format!("{}, {}", short(a), short(b)),
+                    [a, b, rest @ ..] => format!("{}, {} +{}", short(a), short(b), rest.len()),
+                    [] => "HEAD".into(),
+                }
+            }
         }
     }
 
@@ -161,8 +172,8 @@ impl GitGraph {
 
     /// The picked branch's tip, or the commit HEAD is on.
     fn initial_selection(&self) -> Option<String> {
-        if let GraphScope::Ref(name) = &self.scope {
-            if let Some(target) = self.refs.iter().find(|r| &r.name == name).map(|r| r.target.clone()) {
+        if let GraphScope::Refs(names) = &self.scope {
+            if let Some(target) = names.first().and_then(|name| self.refs.iter().find(|r| &r.name == name)).map(|r| r.target.clone()) {
                 if self.rows.iter().any(|r| r.commit.hash == target) {
                     return Some(target);
                 }
@@ -248,7 +259,7 @@ impl App {
             move || match &scope {
                 GraphScope::All => git::log(&root, skip, PAGE_SIZE, "", true, None),
                 GraphScope::Head => git::log(&root, skip, PAGE_SIZE, "", false, None),
-                GraphScope::Ref(name) => git::log(&root, skip, PAGE_SIZE, "", false, Some(name)),
+                GraphScope::Refs(names) => git::log_scope(&root, skip, PAGE_SIZE, "", names, None),
             },
             move |app: &mut App, result: git::Result<Vec<Commit>>| {
                 let g = &mut app.git_graph;
@@ -291,12 +302,33 @@ impl App {
                 }
             }
             BranchRowKind::Scope { scope, .. } => self.set_graph_scope(scope.clone(), row.id.clone()),
-            BranchRowKind::Ref(r) => self.set_graph_scope(GraphScope::Ref(r.name.clone()), row.id.clone()),
+            BranchRowKind::Ref(r) => self.set_graph_scope(GraphScope::Refs(vec![r.name.clone()]), row.id.clone()),
+        }
+    }
+
+    /// Several branch rows Ctrl+clicked (#73): the graph shows their branches together, in the order of the list.
+    pub fn pick_branch_rows(&mut self, picked: HashSet<String>, rows: &[BranchRow]) {
+        let names: Vec<String> = rows
+            .iter()
+            .filter(|row| picked.contains(&row.id))
+            .filter_map(|row| match &row.kind {
+                BranchRowKind::Ref(r) => Some(r.name.clone()),
+                _ => None,
+            })
+            .collect();
+        self.git_graph.selected_branch_ids = picked;
+        // Down to one again, that one alone.
+        if !names.is_empty() {
+            let primary = self.git_graph.selected_branch_id.clone().unwrap_or_default();
+            self.set_graph_scope(GraphScope::Refs(names), primary);
         }
     }
 
     fn set_graph_scope(&mut self, scope: GraphScope, branch_id: String) {
         let g = &mut self.git_graph;
+        if !matches!(&scope, GraphScope::Refs(names) if names.len() > 1) {
+            g.selected_branch_ids = [branch_id.clone()].into_iter().collect();
+        }
         g.selected_branch_id = Some(branch_id);
         if scope == g.scope {
             return;
@@ -494,15 +526,15 @@ impl App {
         match scope {
             GraphScope::All => {
                 p.log_all_branches = true;
-                p.log_ref = None;
+                p.log_refs.clear();
             }
             GraphScope::Head => {
                 p.log_all_branches = false;
-                p.log_ref = None;
+                p.log_refs.clear();
             }
-            GraphScope::Ref(name) => {
+            GraphScope::Refs(names) => {
                 p.log_all_branches = false;
-                p.log_ref = Some(name);
+                p.log_refs = names;
             }
         }
         p.log_query.set_text("");

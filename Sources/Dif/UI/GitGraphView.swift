@@ -190,6 +190,8 @@ private struct BranchList: View {
             KeyboardList(rows: rows, selection: Binding(get: { model.selectedBranchID }, set: { id in
                              if let row = rows.first(where: { $0.id == id }) { model.pick(row) }
                          }),
+                         // ⌘-click picks several branches, which the graph then shows together (#73).
+                         multiSelection: Binding(get: { model.selectedBranchIDs }, set: { model.pick(rows: $0, in: rows) }),
                          focusToken: model.branchFocusToken, name: "branches", rowHeight: 26,
                          onKey: { event, _ in
                              switch event.keyCode {

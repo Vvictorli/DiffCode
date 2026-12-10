@@ -140,9 +140,11 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     }
     let selectable = |i: usize| rows[i].is_selectable();
     let selected = app.git_graph.selected_branch_id.clone();
+    let picked = app.git_graph.selected_branch_ids.clone();
     let mem = vs.list(Id::new("graph-branches-memory"));
     mem.scroll = app.git_graph.branch_scroll;
-    let view = ListView::new(list_id, area, t.s(26.0), &row_ids, selected.as_deref()).selectable(&selectable);
+    // Ctrl+click picks several branches, which the graph then shows together (#73).
+    let view = ListView::new(list_id, area, t.s(26.0), &row_ids, selected.as_deref()).selectable(&selectable).multi(&picked);
     let result = components::list(ui, mem, view, |ui, i, r, _, _| branch_row(ui, &rows[i], r));
     app.git_graph.branch_scroll = vs.list(Id::new("graph-branches-memory")).scroll;
     branch_tip(ui, vs, area, &rows);
@@ -151,6 +153,9 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
         if let Some(row) = rows.iter().find(|r| &r.id == id) {
             app.pick_branch_row(&row.clone());
         }
+    }
+    if let Some(set) = result.multi.clone() {
+        app.pick_branch_rows(set, &rows);
     }
     if let Some(i) = result.clicked {
         if !rows[i].is_selectable() {
