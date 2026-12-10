@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.27.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.27.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>几个提交合在一起看。</b>在「提交历史」里 <kbd>⌘</kbd> 点选或 <kbd>⇧</kbd> 点选几个提交，下面的文件列表就是它们合在一起的改动，上面列出这几个提交。选的是挨着的一段，显示整段的差异；隔着选的，只列这几个提交改过的文件，每个文件从第一次改它之前看到最后一次改它之后，和 JetBrains 系列 IDE 一样。</li>
+  <li><b>「提交历史」只看某几个分支。</b>搜索框旁的分支按钮现在是一个菜单：当前分支、所有分支，或者勾选几个分支，点一个勾一个。列表上方的标签写着勾了哪些分支，点 × 回到当前分支。在 Git 树的分支列表里 <kbd>⌘</kbd> 点选几个分支，可以看它们合在一起的历史。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>See what several commits changed together.</b> In the Log, <kbd>⌘</kbd>-click or <kbd>⇧</kbd>-click several commits: the files below show their changes together, with the commits' subjects above. Commits that follow one another show the whole stretch as one diff; commits picked here and there show only the files they changed, each from before the first of them that changed it to after the last, as JetBrains IDEs do.</li>
+  <li><b>Show only some branches in the Log.</b> The branch button beside the Log's search field is now a menu: the current branch, all branches, or the branches you tick, one more at each pick. A chip above the list names them; ✕ goes back to the current branch. In the Git graph, <kbd>⌘</kbd>-click several branches in the list to see their history together.</li>
+</ul>
+</body>
+</html>
