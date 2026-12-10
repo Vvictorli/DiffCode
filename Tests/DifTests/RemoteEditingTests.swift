@@ -7,11 +7,11 @@ final class RemoteEditingTests: XCTestCase {
     private var root: URL!
     private let fm = FileManager.default
     private let target = SSHTarget(user: "test", host: "stand-in")
-    private static var savedLauncher: (@Sendable (SSHTarget) -> (executable: String, arguments: [String]))?
+    private static var savedLauncher: (@Sendable (SSHTarget, String) -> (executable: String, arguments: [String]))?
 
     override func setUp() async throws {
         if Self.savedLauncher == nil { Self.savedLauncher = SSH.launcher }
-        SSH.launcher = { _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
+        SSH.launcher = { _, _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
         let made = fm.temporaryDirectory.appendingPathComponent("dif-remote-edit-tests-\(UUID().uuidString)")
         try fm.createDirectory(at: made, withIntermediateDirectories: true)
         root = URL(fileURLWithPath: made.path.withCString { String(cString: realpath($0, nil)) })

@@ -59,7 +59,7 @@ extension Git {
     /// `operation(in:)` wherever the repository is: on another computer (#13) one command looks for every marker.
     static func currentOperation(in gitDirectory: URL) async -> RepoOperation? {
         guard let target = gitDirectory.sshTarget else { return operation(in: gitDirectory) }
-        let script = "cd -- \(SSH.quote(gitDirectory.path)) || exit 3; for n in \(operationMarkers.joined(separator: " ")); do [ -e \"$n\" ] && echo \"$n\"; done; exit 0"
+        let script = "cd -- \(SSH.quote(gitDirectory.remotePath)) || exit 3; for n in \(operationMarkers.joined(separator: " ")); do [ -e \"$n\" ] && echo \"$n\"; done; exit 0"
         guard let reply = try? await SSH.run(script, on: target), reply.status == 0 else { return nil }
         let found = Set(String(decoding: reply.output, as: UTF8.self).split(separator: "\n").map(String.init))
         return operation { found.contains($0) }

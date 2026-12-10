@@ -7,11 +7,11 @@ final class SSHTests: XCTestCase {
     private var root: URL!
     private let fm = FileManager.default
     private let target = SSHTarget(user: "test", host: "stand-in")
-    private static var savedLauncher: (@Sendable (SSHTarget) -> (executable: String, arguments: [String]))?
+    private static var savedLauncher: (@Sendable (SSHTarget, String) -> (executable: String, arguments: [String]))?
 
     override func setUp() async throws {
         if Self.savedLauncher == nil { Self.savedLauncher = SSH.launcher }
-        SSH.launcher = { _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
+        SSH.launcher = { _, _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
         let made = fm.temporaryDirectory.appendingPathComponent("dif-ssh-tests-\(UUID().uuidString)")
         try fm.createDirectory(at: made, withIntermediateDirectories: true)
         // As git names it: /private/var, not /var.
@@ -93,6 +93,77 @@ final class SSHTests: XCTestCase {
         XCTAssertEqual(URL(projectKey: "/srv/app"), URL(fileURLWithPath: "/srv/app"))
         XCTAssertEqual(url.sibling(atPath: "/srv/other").sshTarget, url.sshTarget)
         XCTAssertEqual(url.standardizedFileURL, url)
+    }
+
+    /// A Windows computer (#70) names its folders by drive; they are kept and read back as the same folder, and a
+    /// Unix folder is untouched by any of it.
+    func testAWindowsComputerNamesItsFoldersWithADriveLetter() throws {
+        let home = SSHTarget(host: "home")
+        for typed in ["home:E:/work/app", "home:e:\\work\\app\\", "ssh://home/E:/work/app"] {
+            let location = try XCTUnwrap(SSHLocation(parsing: typed), typed)
+            XCTAssertEqual(location, SSHLocation(target: home, path: "E:/work/app", fromHome: false), typed)
+        }
+        XCTAssertEqual(SSHLocation(parsing: "home:E:/")?.path, "E:/")
+        XCTAssertEqual(SSHLocation(parsing: "home:E")?.fromHome, true, "a single letter is a folder in the home one")
+        XCTAssertEqual(SSHLocation(parsing: "home:E:/work/app")?.shellWord, "'E:/work/app'")
+
+        let url = URL.ssh(home, path: "E:/work/app")
+        XCTAssertEqual(url.projectKey, "ssh://home/E:/work/app")
+        XCTAssertEqual(URL(projectKey: url.projectKey), url)
+        XCTAssertEqual(url.remotePath, "E:/work/app")
+        XCTAssertEqual(url.appendingPathComponent("src").appendingPathComponent("a.txt").remotePath, "E:/work/app/src/a.txt")
+        XCTAssertEqual(url.displayPath, "home:E:/work/app")
+        // Saved before Windows computers were served: read back unchanged, and a folder named `a:` stays a folder.
+        for key in ["ssh://me@server:2222/srv/app", "ssh://home/srv/my%20app", "ssh://home/a:/b"] {
+            let saved = URL(projectKey: key)
+            XCTAssertEqual(saved.projectKey, key)
+            XCTAssertEqual(saved.remotePath, saved.path, key)
+        }
+        XCTAssertTrue(SSH.isAbsolutePath("E:/work/app"))
+        XCTAssertTrue(SSH.isAbsolutePath("E:\\work"))
+        XCTAssertTrue(SSH.isAbsolutePath("/srv/app"))
+        XCTAssertFalse(SSH.isAbsolutePath("E:"))
+        XCTAssertFalse(SSH.isAbsolutePath("src/app"))
+    }
+
+    /// What `cmd.exe` prints for the question asked of a computer that refused `exec /bin/sh`, and what one that is
+    /// not Windows prints.
+    func testAWindowsComputerIsToldByWhatCmdPrints() {
+        let usual = "PROBE_Windows_NT \r\nBASH=C:\\Program Files\\Git\\bin\\bash.exe\r\nBASH=C:\\Program Files\\Git\\cmd\\..\\bin\\bash.exe\r\n"
+        XCTAssertEqual(SSH.gitBash(inAnswer: usual), "C:\\Program Files\\Git\\bin\\bash.exe")
+        XCTAssertEqual(SSH.gitBash(inAnswer: "PROBE_Windows_NT \r\nBASH=E:\\Tools\\Git\\cmd\\..\\bin\\bash.exe\r\n"), "E:\\Tools\\Git\\bin\\bash.exe")
+        XCTAssertEqual(SSH.gitBash(inAnswer: "PROBE_Windows_NT \r\n"), "", "Windows, but no Git Bash")
+        XCTAssertNil(SSH.gitBash(inAnswer: "PROBE_%OS%\n"))
+        XCTAssertNil(SSH.gitBash(inAnswer: ""))
+        XCTAssertFalse(SSH.askWindows.contains(">"), "a redirection would leave a file called nul on a Unix computer")
+        XCTAssertEqual(SSH.windowsShell("C:\\Program Files\\Git\\bin\\bash.exe"), "\"C:\\Program Files\\Git\\bin\\bash.exe\" -s")
+        // Every request opens with the comment a Windows computer may eat, its input included, and keeps its command
+        // in a subshell, whose `exit` ends only it.
+        for request in [SSH.request("cd -- '/srv/app' || exit 4", input: nil), SSH.request("cat", input: Data("x".utf8))] {
+            XCTAssertTrue(request.hasPrefix(SSH.pad), request)
+        }
+        XCTAssertTrue(SSH.request("cd -- '/srv/app' || exit 4", input: nil).contains("( cd -- '/srv/app' || exit 4\n)"))
+        // The folders `find` printed in a workspace there, without hidden ones.
+        let found = SSH.repositories(found: "./business/.git\n./infra/.git\n./.cache/old/.git\n./sub/.hidden/.git\n",
+                                     in: .ssh(SSHTarget(host: "home"), path: "E:/work"))
+        XCTAssertEqual(found.map(\.projectKey), ["ssh://home/E:/work/business", "ssh://home/E:/work/infra"])
+    }
+
+    func testAFolderOfRepositoriesThereIsFoundByOneCommand() async throws {
+        // Outside the test's own repository, which would be found as the folder's.
+        let workspace = fm.temporaryDirectory.appendingPathComponent("dif-ssh-workspace-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: workspace) }
+        for folder in ["one", "two", ".hidden"] {
+            try fm.createDirectory(at: workspace.appendingPathComponent(folder), withIntermediateDirectories: true)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: Git.executable)
+            process.arguments = ["init", "-q", workspace.appendingPathComponent(folder).path]
+            try process.run()
+            process.waitUntilExit()
+        }
+        let found = await Git.repositories(for: .ssh(target, path: workspace.path))
+        XCTAssertEqual(found.map(\.lastPathComponent), ["one", "two"])
+        XCTAssertTrue(found.allSatisfy { $0.isSSH })
     }
 
     func testRepliesComeBackByteForByteWithStatusErrorsAndInput() async throws {
@@ -223,7 +294,7 @@ final class SSHTests: XCTestCase {
 
     func testAConnectionThatCannotStartFailsWithSshsWords() async throws {
         let refused = SSHTarget(host: "refused-\(UUID().uuidString.prefix(8))")
-        SSH.launcher = { _ in ("/bin/sh", ["-c", "echo 'me@host: Permission denied (publickey).' >&2; exit 255"]) }
+        SSH.launcher = { _, _ in ("/bin/sh", ["-c", "echo 'me@host: Permission denied (publickey).' >&2; exit 255"]) }
         do {
             _ = try await SSH.run("true", on: refused)
             XCTFail("no connection")
@@ -232,7 +303,7 @@ final class SSHTests: XCTestCase {
             XCTAssertTrue(error.detail.contains("Permission denied"))
         }
         // A refused login is not tried again by itself...
-        SSH.launcher = { _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
+        SSH.launcher = { _, _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
         do {
             _ = try await SSH.run("true", on: refused)
             XCTFail("still the earlier failure")

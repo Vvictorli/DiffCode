@@ -22,7 +22,7 @@ enum HostFiles {
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else { return nil }
             return try? Data(contentsOf: url, options: .mappedIfSafe)
         }
-        let p = SSH.quote(url.path)
+        let p = SSH.quote(url.remotePath)
         guard let reply = try? await SSH.run("[ -f \(p) ] || exit 3; cat -- \(p)", on: target), reply.status == 0 else { return nil }
         return reply.output
     }
@@ -34,7 +34,7 @@ enum HostFiles {
                   attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
             return try? Data(contentsOf: url)
         }
-        let p = SSH.quote(url.path)
+        let p = SSH.quote(url.remotePath)
         guard let reply = try? await SSH.run("[ -f \(p) ] && [ ! -L \(p) ] || exit 3; cat -- \(p)", on: target),
               reply.status == 0 else { return nil }
         return reply.output
@@ -74,7 +74,7 @@ enum HostFiles {
         guard let target = url.sshTarget else {
             return Task { writeHere(data, to: url, expecting: expected) }
         }
-        let f = SSH.quote(url.path)
+        let f = SSH.quote(url.remotePath)
         var script = "f=\(f)\n[ -d \"$f\" ] && exit 5\n"
         switch expected {
         case .anything:
@@ -138,13 +138,13 @@ enum HostFiles {
     /// Whether something is there (a link is followed).
     static func exists(_ url: URL) async -> Bool {
         guard let target = url.sshTarget else { return FileManager.default.fileExists(atPath: url.path) }
-        return (try? await SSH.run("[ -e \(SSH.quote(url.path)) ]", on: target))?.status == 0
+        return (try? await SSH.run("[ -e \(SSH.quote(url.remotePath)) ]", on: target))?.status == 0
     }
 
     /// What is there, without following a link; nil when nothing is.
     static func info(_ url: URL) async -> Info? {
         guard let target = url.sshTarget else { return localInfo(url) }
-        let p = SSH.quote(url.path)
+        let p = SSH.quote(url.remotePath)
         let script = """
         if [ -L \(p) ]; then t=l; elif [ -d \(p) ]; then t=d; elif [ -f \(p) ]; then t=f; elif [ -e \(p) ]; then t=o; else exit 3; fi
         w=0; [ -w \(p) ] && w=1; x=0; [ -x \(p) ] && x=1; s=0
@@ -196,7 +196,7 @@ enum HostFiles {
             }
         }
         let script = """
-        cd -- \(SSH.quote(directory.path)) 2>/dev/null || exit 3
+        cd -- \(SSH.quote(directory.remotePath)) 2>/dev/null || exit 3
         for f in * .[!.]* ..?*; do if [ -d "$f" ]; then printf 'd/%s\\0' "$f"; elif [ -e "$f" ] || [ -L "$f" ]; then printf 'f/%s\\0' "$f"; fi; done
         """
         guard let reply = try? await SSH.run(script, on: target), reply.status == 0 else { return nil }
@@ -227,7 +227,7 @@ enum HostFiles {
         guard let target = root.sshTarget, !paths.isEmpty else { return [:] }
         let picked = Array(paths.prefix(surveyLimit))
         let script = """
-        cd -- \(SSH.quote(root.path)) 2>/dev/null || exit 3
+        cd -- \(SSH.quote(root.remotePath)) 2>/dev/null || exit 3
         set -- \(picked.map(SSH.quote).joined(separator: " "))
         for f do
           if [ -f "$f" ] && [ ! -L "$f" ]; then
@@ -285,7 +285,7 @@ struct Scratch: Sendable {
         guard let target = root.sshTarget else { return Scratch(url: try WorkingTree.makeBackupDirectory()) }
         let reply = try await SSH.run("mktemp -d \"${TMPDIR:-/tmp}/diffcode.XXXXXX\"", on: target)
         let path = String(decoding: reply.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard reply.status == 0, path.hasPrefix("/") else {
+        guard reply.status == 0, SSH.isAbsolutePath(path) else {
             throw SSHError(kind: .remote, target: target, detail: reply.errorText)
         }
         return Scratch(url: .ssh(target, path: path))
@@ -298,7 +298,7 @@ struct Scratch: Sendable {
             try data.write(to: file)
             return file
         }
-        let reply = try await SSH.run("cat >\(SSH.quote(file.path))", on: target, input: data)
+        let reply = try await SSH.run("cat >\(SSH.quote(file.remotePath))", on: target, input: data)
         guard reply.status == 0 else { throw SSHError(kind: .remote, target: target, detail: reply.errorText) }
         return file
     }
@@ -309,7 +309,7 @@ struct Scratch: Sendable {
         guard let target = url.sshTarget else {
             return (try? FileManager.default.copyItem(at: source, to: file)) != nil ? file : nil
         }
-        let reply = try? await SSH.run("cp -- \(SSH.quote(source.path)) \(SSH.quote(file.path))", on: target)
+        let reply = try? await SSH.run("cp -- \(SSH.quote(source.remotePath)) \(SSH.quote(file.remotePath))", on: target)
         return reply?.status == 0 ? file : nil
     }
 
@@ -319,7 +319,7 @@ struct Scratch: Sendable {
             try? FileManager.default.removeItem(at: file)
             return
         }
-        _ = try? await SSH.run("rm -f -- \(SSH.quote(file.path))", on: target)
+        _ = try? await SSH.run("rm -f -- \(SSH.quote(file.remotePath))", on: target)
     }
 
     /// Removes the folder (in the background for a remote one).
@@ -329,7 +329,7 @@ struct Scratch: Sendable {
             return
         }
         // Only ever a folder `make` made.
-        let path = url.path
+        let path = url.remotePath
         guard path.contains("/diffcode.") else { return }
         Task.detached { _ = try? await SSH.run("rm -rf -- \(SSH.quote(path))", on: target) }
     }

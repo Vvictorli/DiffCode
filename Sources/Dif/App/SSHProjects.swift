@@ -9,8 +9,8 @@ extension AppStore {
         var request = DialogRequest(style: .info, symbol: "network",
                                     title: L("Add a Repository over SSH", "通过 SSH 添加仓库"),
                                     confirmTitle: L("Add", "添加"))
-        request.message = L("The computer and the folder, as for scp: me@server:/srv/app. A port goes in an address: ssh://me@server:2222/srv/app. \(appName) logs in with your SSH keys and agent and ~/.ssh/config.",
-                            "电脑和文件夹，写法和 scp 一样：me@server:/srv/app。带端口时写成 ssh://me@server:2222/srv/app。\(appName) 用你的 SSH 密钥、agent 和 ~/.ssh/config 登录。")
+        request.message = L("The computer and the folder, as for scp: me@server:/srv/app (on Windows, me@pc:D:/code/app). A port goes in an address: ssh://me@server:2222/srv/app. A folder holding several repositories adds them all. \(appName) logs in with your SSH keys and agent and ~/.ssh/config.",
+                            "电脑和文件夹，写法和 scp 一样：me@server:/srv/app（Windows 电脑写成 me@pc:D:/code/app）。带端口时写成 ssh://me@server:2222/srv/app。填一个装着几个仓库的文件夹，会把它们都加进来。\(appName) 用你的 SSH 密钥、agent 和 ~/.ssh/config 登录。")
         request.input = .init(placeholder: "me@server:/srv/app",
                               text: UserDefaults.standard.string(forKey: Self.lastSSHLocationKey) ?? "",
                               problem: { SSHLocation(parsing: $0) == nil ? L("Type a computer and a folder: me@server:/srv/app", "请写电脑和文件夹：me@server:/srv/app") : nil })
@@ -30,8 +30,15 @@ extension AppStore {
                 let folder = location.shellWord
                 let reply = try await SSH.run("[ -d \(folder) ] || exit 3; cd -- \(folder) 2>/dev/null || exit 4; git rev-parse --show-toplevel", on: location.target)
                 let top = String(decoding: reply.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard reply.status == 0, top.hasPrefix("/") else {
+                guard reply.status == 0, SSH.isAbsolutePath(top) else {
                     let said = reply.errorText
+                    // A plain folder holding several repositories, as a workspace usually is: those inside it.
+                    // git says 128 for "not a repository".
+                    if reply.status == 128, !location.fromHome {
+                        let folder = URL.ssh(location.target, path: location.path)
+                        let inside = await SSH.nestedRepositories(in: folder)
+                        if !inside.isEmpty { return self.addSSHWorkspace(folder, repositories: inside, label: location.label) }
+                    }
                     if reply.status == 3 {
                         self.showSSHProblem(L("There is no folder \(location.label).", "没有文件夹 \(location.label)。"), detail: "")
                     } else if reply.status == 4 {
@@ -62,6 +69,28 @@ extension AppStore {
                 self.showSSHProblem(error.localizedDescription, detail: "", target: location.target)
             }
         }
+    }
+
+    /// Adds the repositories found inside a folder there, each in its own right, and keeps the folder as their group
+    /// (#32), as a folder on this Mac is kept: in the main window, where a window of one folder is that group already.
+    private func addSSHWorkspace(_ folder: URL, repositories: [URL], label: String) {
+        if single == nil, !projectGroups.contains(folder.projectKey) { projectGroups.append(folder.projectKey) }
+        var added = 0
+        var landed: Project?
+        for root in repositories {
+            if let existing = projects.first(where: { $0.key == root.projectKey }) {
+                landed = landed ?? existing
+                continue
+            }
+            let project = Project(url: root)
+            addInstalled(project)
+            landed = landed ?? project
+            added += 1
+        }
+        if let landed { select(landed) }
+        persistProjects()
+        showToast(added == 0 ? L("Already in the list", "已经在列表里了")
+                             : L("Added \(added) repositories in \(label)", "已添加 \(label) 里的 \(added) 个仓库"))
     }
 
     /// Why a repository over SSH could not be added, in a dialog: the reason can be long, and may hold a command to copy.

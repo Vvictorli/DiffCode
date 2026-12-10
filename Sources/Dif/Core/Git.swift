@@ -244,7 +244,7 @@ enum Git {
     static func run(_ args: [String], in dir: URL, okStatuses: Set<Int32> = [0],
                     environment extra: [String: String] = [:], input: Data? = nil) async throws -> Data {
         if let target = dir.sshTarget {
-            return try await runRemote(args, in: dir.path, on: target, okStatuses: okStatuses, environment: extra, input: input)
+            return try await runRemote(args, in: dir.remotePath, on: target, okStatuses: okStatuses, environment: extra, input: input)
         }
         let box = ProcessBox()
         return try await withTaskCancellationHandler {
@@ -438,8 +438,12 @@ enum Git {
     /// folder, each followed by the independent repositories inside it (a workspace that is a repository itself,
     /// with others in it).
     static func repositories(for directory: URL) async -> [URL] {
-        // On another computer (#13), only the repository named: looking through its folders would cost a round trip each.
-        if directory.isSSH { return await repositoryRoot(for: directory).map { [$0] } ?? [] }
+        // On another computer (#13): the repository named, or the repositories in a plain folder, found by one command
+        // there; nothing is looked for inside a repository, which would cost a round trip per folder.
+        if directory.isSSH {
+            if let root = await repositoryRoot(for: directory) { return [root] }
+            return await SSH.nestedRepositories(in: directory)
+        }
         var found: [URL] = []
         var seen = Set<String>()
         func add(_ repository: URL) async {

@@ -173,7 +173,8 @@ extension WorkingTree {
             var started = false
             if let real = try? await Git.runString(["rev-parse", "--git-path", "index"], in: root) {
                 let name = real.trimmingCharacters(in: .newlines)
-                let url = name.hasPrefix("/") ? root.sibling(atPath: name) : root.appendingPathComponent(name)
+                let absolute = root.isSSH ? SSH.isAbsolutePath(name) : name.hasPrefix("/")
+                let url = absolute ? root.sibling(atPath: name) : root.appendingPathComponent(name)
                 if await scratch.copy(url, named: "index") != nil,
                    (try? await Git.run(["read-tree", "-m", "HEAD"], in: root, environment: environment)) != nil {
                     started = true

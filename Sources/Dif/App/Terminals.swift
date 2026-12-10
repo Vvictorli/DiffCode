@@ -428,7 +428,7 @@ final class TerminalSession: Identifiable {
         if self.start == nil, let target = directory.sshTarget {
             // A repository on another computer (#13): a login shell there, in its folder. ssh asks for anything it
             // needs (a password, a new host's key) right here.
-            let remote = "cd -- \(SSH.quote(directory.path)) 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l"
+            let remote = "cd -- \(SSH.quote(directory.remotePath)) 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l"
             spawned = PTYProcess.spawn(executable: "/usr/bin/ssh", arguments: ["ssh"] + SSH.configArguments + ["-t"] + target.arguments + [remote],
                                        environment: Shell.environment(directory: start), directory: start, size: view.windowSize)
         } else if let first = self.start {

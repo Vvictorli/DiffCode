@@ -314,13 +314,13 @@ class StagingTests: XCTestCase {
 
 /// The same, on a repository on another computer (#13), with a local shell standing in for ssh as in `SSHTests`.
 final class RemoteStagingTests: StagingTests {
-    private static var savedLauncher: (@Sendable (SSHTarget) -> (executable: String, arguments: [String]))?
+    private static var savedLauncher: (@Sendable (SSHTarget, String) -> (executable: String, arguments: [String]))?
 
     override var repo: URL { .ssh(SSHTarget(user: "test", host: "stand-in"), path: root.path) }
 
     override func setUp() async throws {
         if Self.savedLauncher == nil { Self.savedLauncher = SSH.launcher }
-        SSH.launcher = { _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
+        SSH.launcher = { _, _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
         try await super.setUp()
     }
 

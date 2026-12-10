@@ -372,7 +372,7 @@ enum WorkingTree {
         let path = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         // Relative to the work tree, or absolute from a linked one.
         if let target = root.sshTarget {
-            return path.hasPrefix("/") ? .ssh(target, path: path) : root.appendingPathComponent(path).standardized
+            return SSH.isAbsolutePath(path) ? .ssh(target, path: path) : root.appendingPathComponent(path).standardized
         }
         return (path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)).standardizedFileURL
     }

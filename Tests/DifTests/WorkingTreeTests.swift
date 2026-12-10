@@ -380,13 +380,13 @@ class WorkingTreeTests: XCTestCase {
 /// The same, on a repository on another computer (#13): a local shell stands in for ssh, as in `SSHTests`, so the
 /// copies, moves and checks run as commands "there", and the files are looked at here.
 final class RemoteWorkingTreeTests: WorkingTreeTests {
-    private static var savedLauncher: (@Sendable (SSHTarget) -> (executable: String, arguments: [String]))?
+    private static var savedLauncher: (@Sendable (SSHTarget, String) -> (executable: String, arguments: [String]))?
 
     override var repo: URL { .ssh(SSHTarget(user: "test", host: "stand-in"), path: root.path) }
 
     override func setUp() async throws {
         if Self.savedLauncher == nil { Self.savedLauncher = SSH.launcher }
-        SSH.launcher = { _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
+        SSH.launcher = { _, _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
         try await super.setUp()
     }
 

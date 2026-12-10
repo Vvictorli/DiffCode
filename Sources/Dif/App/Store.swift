@@ -619,12 +619,13 @@ final class AppStore {
         let paths = projects.map(\.key)
         for project in projects where project.key.hasPrefix(folder + "/") { project.refresh() }
         Task { @MainActor in
-            let found = await Git.repositories(for: URL(fileURLWithPath: folder))
+            // A folder on another computer (#13) is kept by its address.
+            let found = await Git.repositories(for: URL(projectKey: folder))
             var added = 0
             for root in found {
-                let path = root.standardizedFileURL.path
+                let path = root.projectKey
                 guard !paths.contains(path), !self.projects.contains(where: { $0.key == path }),
-                      FolderAccess.shared.covers(path) else { continue }
+                      root.isSSH || FolderAccess.shared.covers(path) else { continue }
                 let project = Project(url: root)
                 self.install(project)
                 project.refresh()

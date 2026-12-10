@@ -166,9 +166,11 @@ pub fn is_remote(path: &Path) -> bool {
 /// shell there takes.
 pub fn is_absolute_there(p: &str) -> bool {
     let p = p.trim();
-    if p.starts_with('/') {
-        return true;
-    }
+    p.starts_with('/') || is_drive_path(p)
+}
+
+/// `D:/code`, `d:\\code`: a path on a Windows drive.
+fn is_drive_path(p: &str) -> bool {
     let bytes = p.as_bytes();
     bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\')
 }
@@ -205,8 +207,8 @@ impl Typed {
             let rest = &line[6..];
             let slash = rest.find('/').unwrap_or(rest.len());
             let mut path = rest[slash..].to_string();
-            // `ssh://server/~/app` names a folder in the home folder.
-            if path.starts_with("/~") {
+            // `ssh://server/~/app` names a folder in the home folder, `ssh://pc/D:/code` one on a Windows drive.
+            if path.starts_with("/~") || is_drive_path(&path[path.len().min(1)..]) {
                 path.remove(0);
             }
             (rest[..slash].to_string(), path)
@@ -219,14 +221,20 @@ impl Typed {
         if path_part.contains('\0') {
             return None;
         }
+        // `me@pc:D:/work/app`: a folder named by a Windows drive letter, absolute as much as `/srv/app` is. Kept as git
+        // there writes it, `D:/work/app`, with the drive in capitals: Windows does not tell them apart, and a kept
+        // folder's path reads back a drive only in capitals (`unslashed`), so `d:/work` would come back as `/d:/work`.
+        if is_drive_path(&path_part) {
+            let mut drive = path_part[..1].to_ascii_uppercase() + &path_part[1..].replace('\\', "/");
+            while drive.len() > 3 && drive.ends_with('/') {
+                drive.pop();
+            }
+            return Some(Typed { target, path: drive, from_home: false });
+        }
         while path_part.len() > 1 && path_part.ends_with('/') {
             path_part.pop();
         }
         if path_part.starts_with('/') {
-            return Some(Typed { target, path: path_part, from_home: false });
-        }
-        // `me@server:E:/work/app`: a folder named by a Windows drive letter, absolute as much as `/srv/app` is.
-        if is_absolute_there(&path_part) {
             return Some(Typed { target, path: path_part, from_home: false });
         }
         let relative = if path_part == "~" {
@@ -576,7 +584,10 @@ printf '\n@@DC-READY\n'
 
 /// One request: `command` (a shell command line) with `input` on its standard input, both outputs kept apart.
 pub fn request(command: &str, input: Option<&[u8]>) -> String {
-    let mut text = String::new();
+    // `PAD` opens every request, not just the first, and before its input: on Windows the shell there loses the first
+    // two characters of each piece of input it is handed, so what is lost is a comment rather than the start of a
+    // command. A Unix shell runs the comment and loses nothing.
+    let mut text = PAD.to_string();
     let mut source = "/dev/null";
     if let Some(input) = input {
         text.push_str("$__dc_b >\"$__dc_d/i\" <<'@@DC-INPUT'\n");
@@ -584,10 +595,6 @@ pub fn request(command: &str, input: Option<&[u8]>) -> String {
         text.push_str("@@DC-INPUT\n");
         source = "\"$__dc_d/i\"";
     }
-    // `PAD` opens every request, not just the first: on Windows the shell there loses the first two characters of
-    // each piece of input it is handed, so what is lost is a comment rather than the start of the command. A Unix
-    // shell runs the comment and loses nothing.
-    text.push_str(PAD);
     // A subshell, not braces: several commands end in `exit` (adding a repository, the undo folder), which in a
     // subshell only sets the status but in braces would end the shell and with it the connection. A bracket left
     // open at the end of a line is read on into the next, so the two lines need not arrive together.
@@ -1210,12 +1217,16 @@ pub(crate) mod tests {
         let named = Location { target: Target::parse("home").unwrap(), path: "/a:/b".into() };
         assert_eq!(named.to_path(), PathBuf::from("ssh://home/a:/b"));
         assert_eq!(location(&named.to_path()), Some(named.clone()));
-        // The rest of the two forms.
-        // Backslashes are taken as they come: the shell there takes them once quoted.
-        let back = Typed::parse("home:E:\\work\\app").unwrap();
-        assert_eq!((back.path.as_str(), back.from_home), ("E:\\work\\app", false));
+        // The other ways to type one give the same folder, as git there writes it.
+        for typed in ["home:e:\\work\\app\\", "home:E:\\work\\app", "ssh://home/E:/work/app", "ssh://home/e:/work/app/"] {
+            let same = Typed::parse(typed).unwrap();
+            assert_eq!((same.path.as_str(), same.from_home), ("E:/work/app", false), "{typed}");
+        }
+        // A lowercase drive is kept in capitals, so it reads back as the folder it was.
+        let lower = Location { target: Target::parse("home").unwrap(), path: Typed::parse("home:d:/code").unwrap().path };
+        assert_eq!(location(&lower.to_path()).unwrap().path, "D:/code");
         // A bare drive still is one.
-        assert_eq!(Typed::parse("home:E:/").unwrap().path.as_str(), "E:");
+        assert_eq!(Typed::parse("home:E:/").unwrap().path.as_str(), "E:/");
         // Not a drive: a single letter and no slash is a folder in the home one.
         assert!(Typed::parse("home:E").unwrap().from_home);
         // What `git rev-parse --show-toplevel` prints there is absolute too.
@@ -1297,6 +1308,8 @@ pub(crate) mod tests {
     #[test]
     fn a_request_leaves_its_command_in_a_subshell() {
         let sent = request("cd -- '/srv/app' || exit 4", None);
+        assert!(sent.starts_with(PAD), "{sent}");
+        assert!(request("cat", Some(b"x")).starts_with(PAD), "the pad comes before the input too");
         // Opened with `( ` and closed by `)`, on its own line: what `exit` ends is that subshell.
         assert!(sent.contains("( cd -- '/srv/app' || exit 4\n)"), "{sent}");
         // Not braces, which would end the shell itself.
