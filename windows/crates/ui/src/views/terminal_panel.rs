@@ -61,12 +61,16 @@ pub fn terminal_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, r
         panel_header(app, ui, platform, header, column, maximized);
     }
     let compact = rect.w < t.s(COMPACT_BELOW);
-    let list_w = t.s(if compact { 44.0 } else { 184.0 });
-    let list = Rect::new(body.x, body.y, list_w, body.h);
     let shown = app.shown_terminal();
-    tab_list(app, ui, platform, list, shown, compact);
-    ui.vline(list.right(), body.y, body.h, t.hairline);
-    let right = Rect::new(list.right() + 1.0, body.y, (body.right() - list.right() - 1.0).max(0.0), body.h);
+    // The list of tabs only while it says more than the sidebar does (#76).
+    let mut left = body.x;
+    if app.terminal_list_shown() {
+        let list = Rect::new(body.x, body.y, t.s(if compact { 44.0 } else { 184.0 }), body.h);
+        tab_list(app, ui, platform, list, shown, compact);
+        ui.vline(list.right(), body.y, body.h, t.hairline);
+        left = list.right() + 1.0;
+    }
+    let right = Rect::new(left, body.y, (body.right() - left).max(0.0), body.h);
     match shown {
         Some(id) => {
             let tid = ids::terminal(id);
@@ -207,13 +211,15 @@ fn empty(app: &mut App, ui: &mut Ui, rect: Rect, project: ProjectId) {
 
     let font = t.font_w(12.5, Weight::Medium);
     let title = l("New Terminal Tab", "新建终端标签");
-    let keys = "Ctrl+Shift+T";
+    let keys = app.shortcut_label("term.new");
+    let keys = keys.as_str();
     let icon = t.s(12.0);
     let gap_in = t.s(7.0);
     let title_w = ui.text_width(&title, font).ceil();
-    let keys_w = super::components::key_caps_width(ui, keys, 11.0);
+    // The keys as they are now (#74), none when the user took them away.
+    let keys_w = if keys.is_empty() { 0.0 } else { gap_in + super::components::key_caps_width(ui, keys, 11.0) };
     let pad = t.s(13.0);
-    let w = pad * 2.0 + icon + gap_in + title_w + gap_in + keys_w;
+    let w = pad * 2.0 + icon + gap_in + title_w + keys_w;
     let button = Rect::new((rect.center().x - w / 2.0).round(), top + line_h + gap, w, button_h);
     let r = ui.interact(Id::new("terminal-empty-new"), button);
     ui.round(button, t.s(8.0), t.selection);
@@ -225,8 +231,9 @@ fn empty(app: &mut App, ui: &mut Ui, rect: Rect, project: ProjectId) {
     ui.icon(Icon::Add, Rect::new(x, cy - icon / 2.0, icon, icon), t.text);
     x += icon + gap_in;
     ui.label(Rect::new(x, button.y, title_w + 1.0, button_h), &title, font, t.text);
-    x += title_w + gap_in;
-    key_caps(ui, x, cy, keys, 11.0);
+    if !keys.is_empty() {
+        key_caps(ui, x + title_w + gap_in, cy, keys, 11.0);
+    }
     if r.clicked {
         app.open_terminal(project, None);
     }

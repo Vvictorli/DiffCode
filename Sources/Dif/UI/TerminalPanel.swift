@@ -28,7 +28,8 @@ struct TerminalPanel: View {
             }
             GeometryReader { proxy in
                 HStack(spacing: 0) {
-                    if !manager.sessions.isEmpty {
+                    // The list of tabs only while it says more than the sidebar does (#76).
+                    if manager.listShown(sidebarVisible: store.sidebarVisible) {
                         TerminalTabList(shownID: shown?.id, compact: proxy.size.width < UI.s(Self.compactBelow), scrolls: still == nil)
                         Rectangle().fill(Color.difHairline).frame(width: 1)
                     }
@@ -143,7 +144,7 @@ struct TerminalPanel: View {
                 HStack(spacing: 7) {
                     Image(systemName: "plus")
                     Text(L("New Terminal Tab", "新建终端标签"))
-                    KeyCaps(shortcut: "⌘T")
+                    KeyCaps(shortcut: store.shortcutLabel("term.new"))
                 }
                 .font(.ui(size: 12.5, weight: .medium))
                 .padding(.horizontal, 13)

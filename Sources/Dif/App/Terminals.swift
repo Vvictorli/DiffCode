@@ -632,6 +632,19 @@ final class TerminalManager {
     }
 
     /// The terminal that commands act on in a project: the focused one, else the one last used there.
+    /// Whether the panel lists its tabs (#76). With one terminal in each project and none in the home folder the list
+    /// only repeats the sidebar's projects, so it goes; it comes back with a second terminal in a project or one in the
+    /// home folder. Maximized or with the sidebar hidden it always shows: there it is the way to the other tabs.
+    func listShown(sidebarVisible: Bool) -> Bool {
+        guard !sessions.isEmpty else { return false }
+        if isMaximized || !sidebarVisible { return true }
+        var seen = Set<Project.ID>()
+        return sessions.contains { session in
+            guard let project = session.projectID else { return true }
+            return !seen.insert(project).inserted
+        }
+    }
+
     func active(for project: Project) -> TerminalSession? {
         let own = sessions(for: project)
         if let focused, focused.projectID == project.id { return focused }
@@ -897,7 +910,8 @@ final class TerminalManager {
     }
 
     /// The shell exited, or the terminal was closed: drop the tab and pass focus on. Maximized, to the tab below it in
-    /// the list (above, for the last); otherwise to the project's next tab, and with none the panel goes, as before.
+    /// the list (above, for the last); otherwise to the project's next tab. With none the panel stays, empty for this
+    /// project, while other projects' tabs are in its list (#75), and goes with the last tab.
     func sessionEnded(_ session: TerminalSession) {
         guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
         let before = tabs
@@ -928,6 +942,9 @@ final class TerminalManager {
         if let current, let next = active(for: current) {
             selectedID = next.id
             if wasFocused { focus(next) }
+        } else if !sessions.isEmpty {
+            // Only the tab closed goes: the list keeps the others, and the panel offers a new tab here.
+            if wasFocused { store.focusAfterHiding() }
         } else {
             isVisible = false
             // The terminals may have been all that showed (#43): then the viewer comes back.

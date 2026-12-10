@@ -211,6 +211,17 @@ impl App {
         self.selected.and_then(|p| self.active_terminal(p))
     }
 
+    /// Whether the panel lists its tabs (#76). With one terminal in each project and none in the home folder the list
+    /// only repeats the sidebar's projects, so it goes; it comes back with a second terminal in a project or one in the
+    /// home folder. Maximized or with the sidebar hidden it always shows: there it is the way to the other tabs.
+    pub fn terminal_list_shown(&self) -> bool {
+        if self.terminals.maximized || !self.sidebar_visible {
+            return true;
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.terminals.sessions.iter().any(|s| s.project.is_none_or(|p| !seen.insert(p)))
+    }
+
     /// The terminal commands act on in a project: the focused one, else the one last used there.
     pub fn active_terminal(&self, project: ProjectId) -> Option<SessionId> {
         if let Some(id) = self.focused_terminal().filter(|id| self.terminals.session(*id).is_some_and(|s| s.project == Some(project))) {
@@ -525,8 +536,8 @@ impl App {
     }
 
     /// The shell exited, or the terminal was closed: the tab goes and the keyboard moves on. Maximized, to the tab below
-    /// it in the list (above, for the last); otherwise to the project's next tab, and with none the panel goes, as
-    /// before.
+    /// it in the list (above, for the last); otherwise to the project's next tab. With none the panel stays, empty for
+    /// this project, while other projects' tabs are in its list (#75), and goes with the last tab.
     fn terminal_ended(&mut self, id: SessionId) {
         let Some(index) = self.terminals.sessions.iter().position(|s| s.id == id) else { return };
         let before = self.terminal_tabs();
@@ -572,6 +583,11 @@ impl App {
             self.terminals.selected = Some(next);
             if was_focused {
                 self.focus_terminal_session(next);
+            }
+        } else if !self.terminal_tabs().is_empty() {
+            // Only the tab closed goes: the list keeps the others, and the panel offers a new tab here.
+            if was_focused {
+                self.focus_after_hiding();
             }
         } else {
             self.terminals.visible = false;

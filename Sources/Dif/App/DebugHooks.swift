@@ -354,6 +354,11 @@ enum DebugHooks {
                 session.view.send(txt: argument + "\r")
             }
         case "termhome": store.terminals.openHome()
+        case "termclose":
+            // As the ✕ of the tab that shows (#75).
+            if let session = store.terminals.shown(in: store.currentProject) { store.terminals.close(session) }
+        case "termlist":
+            FileHandle.standardError.write(Data("termlist: shown=\(store.terminals.listShown(sidebarVisible: store.sidebarVisible)) visible=\(store.terminals.isVisible)\n".utf8))
         case "termmax": store.terminals.toggleMaximized()
         case "termmaxframes":
             // "termmaxframes:/dir/prefix": maximizes (or restores) and captures the window as the panel grows, with the
