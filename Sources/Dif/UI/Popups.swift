@@ -986,6 +986,16 @@ struct SettingsView: View {
             row(L("Layout", "布局")) {
                 LayoutChoices()
             }
+            // A list in the sidebar, or tabs along the top of the window (#64).
+            row(L("Show projects as", "项目显示在")) {
+                Picker("", selection: Binding(get: { settings.projectTabs }, set: { store.setProjectTabs($0) })) {
+                    Text(L("Sidebar List", "左侧列表")).tag(false)
+                    Text(L("Tabs at the Top", "顶部标签")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
             // Any command's keys, changed in the keymap (#74).
             row(L("Keymap", "快捷键")) {
                 HStack(spacing: 10) {

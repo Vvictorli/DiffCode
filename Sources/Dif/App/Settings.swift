@@ -148,6 +148,8 @@ final class Settings {
     var logDetailsWidth: Double
     /// How tall the projects may grow above the file tree, as the user dragged it; nil is automatic.
     var projectsHeight: Double?
+    /// The projects as a row of tabs along the top of the window rather than the list in the sidebar (#64).
+    var projectTabs: Bool
     /// How tall the selected commit's details are under the Log's commits, as the user dragged them; nil is the
     /// usual height.
     var logDetailsHeight: Double?
@@ -241,6 +243,7 @@ final class Settings {
         let autoFetch = defaults.object(forKey: "autoFetchMinutes") as? Int ?? 10
         autoFetchMinutes = Self.autoFetchChoices.contains(autoFetch) ? autoFetch : 10
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
+        projectTabs = defaults.bool(forKey: "projectTabs")
         logDetailsHeight = (defaults.object(forKey: "logDetailsHeight") as? Double).map { max(0, $0) }
         logMessageHeight = (defaults.object(forKey: "logMessageHeight") as? Double).map { max(0, $0) }
         gitGraphMaximized = defaults.bool(forKey: "gitGraphMaximized")
@@ -300,6 +303,7 @@ final class Settings {
         defaults.set(prominentScrollbars, forKey: "prominentScrollbars")
         defaults.set(autoFetchMinutes, forKey: "autoFetchMinutes")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
+        defaults.set(projectTabs, forKey: "projectTabs")
         defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
         defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key
         defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")

@@ -40,34 +40,28 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
         super::layout_switches::button(app, ui, right, bar.center().y, true);
     }
 
-    // The header: a caption, the search button and the add button.
-    let header = area.take_top(t.s(34.0));
-    components::section_label(ui, header.x + t.s(16.0), header.center().y + t.s(1.0), header.w - t.s(88.0), &l("Projects", "项目"));
-    let b = Rect::new(header.right() - t.s(8.0) - t.s(26.0), header.center().y - t.s(12.0) + t.s(1.0), t.s(26.0), t.s(24.0));
-    let add = icon_button(ui, Id::new("add-project"), b, Icon::Add, &(app.tip(l("Add Project", "添加项目"), "project.add") + &l(" · right-click for SSH", " · 右键可通过 SSH 添加")), true, false);
-    if add.clicked {
-        app.present_add_project();
-    }
-    if add.secondary {
-        let items = vec![
-            MenuItem::new(l("Add Project…", "添加项目…"), |app| app.present_add_project()).shortcut("Ctrl+N"),
-            MenuItem::new(l("Add Repository over SSH…", "通过 SSH 添加仓库…"), |app| app.present_add_ssh_project()),
-        ];
-        app.open_menu(ui.mouse(), items);
-    }
-    let s = Rect::new(b.x - t.s(1.0) - b.w, b.y, b.w, b.h);
-    let searching = app.project_search.is_some();
-    if icon_button(ui, Id::new("search-projects"), s, Icon::Search, &l("Search Projects", "搜索项目"), true, searching).clicked {
-        if searching {
-            app.end_project_search();
-        } else {
-            app.project_search = Some(Default::default());
-            app.focus_request = Some(ids::project_search());
+    // With the projects as tabs along the top (#64), the sidebar holds what is in the tab on screen and the file tree.
+    let tabs = app.uses_tabs();
+    if !tabs {
+        // The header: a caption, the search button and the add button.
+        let header = area.take_top(t.s(34.0));
+        components::section_label(ui, header.x + t.s(16.0), header.center().y + t.s(1.0), header.w - t.s(88.0), &l("Projects", "项目"));
+        let b = Rect::new(header.right() - t.s(8.0) - t.s(26.0), header.center().y - t.s(12.0) + t.s(1.0), t.s(26.0), t.s(24.0));
+        add_button(app, ui, b);
+        let s = Rect::new(b.x - t.s(1.0) - b.w, b.y, b.w, b.h);
+        let searching = app.project_search.is_some();
+        if icon_button(ui, Id::new("search-projects"), s, Icon::Search, &l("Search Projects", "搜索项目"), true, searching).clicked {
+            if searching {
+                app.end_project_search();
+            } else {
+                app.project_search = Some(Default::default());
+                app.focus_request = Some(ids::project_search());
+            }
         }
-    }
-    if app.project_search.is_some() {
-        let row = area.take_top(t.s(32.0));
-        search_field(app, ui, platform, Rect::new(row.x + t.s(8.0), row.y, row.w - t.s(16.0), t.s(26.0)));
+        if app.project_search.is_some() {
+            let row = area.take_top(t.s(32.0));
+            search_field(app, ui, platform, Rect::new(row.x + t.s(8.0), row.y, row.w - t.s(16.0), t.s(26.0)));
+        }
     }
 
     let footer = area.take_bottom(t.s(34.0));
@@ -75,7 +69,25 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     sidebar_footer(app, ui, footer);
 
     let shows_tree = app.current_project().is_some() && !app.git_missing;
-    if shows_tree {
+    if tabs {
+        // The tab's projects take the room they need, up to about a third, and scroll past that.
+        let Some(key) = app.active_tab() else { return };
+        area.take_top(t.s(6.0));
+        let row = t.s(40.0);
+        let step = row + ROW_SPACING;
+        let count = app.tab_lines(&key).len().max(1) as f32;
+        let all = count * step - ROW_SPACING + BOTTOM_PADDING;
+        let limit = (step * 1.5).max((step * 6.5).min(area.h * 0.34));
+        let h = if all <= limit { all } else { ((limit / step - 0.5).floor() + 0.5) * step };
+        let tree_min = if shows_tree { t.s(TREE_MINIMUM) } else { 0.0 };
+        let list = area.take_top(h.min((area.h - 1.0 - tree_min).max(0.0)));
+        projects(app, vs, ui, list, Some(&key));
+        if shows_tree {
+            ui.hline(area.x, area.y, area.w, t.hairline);
+            area.take_top(1.0);
+            ui.clipped(area, |ui| file_tree::file_tree(app, vs, ui, platform, area));
+        }
+    } else if shows_tree {
         // The projects take the room they need, up to about a third; once the divider has been dragged, exactly that
         // much, blank space and all. The tree keeps at least its bar.
         let room = area.h;
@@ -84,7 +96,7 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
         let (rows, extra) = list_size(app, ui);
         let h = projects_height(t.s(40.0), rows, extra, rect.h, chosen, room, tree_min);
         let list = area.take_top(h.min(area.h));
-        projects(app, vs, ui, list);
+        projects(app, vs, ui, list, None);
         let line = area.y;
         ui.hline(area.x, area.y, area.w, t.hairline);
         area.take_top(1.0);
@@ -105,13 +117,29 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
             app.settings.save();
         }
     } else {
-        projects(app, vs, ui, area);
+        projects(app, vs, ui, area, None);
+    }
+}
+
+/// The button that adds a project; right-click for one over SSH.
+pub(super) fn add_button(app: &mut App, ui: &mut Ui, b: Rect) {
+    let tip = app.tip(l("Add Project", "添加项目"), "project.add") + &l(" · right-click for SSH", " · 右键可通过 SSH 添加");
+    let add = icon_button(ui, Id::new("add-project"), b, Icon::Add, &tip, true, false);
+    if add.clicked {
+        app.present_add_project();
+    }
+    if add.secondary {
+        let items = vec![
+            MenuItem::new(l("Add Project…", "添加项目…"), |app| app.present_add_project()).shortcut("Ctrl+N"),
+            MenuItem::new(l("Add Repository over SSH…", "通过 SSH 添加仓库…"), |app| app.present_add_ssh_project()),
+        ];
+        app.open_menu(ui.mouse(), items);
     }
 }
 
 /// The search over the projects: by name, and for a repository inside another by its path from there. Up and Down
 /// select the projects found in turn, Enter picks one and ends the search, Escape ends it.
-fn search_field(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
+pub(super) fn search_field(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
     let id = ids::project_search();
     if ui.has_focus(id) && !ui.is_consumed() {
         let step = match ui.key() {
@@ -166,12 +194,17 @@ fn list_size(app: &App, ui: &Ui) -> (usize, f32) {
     (rows, if aside.is_empty() { 0.0 } else { ui.theme.s(DIVIDER_HEIGHT) + ROW_SPACING })
 }
 
-fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
+/// The projects' list: all of them, or with the projects as tabs (#64) only those in the tab `tab` (its key), which
+/// neither searches, nor shows the divider, nor drags.
+pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect, tab: Option<&str>) {
     let t = ui.theme;
     let row_h = t.s(40.0);
     let divider_h = t.s(DIVIDER_HEIGHT);
-    let all = app.project_lines();
-    let query = app.project_query();
+    let all = match tab {
+        Some(key) => app.tab_lines(key),
+        None => app.project_lines(),
+    };
+    let query = if tab.is_some() { String::new() } else { app.project_query() };
     let searching = !query.is_empty();
     let found = if query.is_empty() { HashSet::new() } else { app.project_matches(&query) };
     let lines = if query.is_empty() { all.clone() } else { app.project_lines_matching(&found) };
@@ -185,9 +218,11 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     if searching {
         app.project_drag = None;
     }
-    let (kept, aside) = app.project_sections(lines);
+    let (kept, aside) = if tab.is_some() { (lines, Vec::new()) } else { app.project_sections(lines) };
     let aside_count = aside.iter().filter(|l| project_tree::top_level(l)).count();
-    let divider = !aside.is_empty() || app.project_drag.is_some();
+    // A drag belongs to the whole list, not to a tab's.
+    let drag_here = tab.is_none() && app.project_drag.is_some();
+    let divider = !aside.is_empty() || drag_here;
     let folded = app.settings.inactive_folded && !searching;
     let first_aside = aside.first().map(|line| first_root(app, line));
     let item = |line: &project_tree::Line, aside: bool| -> Shown {
@@ -219,8 +254,9 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     let content = (y - ROW_SPACING + BOTTOM_PADDING).max(0.0);
     let divider_top = items.iter().position(|s| matches!(s.kind, Item::Divider)).map(|i| tops[i]);
 
-    let scroll = vs.scroll(Id::new("projects"));
-    if std::mem::take(&mut app.reveal_selected_project) {
+    let salt = if tab.is_some() { "tab" } else { "all" };
+    let scroll = vs.scroll(Id::new("projects").with(salt));
+    if tab.is_none() && std::mem::take(&mut app.reveal_selected_project) {
         // The selected project in sight, as a search that ended leaves the whole list.
         let at = items.iter().position(|s| matches!(s.kind, Item::Project(id, ..) if Some(id) == app.selected));
         if let Some(i) = at {
@@ -228,7 +264,7 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
         }
     }
     let mouse = ui.mouse();
-    if app.project_drag.is_some() {
+    if drag_here {
         // Near an edge the list scrolls along.
         let edge = t.s(24.0);
         let most = (content - rect.h).max(0.0);
@@ -240,14 +276,14 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
             ui.request_repaint();
         }
     }
-    ui.block(Id::new("projects-back"), rect);
-    scroll_area(ui, Id::new("projects-scroll"), rect, content, scroll);
+    ui.block(Id::new("projects-back").with(salt), rect);
+    scroll_area(ui, Id::new("projects-scroll").with(salt), rect, content, scroll);
     let offset = scroll.offset;
 
     // Where a drop would go: below the divider or above it, before the block whose middle is past the pointer.
     let mut drop_line: Option<f32> = None;
     let mut drop_on_divider = false;
-    if let Some(drag) = app.project_drag.as_mut() {
+    if let Some(drag) = app.project_drag.as_mut().filter(|_| drag_here) {
         let at = mouse.y - rect.y + offset;
         let below = divider_top.is_some_and(|d| at >= d);
         let slots: Vec<(ProjectId, f32)> = items
@@ -273,7 +309,7 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
         }
     }
 
-    let dragged = app.project_drag.as_ref().map(|d| d.row);
+    let dragged = app.project_drag.as_ref().filter(|_| drag_here).map(|d| d.row);
     ui.clipped(rect, |ui| {
         for (shown, top) in items.into_iter().zip(tops) {
             let y = rect.y + top - offset;
@@ -301,7 +337,7 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
                 ui.round(row, t.s(8.0), t.sidebar.alpha(0.55));
             }
             // A top-level row that is pulled along starts a drag.
-            if let (Some((roots, path)), None, false) = (shown.top, dragged, searching) {
+            if let (Some((roots, path)), None, false, None) = (shown.top, dragged, searching, tab) {
                 if r.dragging && (ui.mouse().y - ui.press_pos().y).abs() >= t.s(5.0) {
                     app.project_drag = Some(app::ProjectDrag { row: r.id, roots, path, before: None, aside: shown.aside });
                 }
@@ -311,7 +347,7 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
             ui.round(Rect::new(rect.x + t.s(10.0), line_y - 1.0, rect.w - t.s(20.0), 2.0), 1.0, t.accent);
         }
     });
-    if app.project_drag.is_some() {
+    if drag_here {
         let released = matches!(ui.event, Some(Event::MouseUp { button: MouseButton::Left, .. })) || !ui.st.buttons[0];
         if released {
             if let Some(drag) = app.project_drag.take() {
@@ -471,7 +507,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     r
 }
 
-fn group_menu(app: &mut App, folder: PathBuf, members: Vec<usize>, at: Point) {
+pub(super) fn group_menu(app: &mut App, folder: PathBuf, members: Vec<usize>, at: Point) {
     let collapsed = app.is_group_collapsed(&folder);
     let path = folder.display().to_string();
     let show = folder.clone();
@@ -722,7 +758,7 @@ fn branch_label(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) -> bool {
     r.hovered
 }
 
-fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children: bool, derived: bool, top_level: bool) {
+pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children: bool, derived: bool, top_level: bool) {
     let Some(p) = app.project(id) else { return };
     let url = p.url.clone();
     let (up, down) = (app.can_move_project(id, -1), app.can_move_project(id, 1));

@@ -104,7 +104,7 @@ struct TerminalPanel: View {
     }
 
     private var underTrafficLights: Bool {
-        maximized ? !store.isFullScreen : store.isUnderTrafficLights(.terminal)
+        maximized ? !store.isFullScreen && !store.usesTabs : store.isUnderTrafficLights(.terminal)
     }
 
     private func headerRow(title: Bool) -> some View {

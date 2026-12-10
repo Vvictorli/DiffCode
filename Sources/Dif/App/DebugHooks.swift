@@ -735,6 +735,19 @@ enum DebugHooks {
                     scrollView.scrollWheel(with: event)
                 }
             }
+        case "hitinfo":
+            // "hitinfo:x,y" in window points from the top-left: the views under that point, from the one a click would
+            // reach out to the content view, and whether each lets a press there move the window (a title bar row).
+            guard let window = store.window, let frame = window.contentView?.superview else { break }
+            let xy = argument.split(separator: ",").compactMap { Double($0) }
+            guard xy.count == 2, let height = window.contentView?.bounds.height else { break }
+            var view = frame.hitTest(frame.convert(NSPoint(x: xy[0], y: height - xy[1]), from: nil))
+            var chain: [String] = []
+            while let current = view {
+                chain.append("\(String(describing: type(of: current)).prefix(40)) move=\(current.mouseDownCanMoveWindow)")
+                view = current.superview
+            }
+            FileHandle.standardError.write(Data("hitinfo \(chain.joined(separator: " < "))\n".utf8))
         case "hovermove":
             // "hovermove:x,y" in window points from the top-left: a pointer move handed to the owners of the tracking
             // areas under it, the way AppKit hands a real one (SwiftUI's hover sits behind a tracking area).

@@ -10,6 +10,7 @@ mod file_tree;
 mod git_graph;
 mod menu;
 mod popups;
+mod project_tabs;
 mod group_panel;
 mod layout_switches;
 mod project_panel;
@@ -40,14 +41,23 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     ui.fill(bounds, t.window);
     // With no system title bar, the top bar's empty space moves the window; everything drawn later sits over it.
     let caption = platform.caption_buttons();
-    app.caption_width = if caption { caption::BUTTON_W * 3.0 } else { 0.0 };
+    let caption_w = if caption { caption::BUTTON_W * 3.0 } else { 0.0 };
+    // The projects as tabs (#64): a row of their own over everything, the caption buttons at its end, so the panels'
+    // headers below leave them no room.
+    let tabs = app.uses_tabs();
+    app.tabs_height = if tabs { project_tabs::height(ui) } else { 0.0 };
+    app.caption_width = if tabs { 0.0 } else { caption_w };
     if caption {
         ui.window_drag_area(Rect::new(0.0, 0.0, bounds.w, caption::bar_height(ui)));
+    }
+    let content = Rect::new(bounds.x, bounds.y + app.tabs_height, bounds.w, (bounds.h - app.tabs_height).max(0.0));
+    if tabs {
+        project_tabs::tab_bar(app, &mut vs, ui, platform, Rect::new(bounds.x, bounds.y, bounds.w, app.tabs_height), caption_w);
     }
 
     // The parts that show, where the floor plan puts them (#43).
     let preset = app.settings.layout;
-    let layout = layout::solve(preset, &app.shown_regions(), bounds, &app.settings.sizes);
+    let layout = layout::solve(preset, &app.shown_regions(), content, &app.settings.sizes);
     let project = app.current_project().map(|p| p.id);
     // Maximized (or on its way there and back), the terminal panel is drawn over everything else, after it.
     let over = project.is_some() && (app.terminals.maximized || app.terminals.motion.is_some());
@@ -92,11 +102,11 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     }
 
     if let Some(project) = project.filter(|_| over) {
-        // From its place to the whole window, or back; with no place to come from, it is simply there.
-        let docked = layout.rect(Region::Terminal).unwrap_or(bounds);
+        // From its place to the whole window (below the tabs), or back; with no place to come from, it is simply there.
+        let docked = layout.rect(Region::Terminal).unwrap_or(content);
         let k = app.terminals.maximized_amount();
         let lerp = |a: f32, b: f32| a + (b - a) * k;
-        let rect = Rect::new(lerp(docked.x, bounds.x), lerp(docked.y, bounds.y), lerp(docked.w, bounds.w), lerp(docked.h, bounds.h)).snapped(ui.painter.scale());
+        let rect = Rect::new(lerp(docked.x, content.x), lerp(docked.y, content.y), lerp(docked.w, content.w), lerp(docked.h, content.h)).snapped(ui.painter.scale());
         let growing = app.terminals.motion.map_or(app.terminals.maximized, |m| m.1);
         if k < 1.0 {
             ui.painter.shadow(rect, 0.0, t.s(18.0), Color::BLACK.alpha(0.25 * k.min(1.0 - k) * 2.0));
@@ -105,6 +115,7 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
         terminal_panel::terminal_panel(app, ui, platform, rect, project, preset.terminal_column(), at_top, growing);
     }
 
+    project_tabs::all_projects(app, &mut vs, ui, platform);
     popups::popups(app, &mut vs, ui, platform);
     layout_switches::picker(app, ui);
     menu::menu(app, ui);

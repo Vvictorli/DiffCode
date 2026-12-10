@@ -191,6 +191,8 @@ pub struct Settings {
     /// Projects and groups set aside below the sidebar's divider, as less used (#64), and whether they are folded away.
     pub inactive: Vec<PathBuf>,
     pub inactive_folded: bool,
+    /// The projects as a row of tabs along the top of the window rather than the list in the sidebar (#64).
+    pub project_tabs: bool,
     /// The window's place: x, y, width, height in pixels, and whether maximised.
     pub window: Option<(i32, i32, i32, i32, bool)>,
     pub recent_actions: Vec<String>,
@@ -301,6 +303,7 @@ impl Default for Settings {
             terminal_visible: false,
             inactive: Vec::new(),
             inactive_folded: false,
+            project_tabs: false,
             projects: Vec::new(),
             selected_project: None,
             collapsed: Vec::new(),
@@ -424,6 +427,7 @@ impl Settings {
         s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.inactive_folded = b("inactiveFolded").unwrap_or(false);
+        s.project_tabs = b("projectTabs").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
         if let Some(command) = name("editorCommand") {
@@ -555,6 +559,7 @@ impl Settings {
             put("inactive", p.display().to_string());
         }
         put("inactiveFolded", self.inactive_folded.to_string());
+        put("projectTabs", self.project_tabs.to_string());
         for a in &self.recent_actions {
             put("recentAction", a.clone());
         }

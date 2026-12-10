@@ -1160,6 +1160,14 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 let r = row(ui, &mut y, &l("Layout", "布局"));
                 super::layout_switches::settings_choices(app, ui, r.right(), r.center().y);
 
+                // A list in the sidebar, or tabs along the top of the window (#64).
+                let r = row(ui, &mut y, &l("Show projects as", "项目显示在"));
+                let titles = vec![l("Sidebar List", "左侧列表"), l("Tabs at the Top", "顶部标签")];
+                let current = usize::from(app.settings.project_tabs);
+                if let Some(i) = segmented(ui, Id::new("set-project-tabs"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                    app.set_project_tabs(i == 1);
+                }
+
                 // Any command's keys, changed in the keymap (#74).
                 let r = row(ui, &mut y, &l("Keymap", "快捷键"));
                 let changed = app.settings.shortcuts.len();
@@ -1427,7 +1435,7 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
     let t = ui.theme;
     let (rows, notes, extra) = match section {
         // Restart Now under the language, and the version with Check Now under the updates.
-        SettingsSection::General => (5 + usize::from(updates), 0, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
+        SettingsSection::General => (6 + usize::from(updates), 0, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
         SettingsSection::Fonts => (if app.has_terminal() { 5 } else { 3 }, 0, 0.0),
         // The web pictures' line.
         SettingsSection::Viewer => (5, 1, 0.0),

@@ -24,6 +24,7 @@ pub mod launch;
 pub mod layout_actions;
 pub mod partial;
 pub mod project;
+pub mod project_tabs;
 pub mod project_tree;
 pub mod ref_actions;
 pub mod remote_actions;
@@ -308,6 +309,10 @@ pub struct App {
     pub focus_request: Option<Id>,
     /// A file tree row being dragged inside the tree (#81).
     pub tree_drag: Option<file_tree::TreeDrag>,
+    /// The projects as tabs along the top (#64): the row's state.
+    pub tabs: project_tabs::TabsState,
+    /// The height of that row this frame (0 without it).
+    pub tabs_height: f32,
     /// The widget with the keyboard, as of the start of this frame.
     pub focus: Option<Id>,
     /// Where the keyboard was before a popup opened, to give it back.
@@ -434,6 +439,8 @@ impl App {
             requests: Vec::new(),
             focus_request: None,
             tree_drag: None,
+            tabs: Default::default(),
+            tabs_height: 0.0,
             focus: None,
             focus_before_popup: None,
             panels_before_maximize: None,

@@ -93,7 +93,8 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
             return;
         }
         let anchor = app.git_graph.anchor.unwrap_or(Point::new(12.0, 4.0));
-        let rect = graph_rect(window, anchor, app.settings.git_graph_maximized, caption::bar_height(ui), t.scale, app.settings.git_graph_details)
+        let top_bar = caption::bar_height(ui) + app.tabs_height;
+        let rect = graph_rect(window, anchor, app.settings.git_graph_maximized, top_bar, t.scale, app.settings.git_graph_details)
             .snapped(ui.painter.scale());
         components::popup_panel(ui, rect, t.s(12.0));
         ui.block(Id::new("graph-panel"), rect);
