@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.28.1</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.28.1</h2>
+
+<h3>改进</h3>
+<ul>
+  <li><b>终端列表只在有用时显示。</b>每个项目最多一个终端、也没有主目录终端时，终端左侧的列表只是重复侧边栏里的项目，现在不再显示；某个项目开了第二个终端或开了主目录终端时才出现。最大化或隐藏侧边栏时一直显示。</li>
+</ul>
+<h3>修复</h3>
+<ul>
+  <li><b>关闭终端标签不再把整个终端区藏起来。</b>关掉当前项目最后一个终端时，即使别的项目还有终端，整个终端区也会被隐藏。现在只关这一个标签，终端区显示「新建终端标签」。</li>
+  <li>「新建终端标签」按钮上显示的是你在快捷键面板里设的快捷键。</li>
+</ul>
+
+<hr>
+
+<h3>Changed</h3>
+<ul>
+  <li><b>The terminal list shows only when it says something new.</b> While each project has at most one terminal and none is open in the home folder, the list beside the terminal only repeated the projects in the sidebar, so it is gone; it comes back with a second terminal in a project or one in the home folder. Maximized, or with the sidebar hidden, it always shows.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+  <li><b>Closing a terminal tab no longer hides the whole terminal.</b> Closing the last terminal of the project in view hid the terminal although other projects' tabs were still there. Now only that tab goes, and the terminal offers a new tab for this project.</li>
+  <li>The key shown on <i>New Terminal Tab</i> is the one you gave it in the keymap.</li>
+</ul>
+</body>
+</html>
