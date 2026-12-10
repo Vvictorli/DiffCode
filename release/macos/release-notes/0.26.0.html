@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.26.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.26.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>通过 SSH 打开 Windows 电脑上的仓库。</b>「通过 SSH 添加仓库…」现在也能连 Windows 电脑：那台电脑开着 OpenSSH 服务器（默认的 cmd shell 不用改）、装了 Git for Windows 就行，输入 <code>me@pc:D:/code/app</code>。DiffCode 会认出它是 Windows，通过那边的 Git Bash 运行 git，在 Unix 电脑上能用的这里都能用。感谢 @orzyyyy 贡献 Windows 和 Linux 版，Mac 版也一并加上了。</li>
+  <li><b>通过 SSH 添加装着几个仓库的文件夹。</b>输入一个装着几个仓库的文件夹，比如 <code>server:/srv</code> 或 <code>me@pc:D:/code</code>，里面的仓库会全部加进来，在项目列表里显示成一组，和在本机添加工作区文件夹一样。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Repositories on Windows computers over SSH.</b> Add Repository over SSH… now also reaches a Windows computer that runs OpenSSH Server (with its default cmd shell) and has Git for Windows: type <code>me@pc:D:/code/app</code>. DiffCode notices it is Windows and runs git through Git Bash there, so everything that works on a Unix computer works there too. Thanks to @orzyyyy for the Windows and Linux version; the Mac version does the same.</li>
+  <li><b>A folder of repositories over SSH.</b> Type a folder that holds several repositories, such as <code>server:/srv</code> or <code>me@pc:D:/code</code>, and all of them are added, as one group in the projects list, the way a workspace folder on your own computer is.</li>
+</ul>
+</body>
+</html>
