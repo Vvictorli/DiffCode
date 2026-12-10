@@ -404,18 +404,25 @@ pub fn config_arguments() -> Vec<String> {
     }
 }
 
+/// ssh's arguments for `target`, up to the command to run there: no terminal, no questions asked, and a connection
+/// that is given up when the computer stops answering.
+fn ssh_arguments(target: &Target) -> Vec<String> {
+    let mut args = vec!["-T".to_string()];
+    args.extend(config_arguments());
+    for option in ["BatchMode=yes", "ConnectTimeout=15", "ServerAliveInterval=10", "ServerAliveCountMax=3"] {
+        args.push("-o".into());
+        args.push(option.into());
+    }
+    args.extend(target.arguments());
+    args
+}
+
 fn launch(target: &Target, shell: &Shell) -> (PathBuf, Vec<String>) {
     let custom = launcher_slot().lock().unwrap().clone();
     if let Some(started) = custom.and_then(|launcher| launcher(target)) {
         return started;
     }
-    let mut args = config_arguments();
-    for option in ["BatchMode=yes", "ConnectTimeout=15", "ServerAliveInterval=10", "ServerAliveCountMax=3"] {
-        args.push("-o".into());
-        args.push(option.into());
-    }
-    args.insert(0, "-T".into());
-    args.extend(target.arguments());
+    let mut args = ssh_arguments(target);
     args.push(shell_command(shell));
     (program(), args)
 }
@@ -428,10 +435,7 @@ fn launch(target: &Target, shell: &Shell) -> (PathBuf, Vec<String>) {
 /// the conversation from standard input, exactly as the commands are sent.
 fn shell_command(shell: &Shell) -> String {
     match shell {
-        // None means the machine is Windows but has no Git Bash: there is no shell to start, and the connection
-        // says so in words of its own (see `Session::connect`).
-        Shell::Windows(Some(bash)) => bash.clone(),
-        Shell::Windows(None) => windows_shell("%ProgramFiles%\\Git\\bin\\bash.exe"),
+        Shell::Windows(command) => command.clone(),
         Shell::Posix => "exec /bin/sh".to_string(),
     }
 }
@@ -443,7 +447,7 @@ fn shell_command(shell: &Shell) -> String {
 ///
 /// Written for `cmd.exe`, which is what a Windows `sshd` hands a command to unless DefaultShell was changed. A
 /// `sshd` set to PowerShell is not served: it reads `"…\bash.exe" -s` as a string rather than a command, and would
-/// need `&` in front, which `cmd.exe` does not take. `Session::connect` says so rather than failing obscurely.
+/// need `&` in front, which `cmd.exe` does not take; the connection then fails with PowerShell's own words.
 ///
 /// The catch is a Windows quirk: the first line of each piece of input loses its first two characters before bash
 /// sees it — `echo AAA` arrives as `u` and `cho` — however exactly ssh carried the bytes (checked with `od -c` on
@@ -462,9 +466,8 @@ const PAD: &str = "# padding: the first two characters of this line are lost on 
 enum Shell {
     /// `exec /bin/sh`: every Unix computer, and what is tried first everywhere.
     Posix,
-    /// Windows, whose Git Bash is started instead (see `windows_shell`). The path is kept so that a computer found
-    /// to have none is not looked at twice.
-    Windows(Option<String>),
+    /// Windows: the command that starts its Git Bash (see `windows_shell`).
+    Windows(String),
 }
 
 fn shells() -> &'static Mutex<HashMap<Target, Shell>> {
@@ -482,50 +485,40 @@ fn remember_shell(target: &Target, shell: Shell) {
     shells().lock().unwrap().insert(target.clone(), shell);
 }
 
-
-/// Asks a computer that refused `exec /bin/sh` whether it runs Windows, and where its Git Bash is.
+/// Asked of a computer that refused `exec /bin/sh`: whether it runs Windows, and where its Git Bash is.
 ///
 /// Asked only after that failure, so a Unix computer never sees this command: it costs no second connection and
 /// leaves nothing behind. The wording of the failure is no help here — `cmd.exe` translates its complaints, and a
 /// Chinese Windows says `'exec' 不是内部或外部命令`, which no match on English could catch. What is asked instead
-/// is something only `cmd.exe` can answer: `%OS%` is expanded by it and by nothing else.
+/// is something only `cmd.exe` can answer: `%OS%` is expanded by it and by nothing else, so `PROBE_%OS%` comes back
+/// as `PROBE_Windows_NT` there alone. The same line goes on to print where the Git Bash is, so one connection
+/// answers both: the usual installs, then the one worked out from where `git` is on the PATH (a Git on another
+/// drive), whose `…\cmd\git.exe` sits two folders below the same install's `bin\bash.exe`.
 ///
-/// `PROBE_%OS%` comes back as `PROBE_Windows_NT` under `cmd.exe`, and as `PROBE_%OS%` under PowerShell or a Unix
-/// shell. Under `cmd.exe` the same command goes on to print where the Git Bash is, so one connection answers both.
-/// Nothing is redirected: `2>nul` would leave a file called `nul` in a Unix home folder, and a PowerShell line
-/// would cost another connection to ask.
-fn ask_windows(target: &Target) -> Option<WindowsAnswer> {
-    // Each `if` is in its own brackets: joined with `&`, an `if` that is false swallows what follows it, and the
-    // last of them must still run when the first two do not.
-    const ASK: &str = concat!(
-        "echo PROBE_%OS%",
-        " & (if exist \"%ProgramFiles%\\Git\\bin\\bash.exe\" echo BASH=%ProgramFiles%\\Git\\bin\\bash.exe)",
-        " & (if exist \"%LOCALAPPDATA%\\Programs\\Git\\bin\\bash.exe\" echo BASH=%LOCALAPPDATA%\\Programs\\Git\\bin\\bash.exe)",
-        " & for /f \"delims=\" %G in ('where git') do @if exist \"%~dpG..\\bin\\bash.exe\" echo BASH=%~dpG..\\bin\\bash.exe",
-    );
-    let said = ask(target, ASK)?;
-    // `cmd.exe` expands `%OS%`, so `PROBE_Windows_NT` is its answer and nothing else reaches it. A `sshd` set to
-    // PowerShell prints the word as it stands — the same as a Unix shell — and is told apart by the `BASH=` lines
-    // being absent while the word came back unexpanded, which only a Windows shell does.
-    if said.contains("PROBE_Windows_NT") {
-        let bash = said.lines().filter_map(|line| line.strip_prefix("BASH=")).map(str::trim).find(|p| !p.is_empty()).map(without_dot_dot);
-        return Some(WindowsAnswer::Cmd(bash));
-    }
-    if said.contains("PROBE_%OS%") {
-        // `%OS%` survived, so this is not `cmd.exe`. It is PowerShell when the rest of the line did not run either:
-        // `cmd.exe` would have printed the `if` results after the expansion.
-        return Some(WindowsAnswer::PowerShell);
-    }
-    None
+/// Each `if` is in its own brackets: joined with `&`, an `if` that is false swallows what follows it. Nothing is
+/// redirected: `2>nul` would leave a file called `nul` in a Unix home folder. (A PowerShell `sshd` cannot parse the
+/// line at all, and prints nothing.)
+const ASK_WINDOWS: &str = concat!(
+    "echo PROBE_%OS%",
+    " & (if exist \"%ProgramFiles%\\Git\\bin\\bash.exe\" echo BASH=%ProgramFiles%\\Git\\bin\\bash.exe)",
+    " & (if exist \"%LOCALAPPDATA%\\Programs\\Git\\bin\\bash.exe\" echo BASH=%LOCALAPPDATA%\\Programs\\Git\\bin\\bash.exe)",
+    " & for /f \"delims=\" %G in ('where git') do @if exist \"%~dpG..\\bin\\bash.exe\" echo BASH=%~dpG..\\bin\\bash.exe",
+);
+
+/// What a computer that refused `exec /bin/sh` answered to `ASK_WINDOWS`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Answer {
+    /// Not a Windows computer whose `sshd` runs `cmd.exe`: the failure stands as it was.
+    NotWindows,
+    /// Windows, with the first Git Bash found there, if any.
+    Windows(Option<String>),
 }
 
-/// What a computer that refused `exec /bin/sh` turned out to be.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum WindowsAnswer {
-    /// `cmd.exe`, with the Git Bash found on it (None when there is none).
-    Cmd(Option<String>),
-    /// A `sshd` whose DefaultShell is PowerShell, which this does not serve (see `windows_shell`).
-    PowerShell,
+fn read_answer(said: &str) -> Answer {
+    if !said.contains("PROBE_Windows_NT") {
+        return Answer::NotWindows;
+    }
+    Answer::Windows(said.lines().filter_map(|line| line.strip_prefix("BASH=")).map(str::trim).find(|p| !p.is_empty()).map(without_dot_dot))
 }
 
 /// A path with its `..` taken out: `D:\Git\cmd\..\bin\bash.exe` is `D:\Git\bin\bash.exe`.
@@ -551,13 +544,7 @@ fn without_dot_dot(path: &str) -> String {
 
 /// Runs `command` there with no shell named, and returns what it printed. None when ssh could not be started.
 fn ask(target: &Target, command: &str) -> Option<String> {
-    let mut args = config_arguments();
-    for option in ["BatchMode=yes", "ConnectTimeout=15"] {
-        args.push("-o".into());
-        args.push(option.into());
-    }
-    args.insert(0, "-T".into());
-    args.extend(target.arguments());
+    let mut args = ssh_arguments(target);
     args.push(command.to_string());
     let mut process = Command::new(program());
     process.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -660,29 +647,20 @@ impl Session {
             return Err(error);
         }
         // What refused it: a Windows computer, and where its Git Bash is — or none, which is worth saying plainly.
-        let bash = match ask_windows(target) {
-            Some(WindowsAnswer::Cmd(bash)) => bash,
-            Some(WindowsAnswer::PowerShell) => {
+        // Neither answer is kept, so Git installed there afterwards is found at the next try.
+        let bash = match ask(target, ASK_WINDOWS).map(|said| read_answer(&said)) {
+            Some(Answer::Windows(Some(bash))) => bash,
+            Some(Answer::Windows(None)) => {
                 let detail = l(
-                    "This computer runs Windows with PowerShell as its ssh shell, which is not supported yet. Set the sshd's DefaultShell back to cmd.",
-                    "这台电脑是 Windows，但 sshd 的默认 shell 是 PowerShell，暂不支持。请把 DefaultShell 设回 cmd。",
+                    "This computer runs Windows, but no Git Bash was found there. Install Git for Windows first.",
+                    "这台电脑是 Windows，但没有找到 Git Bash，请先安装 Git for Windows。",
                 )
                 .to_string();
-                remember_shell(target, Shell::Windows(None));
                 return Err(Error { kind: Kind::Remote, target: target.clone(), detail });
             }
-            None => return Err(error),
+            Some(Answer::NotWindows) | None => return Err(error),
         };
-        let Some(bash) = bash else {
-            let detail = l(
-                "This computer runs Windows, but no Git Bash was found there. Install Git for Windows first.",
-                "这台电脑是 Windows，但没有找到 Git Bash，请先安装 Git for Windows。",
-            )
-            .to_string();
-            remember_shell(target, Shell::Windows(None));
-            return Err(Error { kind: Kind::Remote, target: target.clone(), detail });
-        };
-        let shell = Shell::Windows(Some(windows_shell(&bash)));
+        let shell = Shell::Windows(windows_shell(&bash));
         let result = Self::start(target, &shell, timeout);
         if result.is_ok() {
             remember_shell(target, shell);
@@ -768,9 +746,6 @@ impl Session {
                 // status is the shell's there.
                 if status != Some(255) {
                     let detail = if said.is_empty() { l("The shell there did not start.", "那里的 shell 没有启动。") } else { said };
-                    // A Windows computer whose Git Bash was not found says so in its shell's own words — `cmd.exe`
-                    // in the console's code page, which arrives as mojibake, and PowerShell in its own. Worth saying
-                    // what the machine actually needs instead.
                     return Err(Error { kind: Kind::Remote, target: target.clone(), detail });
                 }
                 let said = if said.is_empty() { l("The connection closed.", "连接已断开。") } else { said };
@@ -1063,8 +1038,6 @@ fn wait_for_writes(target: &Target) {
 /// file naming one elsewhere. Folders whose name starts with `.` are skipped, as there, so nothing is looked for
 /// inside `.cache` and the like.
 pub fn nested_repositories(at: &Location, max_depth: usize) -> Vec<PathBuf> {
-    // No newline at the end: `request` wraps the command in braces and puts the closing one after it, and a newline
-    // before that closing brace is a syntax error to the shell.
     let script = format!(
         concat!(
             "cd -- {} || exit 1\n",
@@ -1077,8 +1050,12 @@ pub fn nested_repositories(at: &Location, max_depth: usize) -> Vec<PathBuf> {
     if reply.status != 0 {
         return Vec::new();
     }
-    let mut found: Vec<PathBuf> = reply
-        .output_text()
+    repositories_found(at, &reply.output_text())
+}
+
+/// The repositories `find` printed in `at` (`./business/.git` names `business`), as folders there.
+fn repositories_found(at: &Location, said: &str) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = said
         .lines()
         // `./business/.git` names the repository `./business`.
         .filter_map(|line| line.trim().strip_suffix("/.git"))
@@ -1275,14 +1252,9 @@ pub(crate) mod tests {
         // What `find . -maxdepth 2 -name .git -prune -print` prints in `E:/work`.
         let said = "./business/.git\n./business-infra/.git\n./business-server-java/.git\n";
         let at = Location { target: Target::parse("home").unwrap(), path: "E:/work".into() };
-        let found: Vec<String> = said
-            .lines()
-            .filter_map(|line| line.trim().strip_suffix("/.git"))
-            .map(|folder| folder.trim_start_matches("./"))
-            .filter(|folder| !folder.is_empty() && !folder.split('/').any(|part| part.starts_with('.')))
-            .map(|folder| format!("{}/{}", at.path.trim_end_matches('/'), folder))
-            .map(|path| at.sibling(&path).to_string_lossy().into_owned())
-            .collect();
+        // A folder whose name starts with `.` is not looked in, as on this computer.
+        let said = format!("{said}./.cache/old/.git\n./sub/.hidden/.git\n");
+        let found: Vec<String> = repositories_found(&at, &said).iter().map(|p| p.to_string_lossy().into_owned()).collect();
         assert_eq!(found, [
             "ssh://home/E:/work/business".to_string(),
             "ssh://home/E:/work/business-infra".to_string(),
@@ -1296,30 +1268,24 @@ pub(crate) mod tests {
     }
 
 
-    /// The question asked of a computer that refused `exec /bin/sh` is answered by `cmd.exe` alone, whatever
-    /// language it speaks: `%OS%` is expanded there and nowhere else.
+    /// What `cmd.exe` prints for `ASK_WINDOWS` (with the space `echo` leaves before `&`, and Windows line ends), and
+    /// what a computer that is not one prints.
     #[test]
-    fn what_cmd_expands_is_what_tells_it_apart() {
-        // `cmd.exe` (English or Chinese, it makes no difference) expands `%OS%`.
-        assert!("PROBE_Windows_NT".contains("PROBE_Windows_NT"));
-        // A Unix shell and PowerShell both print the word as it stands, so neither reaches the marker.
-        for other in ["PROBE_%OS%", "probe_windows_nt", ""] {
-            assert!(!other.contains("PROBE_Windows_NT"), "{other}");
+    fn a_windows_computer_is_told_by_what_cmd_prints() {
+        let usual = "PROBE_Windows_NT \r\nBASH=C:\\Program Files\\Git\\bin\\bash.exe\r\nBASH=C:\\Program Files\\Git\\cmd\\..\\bin\\bash.exe\r\n";
+        assert_eq!(read_answer(usual), Answer::Windows(Some("C:\\Program Files\\Git\\bin\\bash.exe".into())));
+        // A Git on another drive, found from the PATH.
+        let elsewhere = "PROBE_Windows_NT \r\nBASH=E:\\Tools\\Git\\cmd\\..\\bin\\bash.exe\r\n";
+        assert_eq!(read_answer(elsewhere), Answer::Windows(Some("E:\\Tools\\Git\\bin\\bash.exe".into())));
+        assert_eq!(read_answer("PROBE_Windows_NT \r\n"), Answer::Windows(None));
+        // A Unix shell leaves `%OS%` alone, and a PowerShell `sshd` prints nothing.
+        for other in ["PROBE_%OS%\n", ""] {
+            assert_eq!(read_answer(other), Answer::NotWindows, "{other:?}");
         }
+        // Nothing in the question is redirected: `2>nul` makes a file called `nul` in a Unix home folder.
+        assert!(!ASK_WINDOWS.contains('>'), "{ASK_WINDOWS}");
     }
 
-    /// Nothing the question runs may leave a file behind on a computer that is not Windows — the reason `2>nul`
-    /// is not used: on Unix that creates a file named `nul` in the home folder.
-    #[test]
-    fn the_question_redirects_nothing() {
-        // Whatever `ask_windows` runs, it must not name a device that only one of the two systems has.
-        let source = include_str!("ssh.rs");
-        let start = source.find("fn ask_windows").expect("ask_windows is here");
-        let end = source[start..].find("\n}").expect("its body ends") + start;
-        let body = &source[start..end];
-        assert!(!body.contains("2>nul"), "`2>nul` would leave a file named nul on Unix");
-        assert!(!body.contains("2>/dev/null"), "a redirection is not needed here at all");
-    }
     #[test]
     fn the_shell_there_is_started_the_way_that_shell_wants_it() {
         // A quoted path on its own is what `cmd.exe` takes, and `-s` is what reads the conversation from standard
@@ -1336,6 +1302,7 @@ pub(crate) mod tests {
         // Not braces, which would end the shell itself.
         assert!(!sent.contains("{ "), "{sent}");
     }
+
     #[test]
     fn base64_matches_the_standard() {
         assert_eq!(base64_lines(b""), "");
@@ -1495,7 +1462,7 @@ pub(crate) mod tests {
         let target = Target::parse(&host).unwrap();
         let make = "d=$(mktemp -d \"${TMPDIR:-/tmp}/diffcode-test.XXXXXX\") && cd \"$d\" && git init -q -b main \
                     && git config user.email test@example.com && git config user.name 'Test Author' \
-                    && git config commit.gpgsign false && printf 'one\\n' >a.txt && pwd -P";
+                    && git config commit.gpgsign false && git config core.autocrlf false && printf 'one\\n' >a.txt && pwd -P";
         let made = run(&target, make, None).unwrap();
         assert_eq!(made.status, 0, "{}", made.error_text());
         let path = made.output_text().trim().to_string();

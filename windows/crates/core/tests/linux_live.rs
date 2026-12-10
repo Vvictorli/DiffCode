@@ -40,6 +40,9 @@ fn a_linux_computer_is_served_without_being_probed() {
 fn a_linux_workspace_offers_the_repositories_inside_it() {
     let Some(target) = target() else { return };
     let Ok(workspace) = std::env::var("DIF_SSH_TEST_LINUX_WORKSPACE") else { return };
+    let Some(typed) = ssh::Typed::parse(&workspace) else { panic!("not a folder: {workspace}") };
+    assert!(!typed.from_home, "{workspace} must name a path, not a folder in the home one");
+    let workspace = typed.path;
     let at = Location { target: target.clone(), path: workspace.clone() };
     let found = ssh::nested_repositories(&at, 3);
     assert!(!found.is_empty(), "nothing found in {workspace}");

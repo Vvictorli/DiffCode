@@ -8,14 +8,15 @@ use crate::core::lang::l;
 use crate::core::lf;
 use crate::core::ssh::{self, Typed};
 use crate::icons::Icon;
+use std::path::PathBuf;
 
 impl App {
     pub fn present_add_ssh_project(&mut self) {
         let last = self.settings.last_ssh_location.clone().unwrap_or_default();
         let request = DialogRequest::new(DialogStyle::Info, Icon::Globe, l("Add a Repository over SSH", "通过 SSH 添加仓库"), l("Add", "添加"))
             .message(l(
-                "The computer and the folder, as for scp: me@server:/srv/app. A port goes in an address: ssh://me@server:2222/srv/app. DiffCode logs in with your SSH keys and agent and ~/.ssh/config.",
-                "电脑和文件夹，写法和 scp 一样：me@server:/srv/app。带端口时写成 ssh://me@server:2222/srv/app。DiffCode 用你的 SSH 密钥、agent 和 ~/.ssh/config 登录。",
+                "The computer and the folder, as for scp: me@server:/srv/app (on Windows, me@pc:D:/code/app). A port goes in an address: ssh://me@server:2222/srv/app. A folder holding several repositories adds them all. DiffCode logs in with your SSH keys and agent and ~/.ssh/config.",
+                "电脑和文件夹，写法和 scp 一样：me@server:/srv/app（Windows 电脑写成 me@pc:D:/code/app）。带端口时写成 ssh://me@server:2222/srv/app。填一个装着几个仓库的文件夹，会把它们都加进来。DiffCode 用你的 SSH 密钥、agent 和 ~/.ssh/config 登录。",
             ))
             .with_input("me@server:/srv/app", &last, |text| {
                 Typed::parse(text).is_none().then(|| l("Type a computer and a folder: me@server:/srv/app", "请写电脑和文件夹：me@server:/srv/app"))
@@ -38,10 +39,25 @@ impl App {
         let folder = typed.shell_word();
         let script = format!("[ -d {folder} ] || exit 3; cd -- {folder} 2>/dev/null || exit 4; git rev-parse --show-toplevel");
         let target = typed.target.clone();
-        self.jobs.spawn(move || ssh::run(&target, &script, None), move |app: &mut App, reply| app.ssh_project_found(typed, reply));
+        let folder_there = Self::folder_there(&typed);
+        self.jobs.spawn(
+            move || {
+                let reply = ssh::run(&target, &script, None);
+                // A plain folder holding several repositories, as a workspace usually is: those inside it, looked for
+                // there too. git says 128 for "not a repository".
+                let inside = match (&reply, &folder_there) {
+                    (Ok(found), Some(at)) if found.status == 128 => ssh::nested_repositories(at, 3),
+                    _ => Vec::new(),
+                };
+                (reply, inside)
+            },
+            move |app: &mut App, (reply, inside): (Result<ssh::Reply, ssh::Error>, Vec<PathBuf>)| {
+                app.ssh_project_found(typed, reply, inside)
+            },
+        );
     }
 
-    fn ssh_project_found(&mut self, typed: Typed, reply: Result<ssh::Reply, ssh::Error>) {
+    fn ssh_project_found(&mut self, typed: Typed, reply: Result<ssh::Reply, ssh::Error>, inside: Vec<PathBuf>) {
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) => return self.show_ssh_problem(error.message(), String::new(), Some(&typed.target)),
@@ -49,15 +65,9 @@ impl App {
         let top = reply.output_text().trim().to_string();
         if reply.status != 0 || !ssh::is_absolute_there(&top) {
             let (label, host, said) = (typed.label(), typed.target.label(), reply.error_text());
-            // The folder is there and can be opened, but is no repository itself: a workspace of several, as often
-            // happens. Those inside it are added instead, each in its own right. git says 128 for "not a repository".
-            if reply.status == 128 {
-                if let Some(typed_folder) = Self::folder_there(&typed) {
-                    let inside = ssh::nested_repositories(&typed_folder, 3);
-                    if !inside.is_empty() {
-                        return self.add_ssh_workspace(typed, inside);
-                    }
-                }
+            // The folder is there and can be opened, but is no repository itself: the repositories inside it.
+            if !inside.is_empty() {
+                return self.add_ssh_workspace(typed, inside);
             }
             let (message, detail) = if reply.status == 3 {
                 (lf!("There is no folder {label}.", "没有文件夹 {label}。"), String::new())
@@ -97,19 +107,32 @@ impl App {
         Some(ssh::Location { target: typed.target.clone(), path: typed.path.clone() })
     }
 
-    /// Adds the repositories found inside a folder there, each in its own right: a workspace of several, which the
-    /// sidebar then shows as a group, as it does for one on this computer.
-    fn add_ssh_workspace(&mut self, typed: Typed, inside: Vec<std::path::PathBuf>) {
+    /// Adds the repositories found inside a folder there, each in its own right, and keeps the folder as their group
+    /// (#32), as a folder on this computer is kept.
+    fn add_ssh_workspace(&mut self, typed: Typed, inside: Vec<PathBuf>) {
+        // A window of one folder is that group already.
+        if self.single.is_none() {
+            let folder = ssh::Location { target: typed.target.clone(), path: typed.path.clone() }.to_path();
+            if !self.settings.groups.iter().any(|g| ssh::location(g) == ssh::location(&folder)) {
+                self.settings.groups.push(folder);
+            }
+        }
         let mut added = 0;
+        let mut landed = None;
         for root in inside {
-            if self.projects.iter().any(|p| ssh::location(&p.url) == ssh::location(&root)) {
+            if let Some(existing) = self.projects.iter().find(|p| ssh::location(&p.url) == ssh::location(&root)).map(|p| p.id) {
+                landed = landed.or(Some(existing));
                 continue;
             }
-            let id = self.install(root.clone());
+            let id = self.install(root);
             if let Some(p) = self.project_mut(id) {
                 p.refresh();
             }
+            landed = landed.or(Some(id));
             added += 1;
+        }
+        if let Some(id) = landed {
+            self.select(id);
         }
         self.persist_projects();
         if added == 0 {
