@@ -76,8 +76,16 @@ pub fn commit(message: &str, changes: &[FileChange], amend: bool, root: &Path) -
     if changes.is_empty() && !amend {
         return Err(Failure::new(l("Tick the files to commit first.", "先勾选要提交的文件。")));
     }
-    let amended = if amend { Some(amend_target(root)?) } else { None };
     let paths = commit_paths(changes);
+    // A removal the index has staged on purpose (a file git stopped tracking, still on disk): `commit --only` takes the
+    // file as it is on disk and would put it back, so this commit is put together in an index of its own.
+    if !paths.is_empty() {
+        let removed = crate::untrack::staged_removals(root);
+        if paths.iter().any(|p| removed.contains(p)) {
+            return commit_partial(message, changes, &[], amend, root);
+        }
+    }
+    let amended = if amend { Some(amend_target(root)?) } else { None };
     let untracked: Vec<String> =
         changes.iter().filter(|c| c.kind == ChangeKind::Untracked).map(|c| c.path.clone()).collect();
 
@@ -262,7 +270,13 @@ fn stage(whole: &[FileChange], partial: &[PartialFile], root: &Path) -> Result<S
     let env = staged.env();
     // The modes HEAD has, for a partial file the working tree no longer has (deleted, in part).
     let head_modes = staged_modes(&partial_paths, root, &env)?;
-    git_paths(&["add", "-A"], &staged.paths, root, &env)?;
+    // Removals the real index has staged on purpose (files git stopped tracking, left on disk) go in as removals:
+    // `add` would take the files back from the disk.
+    let removed = if staged.unborn { HashSet::new() } else { crate::untrack::staged_removals(root) };
+    let (gone, added): (Vec<String>, Vec<String>) = staged.paths.iter().cloned().partition(|p| removed.contains(p));
+    // `-f`: a ticked file git tracks in an ignored folder is added all the same, but `add` fails without it.
+    git_paths(&["add", "-A", "-f"], &added, root, &env)?;
+    git_paths(&["update-index", "--force-remove"], &gone, root, &env)?;
     let modes = staged_modes(&partial_paths, root, &env)?;
     for (number, (path, data)) in contents.iter().enumerate() {
         let mode = modes.get(path).or_else(|| head_modes.get(path)).map(String::as_str).unwrap_or("100644");

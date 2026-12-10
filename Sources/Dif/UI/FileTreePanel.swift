@@ -183,6 +183,18 @@ struct FileTreePanel: View {
         return any ? [(row.path, true)] : []
     }
 
+    /// Whether "Stop Tracking and Add to .gitignore" is offered for a row: a file git tracks, or a folder holding one;
+    /// not what git already ignores, nor `.gitignore` itself.
+    private func tracksFiles(_ row: TreeRow) -> Bool {
+        guard !row.isIgnored, row.path != ".gitignore" else { return false }
+        guard row.isDirectory else { return row.change.map { $0.kind != .untracked && $0.kind != .deleted } ?? true }
+        guard let index = project.treeIndex else { return false }
+        let prefix = row.path + "/"
+        // A deleted file is not there to stop tracking: one taken out already is a deletion too.
+        let gone = Set(project.changes.lazy.filter { $0.kind == .untracked || $0.kind == .deleted }.map(\.path))
+        return index.listedPaths.contains { $0.hasPrefix(prefix) && !gone.contains($0) }
+    }
+
     /// Built on the right-click, by the list's one AppKit view: a SwiftUI `.contextMenu` on every row kept some
     /// 20 KB alive for each row ever shown, and a big tree shows thousands.
     private func menu(_ row: TreeRow) -> NSMenu {
@@ -219,6 +231,11 @@ struct FileTreePanel: View {
         if !ignore.isEmpty {
             menu.addItem(.separator())
             store.addIgnoreItems(ignore, in: project, to: menu)
+        } else if tracksFiles(row) {
+            menu.addItem(.separator())
+            add(L("Stop Tracking and Add to .gitignore…", "停止跟踪并添加到 .gitignore…")) {
+                store.untrack(row.path, isDirectory: row.isDirectory, in: project)
+            }
         }
         menu.addItem(.separator())
         if !project.isRemote {

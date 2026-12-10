@@ -1304,9 +1304,12 @@ enum DebugHooks {
             }
         case "rightclick":
             // "rightclick:x,y" in window points from the top-left: a real right-click, queued as the mouse would
-            // queue it. The menu it opens is listed on stderr and closed again.
+            // queue it. The menu it opens is listed on stderr and closed again; "rightclick:x,y|<title prefix>" then
+            // runs that item, as picking it would.
             guard let window = store.window, let content = window.contentView else { break }
-            let xy = argument.split(separator: ",").compactMap { Double($0) }
+            let bits = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            let pick = bits.count == 2 ? bits[1] : nil
+            let xy = (bits.first ?? "").split(separator: ",").compactMap { Double($0) }
             guard xy.count == 2 else { break }
             let location = NSPoint(x: xy[0], y: content.bounds.height - xy[1])
             let observer = MenuObserver()
@@ -1320,6 +1323,14 @@ enum DebugHooks {
                     FileHandle.standardError.write(Data("menu: \(titles)\n".utf8))
                     // The menu runs its own event loop; a delayed perform in the common modes still fires inside it.
                     menu.perform(#selector(NSMenu.cancelTrackingWithoutAnimation), with: nil, afterDelay: 0.2, inModes: [.common])
+                    guard let pick else { return }
+                    guard let item = menu.items.first(where: { !$0.isSeparatorItem && $0.isEnabled && $0.title.hasPrefix(pick) }),
+                          let action = item.action else {
+                        FileHandle.standardError.write(Data("rightclick: no item \(pick)\n".utf8))
+                        return
+                    }
+                    // Once the menu has gone, as a picked item runs.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { NSApp.sendAction(action, to: item.target, from: item) }
                 }
             }
             if let event = NSEvent.mouseEvent(with: .rightMouseDown, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,

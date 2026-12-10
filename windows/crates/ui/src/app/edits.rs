@@ -682,6 +682,67 @@ impl App {
         );
     }
 
+    /// Asks, then stops git tracking a file, or a folder's files, and adds it to `.gitignore`. The files stay on disk;
+    /// their removal shows in the Changes list, to be committed with `.gitignore`. Ctrl+Z or the toast's Undo gives
+    /// the index and `.gitignore` back.
+    pub fn untrack(&mut self, path: String, is_directory: bool, id: ProjectId) {
+        let name = file_name(&path).to_string();
+        let request = DialogRequest::new(
+            DialogStyle::Caution,
+            Icon::Eye,
+            lf!("Stop tracking “{name}”?", "停止跟踪“{name}”？"),
+            l("Stop Tracking", "停止跟踪"),
+        )
+        .message(l(
+            "Git stops tracking it and leaves it out with a line in .gitignore. The files stay on disk. Their removal shows in the Changes list: commit it with .gitignore.\n\nWhoever pulls that commit has these files deleted from their copy.",
+            "Git 将不再跟踪它，并在 .gitignore 里加一行忽略它，磁盘上的文件保留不动。变更列表里会出现这些文件的删除，和 .gitignore 一起提交即可。\n\n其他人拉取这次提交后，他们那里的这些文件会被删除。",
+        ))
+        .confirm(move |app: &mut App| app.untrack_now(path, is_directory, id));
+        self.ask(request);
+    }
+
+    /// `untrack` without asking.
+    pub fn untrack_now(&mut self, path: String, is_directory: bool, id: ProjectId) {
+        let Some(root) = self.project(id).map(|p| p.url.clone()) else { return };
+        if self.is_applying_edit || !self.viewer.save_edits() {
+            return;
+        }
+        let name = file_name(&path).to_string();
+        self.is_applying_edit = true;
+        self.jobs.spawn(
+            move || crate::core::untrack::untrack(&path, is_directory, &root),
+            move |app: &mut App, result: Result<Option<crate::core::untrack::Untracked>, Failure>| {
+                app.is_applying_edit = false;
+                match result {
+                    Ok(Some(done)) => {
+                        let files = done.files;
+                        let summary = if files == 1 {
+                            lf!("Stopped tracking {name}", "已停止跟踪 {name}")
+                        } else {
+                            lf!("Stopped tracking {name} ({files} files)", "已停止跟踪 {name}（{files} 个文件）")
+                        };
+                        if let Some(p) = app.project_mut(id) {
+                            // The removals are ticked as every change is; a new `.gitignore` is ticked too, so that the
+                            // line leaving the files out goes in with them. Not in the staging-area mode, where a tick
+                            // stages (and would be what Undo takes back): `.gitignore` is the user's to stage there.
+                            if done.gitignore_is_new && !p.staging() {
+                                p.set_included(true, &[FileChange::new(".gitignore", None, ChangeKind::Untracked)]);
+                            }
+                            p.invalidate_files();
+                            p.refresh();
+                        }
+                        app.update_commit_ticks();
+                        app.push_undo(UndoItem { parts: vec![UndoPart { record: done.record, project: id }], summary });
+                        app.viewer.reload();
+                        app.show_undo_toast();
+                    }
+                    Ok(None) => app.show_toast(lf!("Git does not track “{name}”", "Git 没有跟踪“{name}”")),
+                    Err(e) => app.show_failure(lf!("Could not stop tracking “{name}”", "无法停止跟踪“{name}”"), &e, None),
+                }
+            },
+        );
+    }
+
     /// The menu items that add `items` to `.gitignore` or to `.git/info/exclude`; nothing when there are none.
     pub fn ignore_menu_items(&self, items: Vec<(String, bool)>, id: ProjectId) -> Vec<super::MenuItem> {
         if items.is_empty() {

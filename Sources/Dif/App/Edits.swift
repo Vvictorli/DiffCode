@@ -417,6 +417,55 @@ extension AppStore {
         }
     }
 
+    /// Asks, then stops git tracking a file, or a folder's files, and adds it to `.gitignore`. The files stay on disk;
+    /// their removal shows in the Changes list, to be committed with `.gitignore`. ⌘Z or the toast's Undo gives the index
+    /// and `.gitignore` back.
+    func untrack(_ path: String, isDirectory: Bool, in project: Project) {
+        let name = (path as NSString).lastPathComponent
+        ask(DialogRequest(style: .caution, symbol: "eye.slash",
+                          title: L("Stop tracking “\(name)”?", "停止跟踪“\(name)”？"),
+                          message: L("Git stops tracking it and leaves it out with a line in .gitignore. The files stay on disk. "
+                                     + "Their removal shows in the Changes list: commit it with .gitignore.\n\n"
+                                     + "Whoever pulls that commit has these files deleted from their copy.",
+                                     "Git 将不再跟踪它，并在 .gitignore 里加一行忽略它，磁盘上的文件保留不动。"
+                                     + "变更列表里会出现这些文件的删除，和 .gitignore 一起提交即可。\n\n"
+                                     + "其他人拉取这次提交后，他们那里的这些文件会被删除。"),
+                          confirmTitle: L("Stop Tracking", "停止跟踪"),
+                          onConfirm: { [weak self] in self?.untrackNow(path, isDirectory: isDirectory, in: project) }))
+    }
+
+    /// `untrack` without asking.
+    func untrackNow(_ path: String, isDirectory: Bool, in project: Project) {
+        guard !isApplyingEdit, viewer.saveEdits() else { return }
+        isApplyingEdit = true
+        let name = (path as NSString).lastPathComponent
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isApplyingEdit = false }
+            do {
+                guard let done = try await WorkingTree.untrack(path, isDirectory: isDirectory, in: project.url) else {
+                    self.showToast(L("Git does not track “\(name)”", "Git 没有跟踪“\(name)”"))
+                    return
+                }
+                let summary = done.files == 1 ? L("Stopped tracking \(name)", "已停止跟踪 \(name)")
+                                              : L("Stopped tracking \(name) (\(done.files) files)", "已停止跟踪 \(name)（\(done.files) 个文件）")
+                // The removals are ticked as every change is; a new `.gitignore` is ticked too, so that the line
+                // leaving the files out goes in with them. Not in the staging-area mode, where a tick stages (and
+                // would be what Undo takes back): the removals are staged there, `.gitignore` is the user's to stage.
+                if done.gitignoreIsNew, !project.isStaging {
+                    project.setIncluded(true, [FileChange(path: ".gitignore", oldPath: nil, kind: .untracked)])
+                }
+                self.pushUndo(UndoItem(record: done.record, projectID: project.id, summary: summary))
+                project.invalidateFiles()
+                project.refresh()
+                self.viewer.reload()
+                self.showUndoToast()
+            } catch {
+                self.showFailure(L("Could not stop tracking “\(name)”", "无法停止跟踪“\(name)”"), error)
+            }
+        }
+    }
+
     /// The menu items that add `items` to `.gitignore` or to `.git/info/exclude`; nothing when there are none.
     func addIgnoreItems(_ items: [(path: String, isDirectory: Bool)], in project: Project, to menu: NSMenu) {
         guard !items.isEmpty else { return }

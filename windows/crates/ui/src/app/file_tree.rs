@@ -194,6 +194,12 @@ impl FileTreeIndex {
         any
     }
 
+    /// Whether `folder` holds a file git lists that is not in `gone`: one git tracks, for "Stop Tracking".
+    pub fn holds_other_than(&self, folder: &str, gone: &std::collections::HashSet<&str>) -> bool {
+        let prefix = format!("{folder}/");
+        self.paths.borrow()[..self.ignored_from].iter().any(|p| p.starts_with(&prefix) && !gone.contains(p.as_str()))
+    }
+
     /// The tracked and untracked files, without the ignored ones.
     pub fn listed_paths(&self) -> Vec<String> {
         self.paths.borrow()[..self.ignored_from].to_vec()

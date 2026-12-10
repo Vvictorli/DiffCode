@@ -282,6 +282,22 @@ fn ignore_targets(app: &App, id: ProjectId, row: &TreeRow) -> Vec<(String, bool)
     }
 }
 
+/// Whether "Stop Tracking and Add to .gitignore" is offered for a row: a file git tracks, or a folder holding one; not
+/// what git already ignores, nor `.gitignore` itself.
+fn tracks_files(app: &App, id: ProjectId, row: &TreeRow) -> bool {
+    let Some(p) = app.project(id) else { return false };
+    if row.ignored || row.path == ".gitignore" {
+        return false;
+    }
+    if !row.is_directory {
+        return !matches!(row.change.as_ref().map(|c| c.kind), Some(ChangeKind::Untracked | ChangeKind::Deleted));
+    }
+    // A deleted file is not there to stop tracking: one taken out already is a deletion too.
+    let gone: std::collections::HashSet<&str> =
+        p.changes().iter().filter(|c| matches!(c.kind, ChangeKind::Untracked | ChangeKind::Deleted)).map(|c| c.path.as_str()).collect();
+    p.tree_index().is_some_and(|index| index.holds_other_than(&row.path, &gone))
+}
+
 fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     let Some(p) = app.project(id) else { return Vec::new() };
     let full = crate::core::diff::join_repo_path(&p.url, &row.path);
@@ -333,6 +349,10 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     if !ignore.is_empty() {
         items.push(MenuItem::separator());
         items.extend(ignore);
+    } else if tracks_files(app, id, row) {
+        items.push(MenuItem::separator());
+        let (path, dir) = (row.path.clone(), row.is_directory);
+        items.push(MenuItem::new(l("Stop Tracking and Add to .gitignore…", "停止跟踪并添加到 .gitignore…"), move |app| app.untrack(path, dir, id)));
     }
     items.push(MenuItem::separator());
     let remote = crate::core::ssh::is_remote(&full);
