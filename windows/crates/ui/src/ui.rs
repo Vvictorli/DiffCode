@@ -60,6 +60,9 @@ struct Hit {
     id: Id,
     rect: Rect,
     layer: u8,
+    /// A scroll bar: on its layer it is over whatever else is there, whichever was drawn first (#80). A list draws
+    /// its bar before its rows, which would otherwise take every press on the thumb.
+    bar: bool,
 }
 
 struct CachedLayout {
@@ -377,9 +380,18 @@ impl<'a> Ui<'a> {
 
     /// Registers an area that reacts to the mouse and reports what happened to it this frame.
     pub fn interact(&mut self, id: Id, rect: Rect) -> Response {
+        self.interact_hit(id, rect, false)
+    }
+
+    /// `interact` for a scroll bar, which takes the pointer from what else is on its layer under it (#80).
+    pub fn interact_bar(&mut self, id: Id, rect: Rect) -> Response {
+        self.interact_hit(id, rect, true)
+    }
+
+    fn interact_hit(&mut self, id: Id, rect: Rect, bar: bool) -> Response {
         let visible = rect.intersect(&self.clip_rect());
         if !visible.is_empty() {
-            self.st.hits.push(Hit { id, rect: visible, layer: self.st.layer });
+            self.st.hits.push(Hit { id, rect: visible, layer: self.st.layer, bar });
         }
         let hovered = self.st.hovered == Some(id) && visible.contains(self.st.mouse);
         let mut r = Response { id, rect, hovered, ..Default::default() };
@@ -434,7 +446,7 @@ impl<'a> Ui<'a> {
     pub fn scroll_target(&mut self, id: Id, rect: Rect) -> Option<Point> {
         let visible = rect.intersect(&self.clip_rect());
         if !visible.is_empty() {
-            self.st.scrolls.push(Hit { id, rect: visible, layer: self.st.layer });
+            self.st.scrolls.push(Hit { id, rect: visible, layer: self.st.layer, bar: false });
         }
         if self.consumed {
             return None;
@@ -609,12 +621,34 @@ impl UiState {
     }
 }
 
+/// What is under `p`: of what is on the highest layer there, a scroll bar before anything else, then whatever was
+/// drawn last.
 fn topmost(hits: &[Hit], p: Point) -> Option<Id> {
     let mut best: Option<&Hit> = None;
     for h in hits {
-        if h.rect.contains(p) && best.is_none_or(|b| h.layer >= b.layer) {
+        if h.rect.contains(p) && best.is_none_or(|b| (h.layer, h.bar) >= (b.layer, b.bar)) {
             best = Some(h);
         }
     }
     best.map(|h| h.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scroll_bar_takes_the_pointer_from_the_rows_drawn_after_it() {
+        let (bar, row, popup) = (Id::new("bar"), Id::new("row"), Id::new("popup"));
+        let on_bar = Point::new(95.0, 10.0);
+        let mut hits = vec![
+            Hit { id: bar, rect: Rect::new(90.0, 0.0, 10.0, 100.0), layer: 0, bar: true },
+            Hit { id: row, rect: Rect::new(0.0, 0.0, 100.0, 20.0), layer: 0, bar: false },
+        ];
+        assert_eq!(topmost(&hits, on_bar), Some(bar));
+        assert_eq!(topmost(&hits, Point::new(50.0, 10.0)), Some(row));
+        // Something on a higher layer is still over the bar.
+        hits.push(Hit { id: popup, rect: Rect::new(80.0, 0.0, 20.0, 20.0), layer: 1, bar: false });
+        assert_eq!(topmost(&hits, on_bar), Some(popup));
+    }
 }

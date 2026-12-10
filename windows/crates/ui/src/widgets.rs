@@ -223,7 +223,7 @@ pub fn vscrollbar(ui: &mut Ui, id: Id, rect: Rect, content: f32, scroll: &mut Sc
     let t = ui.theme;
     let width = t.s(10.0);
     let track = Rect::new(rect.right() - width, rect.y, width, rect.h);
-    let r = ui.interact(id, track);
+    let r = ui.interact_bar(id, track);
     let thumb_h = (rect.h * rect.h / content).max(t.s(24.0)).min(rect.h);
     let max_offset = content - rect.h;
     let travel = rect.h - thumb_h;
