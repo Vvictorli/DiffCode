@@ -39,6 +39,43 @@ enum CommitGraph {
     /// (or a free one when nothing does: a branch tip), hands that lane on to its first parent, and opens
     /// lanes for any further parents. Lanes that waited for the same commit merge into its dot.
     /// Lanes are never compacted, so a line that passes a row stays in its column.
+    /// The commits `keep` picks out of `commits` (listed children before parents), each with its parents replaced by
+    /// its nearest picked ancestors, so the graph of what a search finds still joins up (#78). Git does not do this
+    /// for `--grep` or `--author`. An ancestor older than `commits` reach is left out.
+    ///
+    /// At most `limit` commits are returned; `truncated` says more were picked. Their parents may be picked commits
+    /// past the limit, whose lines then run off the bottom as they do past the last page.
+    static func filtered(_ commits: [Commit], limit: Int, keep: (Commit) -> Bool) -> (commits: [Commit], truncated: Bool) {
+        var picked = Set<String>()
+        for commit in commits where keep(commit) { picked.insert(commit.hash) }
+        // For each commit not picked, the picked ones nearest above it. Parents come after their children, so going
+        // from the oldest up, a commit's parents are done before it.
+        var nearest: [String: [String]] = [:]
+        func ancestors(_ parents: [String]) -> [String] {
+            var found: [String] = []
+            for parent in parents {
+                for hash in picked.contains(parent) ? [parent] : nearest[parent] ?? [] where !found.contains(hash) {
+                    found.append(hash)
+                    // A merge of many lines would otherwise fan out without end.
+                    if found.count == 8 { return found }
+                }
+            }
+            return found
+        }
+        for commit in commits.reversed() where !picked.contains(commit.hash) {
+            let found = ancestors(commit.parents)
+            if !found.isEmpty { nearest[commit.hash] = found }
+        }
+        var shown: [Commit] = []
+        for commit in commits where picked.contains(commit.hash) {
+            if shown.count == limit { return (shown, true) }
+            var rewritten = commit
+            rewritten.parents = ancestors(commit.parents)
+            shown.append(rewritten)
+        }
+        return (shown, false)
+    }
+
     static func layout(_ commits: [Commit]) -> [GraphRow] {
         var lanes: [String?] = []
         var colors: [Int] = []

@@ -69,6 +69,48 @@ final class GitGraphModel {
     var graphFocusToken = 2_000_000
     var branchFocusToken = 3_000_000
 
+    // Search (#78)
+    /// What the search box over the commits holds: words of a message, an author, or the start of a hash.
+    private(set) var query = ""
+    /// Whose commits alone the graph shows, picked in the author menu (#78).
+    private(set) var author: LogAuthor?
+    /// Who wrote the commits of the scope, most first, for the author menu.
+    var authors: [LogAuthor] = []
+    @ObservationIgnored private var authorsKey: Scope?
+    /// Whom commits here are made as, read with the authors, for the menu's Me.
+    @ObservationIgnored private var identity: LogAuthor?
+    /// The search looked through only the scope's newest `searchLimit` commits.
+    var searchedPart = false
+    /// How many of the scope's newest commits the search looks through, whole messages and all.
+    static let searchLimit = 20_000
+    /// What the search looks through: the scope's newest commits, read once a filter is on and let go with it.
+    @ObservationIgnored private var searched: [Commit]?
+    @ObservationIgnored private var searchedByHash: [String: Commit] = [:]
+    @ObservationIgnored private var searchedScope: Scope?
+    /// The scope whose commits are being read for the search.
+    @ObservationIgnored private var searchingScope: Scope?
+    /// The commits shown while searching, with their parents joined up through those left out: what the right-click
+    /// menu tells the branch's commits by. The rows keep each commit's own parents.
+    @ObservationIgnored private var linked: [Commit]?
+
+    var isFiltering: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty || author != nil }
+
+    /// While searching, the commits a row's lines lead to, joined up through those left out; nil otherwise.
+    func linkedParents(of hash: String) -> [String]? {
+        linked?.first { $0.hash == hash }?.parents
+    }
+
+    // Details (#77)
+    /// What the pane on the right shows of the selected commit: its whole message and the files it changed.
+    struct Details {
+        var hash: String
+        var message: String
+        var files: [FileChange]
+    }
+
+    var details: Details?
+    @ObservationIgnored private var detailsTask: Task<Void, Never>?
+
     @ObservationIgnored private var root: URL?
     @ObservationIgnored private var commits: [Commit] = []
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -86,7 +128,14 @@ final class GitGraphModel {
             refs = []
             rows = []
             commits = []
+            query = ""
+            author = nil
+            authors = []
+            authorsKey = nil
+            identity = nil
+            details = nil
         }
+        dropSearch()
         reloadRefs()
         load(reset: true)
         focusGraph()
@@ -94,6 +143,8 @@ final class GitGraphModel {
 
     /// Reads the branches and the graph again, keeping what is picked (after a checkout, a fetch or a push).
     func reload() {
+        dropSearch()
+        authorsKey = nil
         reloadRefs()
         load(reset: true)
     }
@@ -102,8 +153,11 @@ final class GitGraphModel {
     func release() {
         task?.cancel()
         refsTask?.cancel()
+        detailsTask?.cancel()
         commits = []
         rows = []
+        details = nil
+        dropSearch()
         isLoading = false
     }
 
@@ -181,6 +235,10 @@ final class GitGraphModel {
 
     func load(reset: Bool) {
         guard let root else { return }
+        if isFiltering {
+            search()
+            return
+        }
         if isLoading, !reset { return }
         task?.cancel()
         isLoading = true
@@ -206,6 +264,7 @@ final class GitGraphModel {
                 self.commits += page.filter { !known.contains($0.hash) }
             }
             self.rows = CommitGraph.layout(self.commits)
+            self.linked = nil
             self.laneCount = max(1, self.rows.lazy.map(\.width).max() ?? 1)
             let full = page.count >= Self.pageSize
             self.hasMore = full && self.commits.count < Self.maxCommits
@@ -215,6 +274,152 @@ final class GitGraphModel {
             if self.selectedCommitID == nil || !self.rows.contains(where: { $0.id == self.selectedCommitID }) {
                 self.selectedCommitID = self.initialSelection()
             }
+        }
+    }
+
+    // MARK: Search (#78)
+
+    /// The search box's text changed.
+    func search(_ text: String) {
+        let was = isFiltering
+        query = text
+        filterChanged(was: was)
+    }
+
+    /// Someone picked in the author menu, or All Authors (nil).
+    func filter(by author: LogAuthor?) {
+        let was = isFiltering
+        self.author = author
+        filterChanged(was: was)
+    }
+
+    private func filterChanged(was: Bool) {
+        if isFiltering {
+            search()
+        } else if was {
+            // Back to the whole graph, paged as before.
+            dropSearch()
+            load(reset: true)
+        }
+    }
+
+    /// Shows what the search finds, reading the scope's commits first when they are not at hand.
+    private func search() {
+        guard let root else { return }
+        if let searched, searchedScope == scope {
+            applySearch(searched)
+            return
+        }
+        // Typing on while they are read: the search runs on what the box holds once they are in.
+        if searchingScope == scope { return }
+        task?.cancel()
+        isLoading = true
+        let scope = self.scope
+        searchingScope = scope
+        task = Task { @MainActor [weak self] in
+            var all: [Commit] = []
+            var failure: String?
+            do {
+                all = try await Git.graphHistory(in: root, scope: Self.arguments(scope), limit: Self.searchLimit)
+            } catch {
+                failure = error.localizedDescription
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.searchingScope = nil
+            self.errorText = failure
+            self.isLoading = false
+            guard self.isFiltering else { return }
+            self.searched = all
+            self.searchedScope = scope
+            self.searchedByHash = Dictionary(all.map { ($0.hash, $0) }, uniquingKeysWith: { first, _ in first })
+            self.applySearch(all)
+        }
+    }
+
+    private func applySearch(_ all: [Commit]) {
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        let author = self.author
+        let found = CommitGraph.filtered(all, limit: Self.maxCommits) { Self.matches($0, needle: needle, author: author) }
+        // Laid out with the parents joined up, shown with their own.
+        rows = CommitGraph.layout(found.commits).map { row in
+            GraphRow(commit: searchedByHash[row.id] ?? row.commit, column: row.column, color: row.color, segments: row.segments, width: row.width)
+        }
+        linked = found.commits
+        laneCount = max(1, rows.lazy.map(\.width).max() ?? 1)
+        hasMore = false
+        isCapped = found.truncated
+        searchedPart = all.count >= Self.searchLimit
+        if selectedCommitID == nil || !rows.contains(where: { $0.id == selectedCommitID }) {
+            selectedCommitID = rows.first?.id
+        }
+    }
+
+    private func dropSearch() {
+        if searchingScope != nil { task?.cancel() }
+        searched = nil
+        searchedByHash = [:]
+        searchedScope = nil
+        searchingScope = nil
+        linked = nil
+        searchedPart = false
+    }
+
+    /// Whether the search shows `commit`: one `author` wrote (any, when nil) whose message, author or address holds
+    /// `needle`, or whose hash starts with it.
+    nonisolated static func matches(_ commit: Commit, needle: String, author: LogAuthor?) -> Bool {
+        if let author, !author.wrote(commit) { return false }
+        guard !needle.isEmpty else { return true }
+        if needle.count >= 4, needle.allSatisfy(\.isHexDigit), commit.hash.hasPrefix(needle.lowercased()) { return true }
+        return [commit.subject, commit.body, commit.author, commit.email].contains {
+            $0.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
+
+    /// What `git log` lists for `scope`.
+    nonisolated static func arguments(_ scope: Scope) -> [String] {
+        switch scope {
+        case .all: ["--all"]
+        case .head: []
+        case .refs(let names): names
+        }
+    }
+
+    /// Reads who wrote the scope's commits for the author menu, unless that is done.
+    func loadAuthors() async {
+        guard let root, authorsKey != scope else { return }
+        let scope = self.scope
+        async let list = Git.logAuthors(in: root, scope: Self.arguments(scope))
+        async let me = Git.identity(in: root)
+        let (authors, identity) = await (list, me)
+        guard scope == self.scope else { return }
+        self.authors = authors
+        self.identity = identity
+        authorsKey = scope
+    }
+
+    /// Whom commits here are made as, for the author menu's Me.
+    var me: LogAuthor? { identity ?? projectID.flatMap { store?.project($0) }?.me }
+
+    // MARK: Details (#77)
+
+    /// Reads the selected commit's message and files for the pane on the right, unless they are there.
+    func loadDetails() {
+        guard let root, let id = selectedCommitID, let commit = rows.first(where: { $0.id == id })?.commit else {
+            detailsTask?.cancel()
+            details = nil
+            return
+        }
+        if details?.hash == id { return }
+        detailsTask?.cancel()
+        detailsTask = Task { @MainActor [weak self] in
+            // Going through the list with the arrows reads only the commit it stops on.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            async let files = Git.commitFiles(commit, in: root)
+            async let message = Git.commitBody(commit.hash, in: root)
+            let (list, text) = ((try? await files) ?? [], await message)
+            guard let self, !Task.isCancelled, self.selectedCommitID == id else { return }
+            self.details = Details(hash: id, message: text.isEmpty ? commit.subject : text, files: list)
         }
     }
 
@@ -258,8 +463,10 @@ final class GitGraphModel {
         menu.addItem(.separator())
         if let store, let project = projectID.flatMap({ store.project($0) }) {
             let list = rows.map(\.commit)
+            // While searching, the branch's commits are told apart by the ones on screen joined up through those left
+            // out; what the menu acts on keeps its own parents.
             store.addHistoryEditItems(to: menu, commit: row.commit, commits: store.menuCommits(row.commit, picked: selectedCommitIDs, in: list),
-                                      list: list, project: project)
+                                      list: linked ?? list, project: project)
             menu.addItem(.separator())
             menu.addItem(ClosureMenuItem(L("Export Archive…", "导出压缩包…")) { [weak store] in
                 store?.exportArchive(row.commit.hash, title: row.commit.shortHash, in: project)
@@ -424,8 +631,9 @@ extension AppStore {
         present(.gitGraph)
     }
 
-    /// Shows a commit picked in the graph in the Log, with the same branches listed, and closes the graph.
-    func showCommitInLog(_ hash: String) {
+    /// Shows a commit picked in the graph in the Log, with the same branches listed and the same search, and closes the
+    /// graph. `file`: one of its files picked in the graph's details (#77), whose diff then shows.
+    func showCommitInLog(_ hash: String, file: FileChange? = nil) {
         guard let project = currentProject else { return }
         let index = gitGraph.rows.firstIndex { $0.id == hash } ?? 0
         project.logRange = nil
@@ -440,7 +648,8 @@ extension AppStore {
             project.logAllBranches = false
             project.logRefs = names
         }
-        project.logQuery = ""
+        project.logQuery = gitGraph.query.trimmingCharacters(in: .whitespaces)
+        project.logAuthor = gitGraph.author
         dismissPopup(restoreFocus: false)
         if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
         project.browsedPath = nil
@@ -450,6 +659,8 @@ extension AppStore {
         project.loadLog(reset: true, atLeast: index + 50) { [weak self, weak project] in
             guard let self, let project else { return }
             if project.commits.contains(where: { $0.hash == hash }) { project.selectedCommitID = hash }
+            // Kept by the files' loading when the commit has it.
+            if let file { project.selectedCommitFileID = ChangeRow.fileID(file) }
             self.commitSelectionChanged(project)
         }
         focusList()

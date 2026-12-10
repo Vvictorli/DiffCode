@@ -911,8 +911,18 @@ extension Git {
             email: fields[3],
             date: Date(timeIntervalSince1970: TimeInterval(fields[4]) ?? 0),
             refs: refs,
-            subject: fields[6]
+            subject: fields[6],
+            // `graphHistory` reads the body too, after the subject.
+            body: fields.count > 7 ? fields[7].trimmingCharacters(in: .whitespacesAndNewlines) : ""
         )
+    }
+
+    /// The newest `limit` commits `scope` lists (HEAD's when it is empty), children before parents, each with its whole
+    /// message: what the Git graph's search and author filter look through (#78).
+    static func graphHistory(in dir: URL, scope: [String], limit: Int) async throws -> [Commit] {
+        let data = try await run(["log", "--format=\(logFields)%x1f%b%x1e", "--decorate=full", "--max-count=\(limit)", "--date-order"] + scope,
+                                 in: dir, okStatuses: [0, 128])
+        return parseLog(data)
     }
 
     static func commitBody(_ hash: String, in dir: URL) async -> String {

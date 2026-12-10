@@ -161,6 +161,10 @@ pub struct Settings {
     pub git_graph_maximized: bool,
     /// How wide the Git graph's branch list is, as the user dragged it (unscaled); None is the usual width.
     pub git_graph_branches_width: Option<f32>,
+    /// The Git graph shows the selected commit's message and files on its right (#77).
+    pub git_graph_details: bool,
+    /// How wide those details are, as the user dragged them (unscaled); None is the usual width.
+    pub git_graph_details_width: Option<f32>,
     /// How much of the side-by-side diff the left side takes, as the user dragged the line between them; None is half.
     pub diff_split: Option<f32>,
     /// Keep the file tree's selection on whatever file the viewer shows.
@@ -286,6 +290,8 @@ impl Default for Settings {
             log_message_height: None,
             git_graph_maximized: false,
             git_graph_branches_width: None,
+            git_graph_details: true,
+            git_graph_details_width: None,
             diff_split: None,
             follow_file: false,
             show_ignored_files: false,
@@ -406,6 +412,8 @@ impl Settings {
         s.log_message_height = f("logMessageHeight").map(|v| v.max(0.0));
         s.git_graph_maximized = b("gitGraphMaximized").unwrap_or(false);
         s.git_graph_branches_width = f("gitGraphBranchesWidth").map(|v| v.max(0.0));
+        s.git_graph_details = b("gitGraphDetails").unwrap_or(true);
+        s.git_graph_details_width = f("gitGraphDetailsWidth").map(|v| v.max(0.0));
         s.diff_split = f("diffSplit").map(|v| v.clamp(0.05, 0.95));
         s.follow_file = b("followFile").unwrap_or(false);
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
@@ -495,6 +503,10 @@ impl Settings {
         put("gitGraphMaximized", self.git_graph_maximized.to_string());
         if let Some(v) = self.git_graph_branches_width {
             put("gitGraphBranchesWidth", v.to_string());
+        }
+        put("gitGraphDetails", self.git_graph_details.to_string());
+        if let Some(v) = self.git_graph_details_width {
+            put("gitGraphDetailsWidth", v.to_string());
         }
         if let Some(v) = self.diff_split {
             put("diffSplit", v.to_string());
@@ -636,6 +648,8 @@ mod tests {
         s.log_message_height = Some(96.0);
         s.git_graph_maximized = true;
         s.git_graph_branches_width = Some(312.0);
+        s.git_graph_details = false;
+        s.git_graph_details_width = Some(280.0);
         s.diff_split = Some(0.375);
         s.groups = vec![PathBuf::from("C:\\work"), PathBuf::from("D:\\x y")];
         s.skipped_update = Some("0.3.1".into());

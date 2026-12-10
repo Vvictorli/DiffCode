@@ -20,6 +20,11 @@ struct LogAuthor: Hashable, Sendable {
     }
 
     var label: String { name.isEmpty ? email : name }
+
+    /// Whether they wrote `commit`, as `logArguments` would pick it: by address, or by name where they have none.
+    func wrote(_ commit: Commit) -> Bool {
+        email.isEmpty ? commit.author == name : commit.email.lowercased() == email.lowercased()
+    }
 }
 
 extension Git {

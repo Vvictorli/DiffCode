@@ -943,10 +943,16 @@ enum LogAuthorMenu {
     static let shown = 30
 
     @MainActor static func menu(for project: Project) -> NSMenu {
+        menu(authors: project.logAuthors, me: project.me, picked: project.logAuthor) { project.filterLog(by: $0) }
+    }
+
+    /// The menu for `authors` (Me first when known), with `picked` ticked; `pick` gets the one chosen, nil for All
+    /// Authors. The Git graph's too (#78).
+    @MainActor static func menu(authors: [LogAuthor], me: LogAuthor?, picked current: LogAuthor?, pick: @escaping (LogAuthor?) -> Void) -> NSMenu {
         let menu = NSMenu()
         func add(_ title: String, _ author: LogAuthor?) {
-            let item = ClosureMenuItem(title) { project.filterLog(by: author) }
-            let picked = switch (author, project.logAuthor) {
+            let item = ClosureMenuItem(title) { pick(author) }
+            let picked = switch (author, current) {
             case (nil, nil): true
             case let (a?, b?): a.isSame(as: b)
             default: false
@@ -955,11 +961,10 @@ enum LogAuthorMenu {
             menu.addItem(item)
         }
         add(L("All Authors", "所有作者"), nil)
-        if let me = project.me {
+        if let me {
             menu.addItem(.separator())
             add(L("Me (\(me.label))", "我（\(me.label)）"), me)
         }
-        let authors = project.logAuthors
         if !authors.isEmpty {
             menu.addItem(.separator())
             for author in authors.prefix(shown) {

@@ -395,6 +395,65 @@ pub struct GraphRow {
     pub width: u16,
 }
 
+/// The commits `keep` picks out of `commits` (listed children before parents), each with its parents replaced by its
+/// nearest picked ancestors, so the graph of what a search finds still joins up (#78). Git does not do this for
+/// `--grep` or `--author`. An ancestor older than `commits` reach is left out.
+///
+/// At most `limit` commits are returned; the flag says more were picked. Their parents may be picked commits past the
+/// limit, whose lines then run off the bottom as they do past the last page.
+pub fn graph_filtered(commits: &[Commit], limit: usize, keep: impl Fn(&Commit) -> bool) -> (Vec<Commit>, bool) {
+    let picked: HashSet<&str> = commits.iter().filter(|c| keep(c)).map(|c| c.hash.as_str()).collect();
+    // For each commit not picked, the picked ones nearest above it. Parents come after their children, so going from
+    // the oldest up, a commit's parents are done before it.
+    let mut nearest: HashMap<&str, Vec<String>> = HashMap::new();
+    let ancestors = |parents: &[String], nearest: &HashMap<&str, Vec<String>>| {
+        let mut found: Vec<String> = Vec::new();
+        for parent in parents {
+            let via: &[String] = if picked.contains(parent.as_str()) { std::slice::from_ref(parent) } else { nearest.get(parent.as_str()).map_or(&[], Vec::as_slice) };
+            for hash in via {
+                if !found.contains(hash) {
+                    found.push(hash.clone());
+                    // A merge of many lines would otherwise fan out without end.
+                    if found.len() == 8 {
+                        return found;
+                    }
+                }
+            }
+        }
+        found
+    };
+    for commit in commits.iter().rev().filter(|c| !picked.contains(c.hash.as_str())) {
+        let found = ancestors(&commit.parents, &nearest);
+        if !found.is_empty() {
+            nearest.insert(commit.hash.as_str(), found);
+        }
+    }
+    let mut shown = Vec::new();
+    for commit in commits.iter().filter(|c| picked.contains(c.hash.as_str())) {
+        if shown.len() == limit {
+            return (shown, true);
+        }
+        shown.push(Commit { parents: ancestors(&commit.parents, &nearest), ..commit.clone() });
+    }
+    (shown, false)
+}
+
+/// What the Git graph's search looks in for `commit` (#78): its message, author and address, lower-cased once.
+pub fn search_text(commit: &Commit) -> String {
+    format!("{}\n{}\n{}\n{}", commit.subject, commit.body, commit.author, commit.email).to_lowercase()
+}
+
+/// Whether the Git graph's search shows `commit` (#78): one `author` wrote (any, when None) whose `text`
+/// (`search_text`) holds `needle` (lower-case), or whose hash starts with it.
+pub fn graph_matches(commit: &Commit, text: &str, needle: &str, author: Option<&git::LogAuthor>) -> bool {
+    if author.is_some_and(|a| !a.wrote(commit)) {
+        return false;
+    }
+    needle.is_empty()
+        || (needle.len() >= 4 && needle.chars().all(|c| c.is_ascii_hexdigit()) && commit.hash.starts_with(needle))
+        || text.contains(needle)
+}
+
 /// Assigns lanes to commits listed children-before-parents (`git log --date-order` or `--topo-order`).
 ///
 /// A lane holds the hash of the commit it is waiting for. A commit takes the lane that waits for it
@@ -947,5 +1006,54 @@ refs/tags/v1\x1fv1\x1ftagobj\x1fpeeled\x1f\x1f\x1f \x1f50\x1f\x1e";
         // The first commit of all has nothing before it.
         assert_eq!(show(&[&c2, &c1])[0].5, None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_search_joins_what_it_finds_through_what_it_leaves_out() {
+        // m is a merge of b2 into a2; the search finds m, a1 and b1.
+        let commits = [c("m", &["a2", "b2"]), c("a2", &["a1"]), c("b2", &["b1"]), c("a1", &["base"]), c("b1", &["base"]), c("base", &[])];
+        let keep = ["m", "a1", "b1"];
+        let (found, truncated) = graph_filtered(&commits, 100, |c| keep.contains(&c.hash.as_str()));
+        assert!(!truncated);
+        assert_eq!(found.iter().map(|c| c.hash.as_str()).collect::<Vec<_>>(), ["m", "a1", "b1"]);
+        // The merge's lines lead to the nearest commits found on each side; nothing found below them.
+        assert_eq!(found[0].parents, ["a1", "b1"]);
+        assert!(found[1].parents.is_empty() && found[2].parents.is_empty());
+        assert_eq!(graph_layout(found).iter().map(|r| r.column).collect::<Vec<_>>(), [0, 0, 1]);
+        // Both sides of a merge leading to one commit join into one line.
+        let commits = [c("m", &["a", "b"]), c("a", &["base"]), c("b", &["base"]), c("base", &[])];
+        let (found, _) = graph_filtered(&commits, 100, |c| c.hash == "m" || c.hash == "base");
+        assert_eq!(found[0].parents, ["base"]);
+    }
+
+    #[test]
+    fn a_search_stops_at_the_limit_and_leaves_out_what_is_older_than_it_read() {
+        let commits = [c("d", &["c"]), c("c", &["b"]), c("b", &["a"]), c("a", &[])];
+        let (found, truncated) = graph_filtered(&commits, 2, |_| true);
+        assert!(truncated);
+        assert_eq!(found.iter().map(|c| c.hash.as_str()).collect::<Vec<_>>(), ["d", "c"]);
+        // The last one shown still leads on, past the limit, as the last page of the graph does.
+        assert_eq!(found[1].parents, ["b"]);
+        let (found, _) = graph_filtered(&[c("b", &["a"]), c("a", &["older"])], 10, |c| c.hash == "b");
+        assert!(found[0].parents.is_empty());
+    }
+
+    #[test]
+    fn the_graph_search_looks_in_messages_authors_and_hashes() {
+        let fix = Commit {
+            subject: "Fix rounding".into(),
+            body: "The total was off by a cent in the checkout.".into(),
+            author: "Ada Lovelace".into(),
+            email: "ada@example.com".into(),
+            ..c("0123abcd", &[])
+        };
+        let text = search_text(&fix);
+        let found = |needle: &str, author: Option<&git::LogAuthor>| graph_matches(&fix, &text, &needle.to_lowercase(), author);
+        assert!(found("CHECKOUT", None) && found("lovelace", None) && found("ada@example", None) && found("0123a", None));
+        assert!(!found("cart", None) && !found("123a", None));
+        let ada = git::LogAuthor { name: "Ada Lovelace".into(), email: "ADA@example.com".into(), commits: 0 };
+        let test = git::LogAuthor { name: "Test Author".into(), email: String::new(), commits: 0 };
+        assert!(found("", Some(&ada)) && found("cent", Some(&ada)));
+        assert!(!found("", Some(&test)));
     }
 }

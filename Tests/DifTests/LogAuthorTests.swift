@@ -83,6 +83,28 @@ final class LogAuthorTests: XCTestCase {
         let mine = try await Git.log(in: root, skip: 0, limit: 50, query: "", author: me)
         XCTAssertEqual(mine.map(\.subject), ["Start the notes"])
     }
+
+    func testTheGraphSearchLooksInMessagesAuthorsAndHashes() async throws {
+        try commit("Add the cart page")
+        try commit("Fix rounding\n\nThe total was off by a cent in the checkout.", by: "Ada Lovelace <ada@example.com>")
+        try commit("Tidy up")
+        let all = try await Git.graphHistory(in: root, scope: [], limit: 100)
+        XCTAssertEqual(all.map(\.subject), ["Tidy up", "Fix rounding", "Add the cart page"])
+        // The whole message is read, for the search to look in.
+        XCTAssertEqual(all[1].body, "The total was off by a cent in the checkout.")
+        func found(_ needle: String, _ author: LogAuthor? = nil) -> [String] {
+            all.filter { GitGraphModel.matches($0, needle: needle, author: author) }.map(\.subject)
+        }
+        XCTAssertEqual(found("CHECKOUT"), ["Fix rounding"])
+        XCTAssertEqual(found("cart"), ["Add the cart page"])
+        XCTAssertEqual(found("lovelace"), ["Fix rounding"])
+        XCTAssertEqual(found("ada@example"), ["Fix rounding"])
+        XCTAssertEqual(found(String(all[2].hash.prefix(6))), ["Add the cart page"])
+        let ada = LogAuthor(name: "Ada Lovelace", email: "ADA@example.com")
+        XCTAssertEqual(found("", ada), ["Fix rounding"])
+        XCTAssertEqual(found("tidy", ada), [])
+        XCTAssertEqual(found("", LogAuthor(name: "Test Author", email: "")), ["Tidy up", "Add the cart page"])
+    }
 }
 
 /// A commit's card (#55) and the staged marks in the commit list (#57).

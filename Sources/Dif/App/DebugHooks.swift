@@ -900,6 +900,38 @@ enum DebugHooks {
                 let items = LogBranchMenu.menu(for: project, refs: refs).items.map { $0.isSeparatorItem ? "—" : ($0.state == .on ? "✓" : "") + $0.title }
                 FileHandle.standardError.write(Data("branchmenulog: \(items)\n".utf8))
             }
+        case "graphquery":
+            // "graphquery:fix": types that into the Git graph's search box (#78); "graphquery:" empties it.
+            store.gitGraph.search(argument)
+        case "graphauthor":
+            // "graphauthor:ada@example.com" (or a name without an address) as picked in the author menu; "graphauthor:" is All Authors.
+            store.gitGraph.filter(by: argument.isEmpty ? nil : argument.contains("@") ? LogAuthor(name: "", email: argument) : LogAuthor(name: argument, email: ""))
+        case "graphrows":
+            // Prints what the graph lists: each commit, the lane of its dot, and the commits its lines lead to.
+            let model = store.gitGraph
+            let rows = model.rows.prefix(20).map { row in
+                let leads = (model.linkedParents(of: row.id) ?? row.commit.parents).map { String($0.prefix(7)) }.joined(separator: "+")
+                return "\(row.commit.subject)@\(row.column)→[\(leads)]"
+            }
+            FileHandle.standardError.write(Data("graphrows: filtering=\(model.isFiltering) loading=\(model.isLoading) capped=\(model.isCapped) part=\(model.searchedPart) \(rows.joined(separator: " "))\n".utf8))
+        case "graphdetails":
+            // Prints the commit details on the graph's right (#77); "graphdetails:on" / "graphdetails:off" shows or hides them.
+            if argument == "on" || argument == "off" {
+                store.settings.gitGraphDetails = argument == "on"
+                store.settings.save()
+                break
+            }
+            let model = store.gitGraph
+            let details = model.details.map { "\($0.hash.prefix(7)) message=\($0.message.replacingOccurrences(of: "\n", with: "⏎")) files=\($0.files.map(\.path))" } ?? "none"
+            FileHandle.standardError.write(Data("graphdetails: shown=\(store.settings.gitGraphDetails) selected=\(model.selectedCommitID?.prefix(7) ?? "-") \(details)\n".utf8))
+        case "graphfile":
+            // "graphfile:<path>": a click on that file in the graph's commit details, which opens its diff in the Log (#77).
+            let model = store.gitGraph
+            if let id = model.selectedCommitID, let file = model.details?.files.first(where: { $0.path == argument }) {
+                store.showCommitInLog(id, file: file)
+            } else {
+                FileHandle.standardError.write(Data("graphfile: no file \(argument)\n".utf8))
+            }
         case "graphpick":
             if let index = Int(argument), store.gitGraph.rows.indices.contains(index) { store.gitGraph.selectedCommitID = store.gitGraph.rows[index].id }
         case "graphopen":

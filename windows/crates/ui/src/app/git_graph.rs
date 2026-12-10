@@ -4,10 +4,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
+use super::change_tree::ChangeRow;
 use super::project::{ProjectId, ProjectTab};
 use super::{App, MenuItem, Popup};
-use crate::core::git::{self, Commit};
+use crate::core::git::{self, Commit, FileChange, LogAuthor};
 use crate::core::history::{self, GitRef, GraphRow, RefKind, RefLabel};
 use crate::core::ref_edits;
 use crate::core::lang::l;
@@ -48,6 +52,15 @@ impl BranchRow {
 pub const PAGE_SIZE: usize = 400;
 /// The most commits the dropdown loads; the Log, with its search, is the place for older history.
 pub const MAX_COMMITS: usize = 1200;
+/// How many of the scope's newest commits the search looks through, whole messages and all (#78).
+pub const SEARCH_LIMIT: usize = 20_000;
+
+/// What the pane on the right shows of the selected commit (#77): its whole message and the files it changed.
+pub struct GraphDetails {
+    pub hash: String,
+    pub message: String,
+    pub files: Vec<FileChange>,
+}
 
 pub struct GitGraph {
     pub project: Option<ProjectId>,
@@ -80,6 +93,33 @@ pub struct GitGraph {
     pub branch_scroll: Scroll,
     /// Scroll the selected commit into view at the next draw.
     pub reveal: bool,
+    /// The search box over the commits (#78): words of a message, an author, or the start of a hash.
+    pub query: TextField,
+    /// Whose commits alone the graph shows, picked in the author menu (#78).
+    pub author: Option<LogAuthor>,
+    /// Who wrote the commits of the scope, most first, for the author menu.
+    pub authors: Vec<LogAuthor>,
+    authors_scope: Option<GraphScope>,
+    /// Whom commits here are made as, read with the authors, for the menu's Me.
+    me: Option<LogAuthor>,
+    /// The search looked through only the scope's newest `SEARCH_LIMIT` commits.
+    pub searched_part: bool,
+    /// What the search looks through: the scope's newest commits, read once a filter is on and let go with it, and
+    /// what of each it looks in.
+    searched: Option<Vec<Commit>>,
+    search_texts: Vec<String>,
+    searched_scope: Option<GraphScope>,
+    /// The scope whose commits are being read for the search.
+    searching_scope: Option<GraphScope>,
+    /// The commits shown while searching, with their parents joined up through those left out: what the right-click
+    /// menu tells the branch's commits by. The rows keep each commit's own parents.
+    linked: Option<Vec<Commit>>,
+    /// The commit details on the right (#77), and the read-only field their message is drawn by, to select from.
+    pub details: Option<GraphDetails>,
+    pub details_view: TextField,
+    /// The commit whose details are read or being read; each new one stops the reading of the one before.
+    details_for: Option<String>,
+    details_wanted: Arc<AtomicU64>,
     root: Option<PathBuf>,
     commits: Vec<Commit>,
     generation: u64,
@@ -110,6 +150,21 @@ impl Default for GitGraph {
             graph_scroll: Scroll::default(),
             branch_scroll: Scroll::default(),
             reveal: false,
+            query: TextField::new(),
+            author: None,
+            authors: Vec::new(),
+            authors_scope: None,
+            me: None,
+            searched_part: false,
+            searched: None,
+            search_texts: Vec::new(),
+            searched_scope: None,
+            searching_scope: None,
+            linked: None,
+            details: None,
+            details_view: TextField::new(),
+            details_for: None,
+            details_wanted: Arc::new(AtomicU64::new(0)),
             root: None,
             commits: Vec::new(),
             generation: 0,
@@ -170,6 +225,55 @@ impl GitGraph {
         rows
     }
 
+    pub fn is_filtering(&self) -> bool {
+        !self.query.text.trim().is_empty() || self.author.is_some()
+    }
+
+    /// While searching, the commits a row's lines lead to, joined up through those left out; None otherwise.
+    pub fn linked_parents(&self, hash: &str) -> Option<&[String]> {
+        self.linked.as_ref()?.iter().find(|c| c.hash == hash).map(|c| c.parents.as_slice())
+    }
+
+    fn drop_search(&mut self) {
+        if self.searching_scope.take().is_some() {
+            self.generation += 1;
+        }
+        self.searched = None;
+        self.search_texts = Vec::new();
+        self.searched_scope = None;
+        self.linked = None;
+        self.searched_part = false;
+    }
+
+    /// Shows what the search finds among the commits read for it.
+    fn apply_search(&mut self) {
+        let Some(all) = &self.searched else { return };
+        let needle = self.query.text.trim().to_lowercase();
+        let texts: HashMap<&str, &str> = all.iter().zip(&self.search_texts).map(|(c, t)| (c.hash.as_str(), t.as_str())).collect();
+        let author = self.author.as_ref();
+        let (found, truncated) =
+            history::graph_filtered(all, MAX_COMMITS, |c| history::graph_matches(c, texts.get(c.hash.as_str()).copied().unwrap_or(""), &needle, author));
+        let own: HashMap<&str, &Commit> = all.iter().map(|c| (c.hash.as_str(), c)).collect();
+        // Laid out with the parents joined up, shown with their own.
+        let mut rows = history::graph_layout(found.clone());
+        for row in &mut rows {
+            if let Some(commit) = own.get(row.commit.hash.as_str()) {
+                row.commit = (*commit).clone();
+            }
+        }
+        self.searched_part = all.len() >= SEARCH_LIMIT;
+        self.rows = rows;
+        self.linked = Some(found);
+        self.lane_count = self.rows.iter().map(|r| r.width as usize).max().unwrap_or(1).max(1);
+        self.has_more = false;
+        self.is_capped = truncated;
+        if !self.selected_commit_id.as_ref().is_some_and(|s| self.rows.iter().any(|r| &r.commit.hash == s)) {
+            self.selected_commit_id = self.rows.first().map(|r| r.commit.hash.clone());
+            self.selected_commit_ids = self.selected_commit_id.iter().cloned().collect();
+            self.reveal = true;
+        }
+    }
+
     /// The picked branch's tip, or the commit HEAD is on.
     fn initial_selection(&self) -> Option<String> {
         if let GraphScope::Refs(names) = &self.scope {
@@ -181,6 +285,15 @@ impl GitGraph {
         }
         let head = self.rows.iter().find(|r| r.commit.refs.iter().any(|x| x == "HEAD" || x.starts_with("HEAD -> ")));
         head.or(self.rows.first()).map(|r| r.commit.hash.clone())
+    }
+}
+
+/// What `git log` lists for `scope`.
+pub fn scope_arguments(scope: &GraphScope) -> Vec<String> {
+    match scope {
+        GraphScope::All => vec!["--all".into()],
+        GraphScope::Head => Vec::new(),
+        GraphScope::Refs(names) => names.clone(),
     }
 }
 
@@ -203,6 +316,7 @@ impl App {
             g.project = Some(id);
             g.root = Some(url);
         }
+        g.drop_search();
         g.graph_scroll = Scroll::default();
         g.reveal = true;
         self.reload_git_graph();
@@ -211,6 +325,8 @@ impl App {
 
     /// Reads the branches and the graph again, keeping what is picked (after a checkout, a fetch or a push).
     pub fn reload_git_graph(&mut self) {
+        self.git_graph.drop_search();
+        self.git_graph.authors_scope = None;
         self.reload_graph_refs();
         self.load_git_graph(true);
     }
@@ -222,6 +338,9 @@ impl App {
         g.refs_generation += 1;
         g.commits = Vec::new();
         g.rows = Vec::new();
+        g.details = None;
+        g.details_for = None;
+        g.drop_search();
         g.is_loading = false;
     }
 
@@ -246,6 +365,10 @@ impl App {
 
     pub fn load_git_graph(&mut self, reset: bool) {
         let Some(root) = self.git_graph.root.clone() else { return };
+        if self.git_graph.is_filtering() {
+            self.graph_search();
+            return;
+        }
         let g = &mut self.git_graph;
         if g.is_loading && !reset {
             return;
@@ -277,6 +400,7 @@ impl App {
                     g.commits.extend(page.iter().filter(|c| !known.contains(&c.hash)).cloned());
                 }
                 g.rows = history::graph_layout(g.commits.clone());
+                g.linked = None;
                 g.lane_count = g.rows.iter().map(|r| r.width as usize).max().unwrap_or(1).max(1);
                 let full = page.len() >= PAGE_SIZE;
                 g.has_more = full && g.commits.len() < MAX_COMMITS;
@@ -289,6 +413,149 @@ impl App {
                     g.selected_commit_ids = g.selected_commit_id.iter().cloned().collect();
                     g.reveal = true;
                 }
+            },
+        );
+    }
+
+    // MARK: Search (#78)
+
+    /// The search box's text or the author picked changed; `was`: whether a filter was on before.
+    pub fn graph_filter_changed(&mut self, was: bool) {
+        if self.git_graph.is_filtering() {
+            self.graph_search();
+        } else if was {
+            // Back to the whole graph, paged as before.
+            self.git_graph.drop_search();
+            self.git_graph.graph_scroll = Scroll::default();
+            self.load_git_graph(true);
+        }
+    }
+
+    /// Someone picked in the author menu, or All Authors (None).
+    pub fn filter_graph_by(&mut self, author: Option<LogAuthor>) {
+        let was = self.git_graph.is_filtering();
+        self.git_graph.author = author;
+        self.graph_filter_changed(was);
+    }
+
+    /// Shows what the search finds, reading the scope's commits first when they are not at hand.
+    fn graph_search(&mut self) {
+        let Some(root) = self.git_graph.root.clone() else { return };
+        let g = &mut self.git_graph;
+        if g.searched.is_some() && g.searched_scope.as_ref() == Some(&g.scope) {
+            g.apply_search();
+            return;
+        }
+        // Typing on while they are read: the search runs on what the box holds once they are in.
+        if g.searching_scope.as_ref() == Some(&g.scope) {
+            return;
+        }
+        g.generation += 1;
+        let generation = g.generation;
+        g.is_loading = true;
+        g.searching_scope = Some(g.scope.clone());
+        let scope = g.scope.clone();
+        self.jobs.spawn(
+            move || {
+                let all = git::graph_history(&root, &scope_arguments(&scope), SEARCH_LIMIT);
+                let texts: Vec<String> = all.as_ref().map(|list| list.iter().map(history::search_text).collect()).unwrap_or_default();
+                (scope, all, texts)
+            },
+            move |app: &mut App, (scope, result, texts): (GraphScope, git::Result<Vec<Commit>>, Vec<String>)| {
+                let g = &mut app.git_graph;
+                if g.generation != generation {
+                    return;
+                }
+                g.searching_scope = None;
+                g.is_loading = false;
+                let all = match result {
+                    Ok(all) => {
+                        g.error = None;
+                        all
+                    }
+                    Err(e) => {
+                        g.error = Some(e.message());
+                        Vec::new()
+                    }
+                };
+                if !g.is_filtering() {
+                    return;
+                }
+                g.searched = Some(all);
+                g.search_texts = texts;
+                g.searched_scope = Some(scope);
+                g.apply_search();
+            },
+        );
+    }
+
+    /// Reads who wrote the scope's commits for the author menu, unless that is done, then runs `then`.
+    pub fn with_graph_authors(&mut self, then: impl FnOnce(&mut App) + 'static) {
+        let g = &self.git_graph;
+        let (Some(root), scope) = (g.root.clone(), g.scope.clone()) else { return };
+        if g.authors_scope.as_ref() == Some(&scope) {
+            then(self);
+            return;
+        }
+        self.jobs.spawn(
+            {
+                let scope = scope.clone();
+                move || (git::log_authors(&root, &scope_arguments(&scope)), git::identity(&root))
+            },
+            move |app: &mut App, (authors, me): (Vec<LogAuthor>, Option<LogAuthor>)| {
+                if app.git_graph.scope != scope {
+                    return;
+                }
+                app.git_graph.authors = authors;
+                app.git_graph.me = me;
+                app.git_graph.authors_scope = Some(scope);
+                then(app);
+            },
+        );
+    }
+
+    /// Whom commits here are made as, for the author menu's Me.
+    pub fn graph_me(&self) -> Option<LogAuthor> {
+        self.git_graph.me.clone().or_else(|| self.git_graph.project.and_then(|id| self.project(id)).and_then(|p| p.me.clone()))
+    }
+
+    // MARK: Details (#77)
+
+    /// Reads the selected commit's message and files for the pane on the right, unless they are there.
+    pub fn load_graph_details(&mut self) {
+        let g = &mut self.git_graph;
+        let Some(root) = g.root.clone() else { return };
+        let commit = g.selected_commit_id.as_ref().and_then(|id| g.rows.iter().find(|r| &r.commit.hash == id)).map(|r| r.commit.clone());
+        let Some(commit) = commit else {
+            g.details = None;
+            return;
+        };
+        // Drawn each frame: asks once for each commit picked.
+        if g.details_for.as_deref() == Some(commit.hash.as_str()) {
+            return;
+        }
+        g.details_for = Some(commit.hash.clone());
+        let wanted = g.details_wanted.fetch_add(1, Ordering::Relaxed) + 1;
+        let latest = g.details_wanted.clone();
+        self.jobs.spawn(
+            move || {
+                // Going through the list with the arrows reads only the commit it stops on.
+                std::thread::sleep(Duration::from_millis(120));
+                if latest.load(Ordering::Relaxed) != wanted {
+                    return None;
+                }
+                let files = git::commit_files(&commit, &root).unwrap_or_default();
+                let body = git::commit_body(&commit.hash, &root);
+                let message = if body.is_empty() { commit.subject.clone() } else { body };
+                Some(GraphDetails { hash: commit.hash.clone(), message, files })
+            },
+            move |app: &mut App, details: Option<GraphDetails>| {
+                let g = &mut app.git_graph;
+                let Some(details) = details else { return };
+                if g.details_wanted.load(Ordering::Relaxed) != wanted || g.selected_commit_id.as_deref() != Some(details.hash.as_str()) {
+                    return;
+                }
+                g.details = Some(details);
             },
         );
     }
@@ -383,7 +650,10 @@ impl App {
         }
         items.push(MenuItem::separator());
         let commits = self.menu_commits(&commit, &self.git_graph.selected_commit_ids.clone(), &list);
-        self.add_history_edit_items(&mut items, &commit, commits, &list, id);
+        // While searching, the branch's commits are told apart by the ones on screen joined up through those left out;
+        // what the menu acts on keeps its own parents.
+        let linked = self.git_graph.linked.clone().unwrap_or_else(|| list.clone());
+        self.add_history_edit_items(&mut items, &commit, commits, &linked, id);
         items.push(MenuItem::separator());
         {
             let (hash, short) = (hash.clone(), short.clone());
@@ -515,9 +785,17 @@ impl App {
         self.focus_request = Some(super::ids::graph());
     }
 
-    /// Shows a commit picked in the graph in the Log, with the same branches listed, and closes the graph.
+    /// Shows a commit picked in the graph in the Log, with the same branches listed and the same search, and closes
+    /// the graph.
     pub fn show_commit_in_log(&mut self, hash: String) {
+        self.show_commit_file_in_log(hash, None);
+    }
+
+    /// The same, with one of its files picked in the graph's details (#77), whose diff then shows.
+    pub fn show_commit_file_in_log(&mut self, hash: String, file: Option<FileChange>) {
         let Some(id) = self.selected else { return };
+        let query = self.git_graph.query.text.trim().to_string();
+        let author = self.git_graph.author.clone();
         let index = self.git_graph.rows.iter().position(|r| r.commit.hash == hash).unwrap_or(0);
         let scope = self.git_graph.scope.clone();
         self.dismiss_popup(false);
@@ -537,7 +815,8 @@ impl App {
                 p.log_refs = names;
             }
         }
-        p.log_query.set_text("");
+        p.log_query.set_text(&query);
+        p.log_author = author;
         p.history = None;
         p.browsed_path = None;
         p.tab = ProjectTab::Log;
@@ -552,6 +831,10 @@ impl App {
                 if let Some(p) = app.project_mut(id) {
                     if p.commits.iter().any(|c| c.hash == hash) {
                         p.selected_commit_id = Some(hash);
+                    }
+                    // Kept by the files' loading when the commit has it.
+                    if let Some(file) = &file {
+                        p.selected_commit_file_id = Some(ChangeRow::change_id(file));
                     }
                 }
                 app.commit_selection_changed(id);

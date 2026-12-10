@@ -1976,7 +1976,7 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
 }
 
 /// A clipboard that only keeps what a read-only field copies, to hand to the platform.
-struct CopiedText(Option<String>);
+pub(super) struct CopiedText(pub Option<String>);
 
 impl Clipboard for CopiedText {
     fn get(&mut self) -> Option<String> {

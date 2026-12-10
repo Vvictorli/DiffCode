@@ -158,6 +158,10 @@ final class Settings {
     var gitGraphMaximized: Bool
     /// How wide the Git graph's branch list is, as the user dragged it; nil is the usual width.
     var gitGraphBranchesWidth: Double?
+    /// The Git graph shows the selected commit's message and files on its right (#77).
+    var gitGraphDetails: Bool
+    /// How wide those details are, as the user dragged them; nil is the usual width.
+    var gitGraphDetailsWidth: Double?
     /// How much of the side-by-side diff the left side takes, as the user dragged the line between them; nil is half.
     var diffSplit: Double?
     /// Keep the file tree's selection on whatever file the viewer is showing.
@@ -241,6 +245,8 @@ final class Settings {
         logMessageHeight = (defaults.object(forKey: "logMessageHeight") as? Double).map { max(0, $0) }
         gitGraphMaximized = defaults.bool(forKey: "gitGraphMaximized")
         gitGraphBranchesWidth = (defaults.object(forKey: "gitGraphBranchesWidth") as? Double).map { max(0, $0) }
+        gitGraphDetails = defaults.object(forKey: "gitGraphDetails") as? Bool ?? true
+        gitGraphDetailsWidth = (defaults.object(forKey: "gitGraphDetailsWidth") as? Double).map { max(0, $0) }
         diffSplit = (defaults.object(forKey: "diffSplit") as? Double).map { min(0.95, max(0.05, $0)) }
         if let command = defaults.string(forKey: "editorCommand"), !command.isEmpty {
             editor = ExternalEditor(name: defaults.string(forKey: "editorName") ?? "", command: command)
@@ -298,6 +304,8 @@ final class Settings {
         defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key
         defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")
         defaults.set(gitGraphBranchesWidth, forKey: "gitGraphBranchesWidth")  // nil removes the key
+        defaults.set(gitGraphDetails, forKey: "gitGraphDetails")
+        defaults.set(gitGraphDetailsWidth, forKey: "gitGraphDetailsWidth")
         defaults.set(diffSplit, forKey: "diffSplit")  // nil removes the key
         defaults.set(editor?.name, forKey: "editorName")
         defaults.set(editor?.command, forKey: "editorCommand")

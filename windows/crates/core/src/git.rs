@@ -1192,6 +1192,15 @@ impl LogAuthor {
             &self.name
         }
     }
+
+    /// Whether they wrote `commit`, as `log_arguments` would pick it: by address, or by name where they have none.
+    pub fn wrote(&self, commit: &Commit) -> bool {
+        if self.email.is_empty() {
+            commit.author == self.name
+        } else {
+            commit.email.eq_ignore_ascii_case(&self.email)
+        }
+    }
 }
 
 /// Who wrote the commits `scope` lists (HEAD's when it is empty), most commits first.
@@ -1340,8 +1349,18 @@ pub fn parse_commit(record: &[u8]) -> Option<Commit> {
         date: fields[4].trim().parse().unwrap_or(0),
         refs,
         subject: fields[6].clone(),
-        body: String::new(),
+        // `graph_history` reads the body too, after the subject.
+        body: fields.get(7).map(|b| b.trim().to_string()).unwrap_or_default(),
     })
+}
+
+/// The newest `limit` commits `scope` lists (HEAD's when it is empty), children before parents, each with its whole
+/// message: what the Git graph's search and author filter look through (#78).
+pub fn graph_history(dir: &Path, scope: &[String], limit: usize) -> Result<Vec<Commit>> {
+    let mut args: Vec<String> =
+        vec!["log".into(), format!("--format={LOG_FIELDS}%x1f%b%x1e"), "--decorate=full".into(), format!("--max-count={limit}"), "--date-order".into()];
+    args.extend(scope.iter().cloned());
+    Ok(parse_log(&cmd(dir, args).ok(&[0, 128]).run()?))
 }
 
 pub fn commit_body(hash: &str, dir: &Path) -> String {

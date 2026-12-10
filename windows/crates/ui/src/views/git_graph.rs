@@ -5,24 +5,31 @@ use std::collections::HashMap;
 
 use super::caption;
 use super::components::{self, ListView, ViewState};
-use super::project_panel::labels_and_subject;
-use crate::app::git_graph::{BranchRow, BranchRowKind};
-use crate::app::{ids, App};
+use super::project_panel::{draw_change_row, labels_and_subject, CopiedText, RowClicks};
+use crate::app::change_tree;
+use crate::app::git_graph::{BranchRow, BranchRowKind, SEARCH_LIMIT};
+use crate::app::{ids, App, MenuItem, PlatformRequest};
+use crate::core::git::LogAuthor;
 use crate::core::history::{GitRef, GraphRow, RefKind, RefLabel, Span};
 use crate::core::lang::l;
 use crate::core::lf;
-use crate::core::util::relative_text;
+use crate::core::util::{date_time_text, relative_text};
 use crate::geom::{Color, Point, Rect};
 use crate::icons::Icon;
-use crate::input::Key;
-use crate::paint::{Overflow, Placement, VectorPath, Weight};
+use crate::input::{Event, Key};
+use crate::paint::{CursorIcon, Overflow, Placement, TextStyle, VectorPath, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
 use crate::ui::{layer, Align, Id, Response, Ui};
-use crate::widgets::{icon_button, splitter_clicks};
+use crate::widgets::{icon_button, scroll_area, splitter_clicks};
 
 fn filter_id() -> Id {
     Id::new("graph-branch-filter")
+}
+
+/// The search box over the commits (#78).
+fn search_id() -> Id {
+    Id::new("graph-search")
 }
 
 /// The branch list's width (unscaled): the least it is dragged to, and what it has until it is.
@@ -30,15 +37,23 @@ pub const LEAST_BRANCHES: f32 = 140.0;
 pub const USUAL_BRANCHES: f32 = 230.0;
 /// What the commit graph keeps beside the branch list, at the least (unscaled).
 const LEAST_GRAPH: f32 = 520.0;
+/// The commit details' width (unscaled, #77): the least they are dragged to, and what they have until they are.
+pub const LEAST_DETAILS: f32 = 220.0;
+pub const USUAL_DETAILS: f32 = 300.0;
+/// What the commits keep beside the details, at the least (unscaled).
+const LEAST_COMMITS: f32 = 400.0;
 
 /// Where the dropdown sits in `window`: under the branch that opened it (`anchor`), at most 940 × 580 (times
-/// `scale`); maximized, over the whole window below its top bar (`top_bar` tall), with a margin.
-pub fn graph_rect(window: Rect, anchor: Point, maximized: bool, top_bar: f32, scale: f32) -> Rect {
+/// `scale`), and wider by the commit details when they show (`details`, #77); maximized, over the whole window below
+/// its top bar (`top_bar` tall), with a margin.
+pub fn graph_rect(window: Rect, anchor: Point, maximized: bool, top_bar: f32, scale: f32, details: bool) -> Rect {
     if maximized {
         let top = top_bar + 4.0;
         return Rect::new(8.0, top, (window.w - 16.0).max(0.0), (window.h - top - 8.0).max(0.0));
     }
-    let width = (940.0 * scale).round().min(window.w - 16.0);
+    // The usual width of the details, whatever they are dragged to: a drag moves the line, not the dropdown's edge.
+    let extra = if details { USUAL_DETAILS + 1.0 } else { 0.0 };
+    let width = ((940.0 + extra) * scale).round().min(window.w - 16.0);
     let top = anchor.y.min(window.h * 0.4);
     let height = (580.0 * scale).round().min(window.h - top - 12.0);
     let left = anchor.x.max(8.0).min(window.w - width - 8.0);
@@ -56,6 +71,18 @@ pub fn branches_width(chosen: Option<f32>, panel: f32) -> f32 {
     chosen.unwrap_or(USUAL_BRANCHES).clamp(LEAST_BRANCHES, most_branches(panel))
 }
 
+/// The most the details may take of a dropdown `panel` wide (both unscaled): what leaves the branches and the commits
+/// their least.
+pub fn most_details(panel: f32) -> f32 {
+    (panel - 2.0 - LEAST_BRANCHES - LEAST_COMMITS).max(LEAST_DETAILS)
+}
+
+/// How wide the details are in a dropdown `panel` wide (both unscaled): None when they are hidden (`shown` off) or
+/// there is no room for them; otherwise as dragged (`chosen`), or the usual width, within what the panel allows.
+pub fn details_width(shown: bool, chosen: Option<f32>, panel: f32) -> Option<f32> {
+    (shown && panel - 2.0 - LEAST_BRANCHES - LEAST_COMMITS >= LEAST_DETAILS).then(|| chosen.unwrap_or(USUAL_DETAILS).clamp(LEAST_DETAILS, most_details(panel)))
+}
+
 pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform) {
     let t = ui.theme;
     ui.with_layer(layer::POPUP, |ui| {
@@ -66,12 +93,15 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
             return;
         }
         let anchor = app.git_graph.anchor.unwrap_or(Point::new(12.0, 4.0));
-        let rect = graph_rect(window, anchor, app.settings.git_graph_maximized, caption::bar_height(ui), t.scale).snapped(ui.painter.scale());
+        let rect = graph_rect(window, anchor, app.settings.git_graph_maximized, caption::bar_height(ui), t.scale, app.settings.git_graph_details)
+            .snapped(ui.painter.scale());
         components::popup_panel(ui, rect, t.s(12.0));
         ui.block(Id::new("graph-panel"), rect);
 
-        // Escape closes from anywhere inside; the filter clears itself first.
-        if ui.key().is_some_and(|(k, m)| k == Key::Escape && m.none()) && !(ui.has_focus(filter_id()) && !app.git_graph.branch_filter.text.is_empty()) {
+        // Escape closes from anywhere inside; a filter or the search clears itself first.
+        let clears = (ui.has_focus(filter_id()) && !app.git_graph.branch_filter.text.is_empty())
+            || (ui.has_focus(search_id()) && !app.git_graph.query.text.is_empty());
+        if ui.key().is_some_and(|(k, m)| k == Key::Escape && m.none()) && !clears {
             ui.consume();
             app.dismiss_popup(true);
             return;
@@ -79,26 +109,54 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
 
         let footer_h = t.s(34.0);
         let body = Rect::new(rect.x, rect.y, rect.w, rect.h - footer_h - 1.0);
-        // The branch list as dragged (widths here are unscaled), the graph beside it.
+        // The branch list as dragged (widths here are unscaled), the graph beside it, the commit details on the right
+        // (#77) as dragged.
         let panel = rect.w / t.scale.max(0.5);
-        let chosen = branches_width(app.settings.git_graph_branches_width, panel);
+        let details = details_width(app.settings.git_graph_details, app.settings.git_graph_details_width, panel);
+        let rest = panel - details.map_or(0.0, |d| d + 1.0);
+        let chosen = branches_width(app.settings.git_graph_branches_width, rest);
         let branches = Rect::new(body.x, body.y, t.s(chosen), body.h);
-        let graph = Rect::new(branches.right() + 1.0, body.y, body.right() - branches.right() - 1.0, body.h);
+        let details_rect = details.map(|d| Rect::new(body.right() - t.s(d), body.y, t.s(d), body.h));
+        let graph_right = details_rect.map_or(body.right(), |r| r.x - 1.0);
+        let column = Rect::new(branches.right() + 1.0, body.y, graph_right - branches.right() - 1.0, body.h);
         branch_list(app, vs, ui, platform, branches);
         ui.vline(branches.right(), body.y, body.h, t.hairline);
         if app.popup.is_none() {
             return;
         }
-        commit_graph(app, vs, ui, graph);
+        let search_h = t.s(38.0);
+        search_row(app, ui, platform, Rect::new(column.x, column.y, column.w, search_h));
+        commit_graph(app, vs, ui, Rect::new(column.x, column.y + search_h, column.w, column.h - search_h));
         if app.popup.is_none() {
             return;
+        }
+        if let (Some(d), Some(dr)) = (details, details_rect) {
+            ui.vline(dr.x - 1.0, body.y, body.h, t.hairline);
+            details_pane(app, vs, ui, dr);
+            if app.popup.is_none() {
+                return;
+            }
+            // The details are on the right, so a drag to the left widens them.
+            let mut w = d;
+            let grip = Rect::new(dr.x - 4.0, body.y, 7.0, body.h);
+            let split = Id::new("split-graph-details");
+            let (ended, reset) = splitter_clicks(ui, split, grip, true, &mut w, LEAST_DETAILS, most_details(panel), -1.0 / t.scale.max(0.5));
+            if reset {
+                app.settings.git_graph_details_width = None;
+                app.settings.save();
+            } else if w != d && ui.st.is_active(split) && (ui.mouse().x - ui.press_pos().x).abs() >= 1.0 {
+                app.settings.git_graph_details_width = Some(w);
+            }
+            if ended {
+                app.settings.save();
+            }
         }
         // Over both lists' edges, so a drag on the line between them resizes rather than selects. The width is kept;
         // a double-click puts back the usual one.
         let mut w = chosen;
         let grip = Rect::new(branches.right() - 3.0, body.y, 7.0, body.h);
         let split = Id::new("split-graph-branches");
-        let (ended, reset) = splitter_clicks(ui, split, grip, true, &mut w, LEAST_BRANCHES, most_branches(panel), 1.0 / t.scale.max(0.5));
+        let (ended, reset) = splitter_clicks(ui, split, grip, true, &mut w, LEAST_BRANCHES, most_branches(rest), 1.0 / t.scale.max(0.5));
         if reset {
             app.settings.git_graph_branches_width = None;
             app.settings.save();
@@ -272,6 +330,227 @@ pub(super) fn hovered_row(ui: &mut Ui, vs: &mut ViewState, area: Rect, memory: I
     Some((i as usize, Rect::new(area.x, y, area.w, row_h)))
 }
 
+// MARK: - Search (#78)
+
+/// Over the commits: the search box, the author menu, and the button that shows or hides the commit details (#77).
+fn search_row(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
+    let t = ui.theme;
+    let b = Rect::new(rect.right() - t.s(8.0) - t.s(26.0), rect.y + t.s(8.0), t.s(26.0), t.s(24.0));
+    let who = Rect::new(b.x - t.s(2.0) - t.s(26.0), b.y, t.s(26.0), t.s(24.0));
+    let field = Rect::new(rect.x + t.s(8.0), rect.y + t.s(8.0), (who.x - t.s(4.0) - rect.x - t.s(8.0)).max(0.0), t.s(24.0));
+    // Down from the search goes into the commits.
+    if ui.has_focus(search_id()) && ui.take_key(Key::Down, crate::input::Modifiers::NONE) {
+        ui.focus(ids::graph());
+    }
+    let was = app.git_graph.is_filtering();
+    let before = app.git_graph.query.text.clone();
+    match components::filter_field_with(ui, platform, search_id(), field, &mut app.git_graph.query, &l("Search message, author or hash", "搜索提交信息、作者或哈希"), Icon::Search) {
+        FieldOutcome::Submit => ui.focus(ids::graph()),
+        FieldOutcome::Cancel => app.git_graph.query.set_text(""),
+        _ => {}
+    }
+    if app.git_graph.query.text != before {
+        app.graph_filter_changed(was);
+    }
+    let picked = app.git_graph.author.is_some();
+    if icon_button(ui, Id::new("graph-author"), who, Icon::Person, &l("Filter by author", "按作者筛选"), true, picked).clicked {
+        let at = Point::new(who.x, who.bottom() + t.s(2.0));
+        app.with_graph_authors(move |app| {
+            let items = graph_author_menu(app);
+            app.open_menu(at, items);
+        });
+    }
+    let shown = app.settings.git_graph_details;
+    let tip = if shown { l("Hide commit details", "隐藏提交详情") } else { l("Show commit details", "显示提交详情") };
+    if icon_button(ui, Id::new("graph-details"), b, Icon::PanelRight, &tip, true, shown).clicked {
+        app.settings.git_graph_details = !shown;
+        app.settings.save();
+    }
+}
+
+/// How many authors the author menu names; the search box finds the rest.
+const AUTHORS_SHOWN: usize = 30;
+
+/// The graph's author menu (#78): everyone, me, then those who wrote the most of the scope's commits.
+fn graph_author_menu(app: &App) -> Vec<MenuItem> {
+    let g = &app.git_graph;
+    let picked = |author: Option<&LogAuthor>| match (author, &g.author) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.is_same(b),
+        _ => false,
+    };
+    let pick = |author: Option<LogAuthor>| move |app: &mut App| app.filter_graph_by(author);
+    let mut items = vec![MenuItem::new(l("All Authors", "所有作者"), pick(None)).checked(picked(None))];
+    if let Some(me) = app.graph_me() {
+        let label = me.label().to_string();
+        items.push(MenuItem::separator());
+        let checked = picked(Some(&me));
+        items.push(MenuItem::new(lf!("Me ({label})", "我（{label}）"), pick(Some(me))).checked(checked));
+    }
+    if !g.authors.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    for author in g.authors.iter().take(AUTHORS_SHOWN) {
+        let (label, count) = (author.label(), author.commits);
+        items.push(MenuItem::new(format!("{label}  ·  {count}"), pick(Some(author.clone()))).checked(picked(Some(author))));
+    }
+    if g.authors.len() > AUTHORS_SHOWN {
+        let rest = g.authors.len() - AUTHORS_SHOWN;
+        items.push(MenuItem::new(lf!("{rest} more: type a name in the search box", "还有 {rest} 位：在搜索框里输入名字"), |_| {}).disabled(true));
+    }
+    items
+}
+
+// MARK: - Details (#77)
+
+/// On the right of the commits: the selected commit's whole message, who wrote it and when, its hash, and the files
+/// it changed. A click on a file shows its diff in the Log.
+fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
+    let t = ui.theme;
+    app.load_graph_details();
+    let g = &app.git_graph;
+    let Some(commit) = g.selected_commit_id.as_ref().and_then(|id| g.rows.iter().find(|r| &r.commit.hash == id)).map(|r| r.commit.clone()) else {
+        components::empty_state(ui, rect, Icon::DocumentText, &l("No commit selected", "未选中提交"), "");
+        return;
+    };
+    let loaded = g.details.as_ref().filter(|d| d.hash == commit.hash);
+    let message = loaded.map_or(commit.subject.clone(), |d| d.message.trim_end().to_string());
+    let files = loaded.map(|d| d.files.clone());
+
+    // The message, laid out to the pane's width; then who, when, the hash, and what a merge joined.
+    let pad = t.s(12.0);
+    let max_w = (rect.w - 2.0 * pad).max(10.0);
+    let mut style = TextStyle::new(t.font(12.5));
+    style.max_width = Some(max_w);
+    style.overflow = Overflow::Wrap;
+    let text_h = ui.text_layout(&message, style).size().h;
+    let line = t.s(17.0);
+    let meta_lines = if commit.is_merge() { 4.0 } else { 3.0 };
+    let content_h = t.s(10.0) + text_h + t.s(10.0) + meta_lines * line + t.s(8.0);
+    // As tall as it needs, up to a little over half: the files have the rest.
+    let head_h = content_h.min(rect.h * 0.55).max(0.0);
+    let head = Rect::new(rect.x, rect.y, rect.w, head_h);
+    let scroll_id = Id::new("graph-details-scroll");
+    if vs.appeared(Id::new("graph-details-of").with(commit.hash.as_str())) {
+        vs.scroll(scroll_id).offset = 0.0;
+    }
+    let scroll = vs.scroll(scroll_id);
+    scroll_area(ui, scroll_id, head, content_h, scroll);
+    let offset = scroll.offset;
+    let text_rect = Rect::new(rect.x + pad, rect.y + t.s(10.0) - offset, max_w, text_h);
+
+    // The message is text to select and copy from: a read-only field, the whole of it at its scrolled place.
+    let field_id = Id::new("graph-details-text");
+    let mut field = std::mem::take(&mut app.git_graph.details_view);
+    (field.multiline, field.read_only) = (true, true);
+    if field.text != message {
+        field.set_text(&message);
+    }
+    if ui.has_focus(field_id) && !ui.is_consumed() {
+        if let Some(event @ (Event::Key { .. } | Event::Text(_) | Event::Preedit { .. })) = ui.event.clone() {
+            let mut copied = CopiedText(None);
+            match field.handle(&event, &mut copied) {
+                FieldOutcome::Ignored => {}
+                FieldOutcome::Cancel => {
+                    ui.consume();
+                    ui.focus(ids::graph());
+                }
+                _ => {
+                    ui.consume();
+                    ui.request_repaint();
+                }
+            }
+            if let Some(text) = copied.0 {
+                app.requests.push(PlatformRequest::Copy(text));
+            }
+        }
+    }
+    let visible = text_rect.intersect(&head);
+    let hit = ui.interact(field_id, visible);
+    if hit.hovered || hit.dragging {
+        ui.set_cursor(CursorIcon::Text);
+    }
+    if hit.secondary {
+        let selected = field.text[field.selection()].to_string();
+        let all = field.text.clone();
+        let mut items = Vec::new();
+        if !selected.is_empty() {
+            items.push(MenuItem::new(l("Copy", "复制"), move |app| app.requests.push(PlatformRequest::Copy(selected.clone()))));
+        }
+        items.push(MenuItem::new(l("Copy Commit Message", "复制提交信息"), move |app| {
+            app.requests.push(PlatformRequest::Copy(all.clone()));
+            app.show_toast(l("Copied the commit message", "已复制提交信息"));
+        }));
+        app.open_menu(ui.mouse(), items);
+    }
+    let hash = commit.short_hash();
+    let mut copy_hash = false;
+    ui.clipped(head, |ui| {
+        field.draw_text(ui, field_id, text_rect, "", t.font(12.5), ui.has_focus(field_id), &hit);
+        let f = t.font(11.0);
+        let mut y = text_rect.bottom() + t.s(10.0);
+        let who = if commit.email.is_empty() { commit.author.clone() } else { format!("{} <{}>", commit.author, commit.email) };
+        ui.label_with(Rect::new(text_rect.x, y, max_w, line), &who, f, t.text3, Align::Left, Overflow::EllipsisMiddle);
+        y += line;
+        ui.label(Rect::new(text_rect.x, y, max_w, line), &date_time_text(commit.date), f, t.text3);
+        y += line;
+        // The hash copies the full hash.
+        let long: String = commit.hash.chars().take(12).collect();
+        let hash_font = t.mono(11.0);
+        let hw = ui.text_width(&long, hash_font).ceil();
+        let icon = t.s(10.0);
+        let b = Rect::new(text_rect.x, y, hw + t.s(4.0) + icon, line);
+        let r = ui.interact(Id::new("graph-copy-hash"), b.inset(-t.s(2.0)).intersect(&head));
+        let color = if r.hovered { t.text2 } else { t.text3 };
+        ui.label_with(Rect::new(b.x, b.y, hw + 1.0, b.h), &long, hash_font, color, Align::Left, Overflow::Clip);
+        ui.icon(Icon::Copy, Rect::new(b.right() - icon, b.center().y - icon / 2.0, icon, icon), color);
+        ui.tooltip(&r, &l("Copy full hash", "复制完整哈希"));
+        copy_hash = r.clicked;
+        y += line;
+        if commit.is_merge() {
+            let parents: Vec<String> = commit.parents.iter().map(|p| p.chars().take(7).collect()).collect();
+            let (en, zh) = (parents.join(", "), parents.join("、"));
+            ui.label(Rect::new(text_rect.x, y, max_w, line), &lf!("Merge of {en}", "合并自 {zh}"), f, t.text3);
+        }
+    });
+    app.git_graph.details_view = field;
+    if copy_hash {
+        app.requests.push(PlatformRequest::Copy(commit.hash.clone()));
+        app.show_toast(lf!("Copied {hash}", "已复制 {hash}"));
+    }
+
+    // The files it changed.
+    ui.hline(rect.x, head.bottom(), rect.w, t.hairline);
+    let header = Rect::new(rect.x + pad, head.bottom() + 1.0, rect.w - 2.0 * pad, t.s(26.0));
+    let title = l("Changed files", "改动的文件");
+    let hf = t.font_w(10.5, Weight::Semibold);
+    let tw = ui.text_width(&title, hf).ceil();
+    ui.label_with(Rect::new(header.x, header.y, tw + 1.0, header.h), &title, hf, t.text3, Align::Left, Overflow::Clip);
+    let area = Rect::new(rect.x, header.bottom(), rect.w, (rect.bottom() - header.bottom()).max(0.0));
+    let Some(files) = files else {
+        components::spinner(ui, area.center(), t.s(6.0), t.text3);
+        return;
+    };
+    ui.label(Rect::new(header.x + tw + t.s(6.0), header.y, t.s(40.0), header.h), &files.len().to_string(), t.font(10.5), t.text3);
+    let rows = change_tree::rows(&files, true, &Default::default(), "", false);
+    let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let list_id = Id::new("graph-details-files");
+    let mut clicks = RowClicks::default();
+    let view = ListView::new(list_id, area, t.s(24.0), &row_ids, None);
+    let result = components::list(ui, vs.list(list_id.with("memory")), view, |ui, i, r, _, _| {
+        draw_change_row(ui, list_id, &rows[i], i, r, true, None, &mut clicks);
+    });
+    if let Some((i, rect)) = hovered_row(ui, vs, area, list_id.with("memory"), rows.len(), t.s(24.0)) {
+        let id = list_id.with(("tip", i));
+        let response = Response { id, rect, hovered: true, ..Default::default() };
+        ui.tooltip(&response, &l("Show the diff in the Log", "在「历史」中查看差异"));
+    }
+    let picked = result.select.flatten().or(result.clicked.map(|i| row_ids[i].clone()));
+    if let Some(file) = picked.and_then(|id| rows.iter().find(|r| r.id == id)).and_then(|r| r.file().cloned()) {
+        app.show_commit_file_in_log(commit.hash.clone(), Some(file));
+    }
+}
+
 // MARK: - Commit graph
 
 fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
@@ -280,6 +559,16 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
     if g.rows.is_empty() {
         if g.is_loading {
             components::spinner(ui, area.center(), t.s(7.0), t.text3);
+        } else if g.is_filtering() && g.error.is_none() {
+            let detail = if g.searched_part {
+                lf!(
+                    "Only the latest {SEARCH_LIMIT} commits were searched; search older ones in the Log.",
+                    "只搜索了最近 {SEARCH_LIMIT} 个提交，更早的请在「历史」里搜索。"
+                )
+            } else {
+                String::new()
+            };
+            components::empty_state(ui, area, Icon::Search, &l("No matching commits", "没有匹配的提交"), &detail);
         } else {
             let title = if g.error.is_none() { l("No commits yet", "还没有提交") } else { l("Could not read the history", "无法读取提交历史") };
             components::empty_state(ui, area, Icon::Branch, &title, g.error.as_deref().unwrap_or(""));
@@ -531,7 +820,18 @@ fn footer(app: &mut App, ui: &mut Ui, rect: Rect) {
     let g = &app.git_graph;
     let scope = g.scope_title();
     let n = g.rows.len();
-    let summary = if g.is_capped {
+    let summary = if g.is_filtering() {
+        // What the search found (#78): among how many, and whose.
+        let mut parts = vec![scope];
+        if let Some(author) = &g.author {
+            parts.push(author.label().to_string());
+        }
+        parts.push(if g.is_capped { lf!("first {n} matches", "前 {n} 个匹配") } else { lf!("{n} matches", "{n} 个匹配") });
+        if g.searched_part {
+            parts.push(lf!("in the latest {SEARCH_LIMIT} commits", "在最近 {SEARCH_LIMIT} 个提交中"));
+        }
+        parts.join(" · ")
+    } else if g.is_capped {
         lf!("{scope} · latest {n} commits · older ones in the Log", "{scope} · 最近 {n} 个提交 · 更早的在「历史」里")
     } else {
         let count = if g.has_more { format!("{n}+") } else { n.to_string() };
@@ -574,14 +874,27 @@ mod tests {
     #[test]
     fn the_dropdown_hangs_under_its_branch_or_takes_the_window() {
         let window = Rect::new(0.0, 0.0, 1600.0, 1000.0);
-        let under = graph_rect(window, Point::new(30.0, 120.0), false, 38.0, 1.0);
+        let under = graph_rect(window, Point::new(30.0, 120.0), false, 38.0, 1.0, false);
         assert_eq!(under, Rect::new(30.0, 120.0, 940.0, 580.0));
         // Near the right edge it moves in; in a short window it gets shorter.
         let small = Rect::new(0.0, 0.0, 900.0, 520.0);
-        assert_eq!(graph_rect(small, Point::new(300.0, 120.0), false, 38.0, 1.0), Rect::new(8.0, 120.0, 884.0, 388.0));
+        assert_eq!(graph_rect(small, Point::new(300.0, 120.0), false, 38.0, 1.0, false), Rect::new(8.0, 120.0, 884.0, 388.0));
         // Maximized: the whole window below the top bar (where Windows' caption buttons are), with a margin.
-        assert_eq!(graph_rect(window, Point::new(30.0, 120.0), true, 38.0, 1.0), Rect::new(8.0, 42.0, 1584.0, 950.0));
-        assert_eq!(graph_rect(window, Point::new(30.0, 120.0), false, 38.0, 1.5).w, 1410.0);
+        assert_eq!(graph_rect(window, Point::new(30.0, 120.0), true, 38.0, 1.0, false), Rect::new(8.0, 42.0, 1584.0, 950.0));
+        assert_eq!(graph_rect(window, Point::new(30.0, 120.0), false, 38.0, 1.5, false).w, 1410.0);
+        // With the commit details (#77) it is wider by their usual width.
+        assert_eq!(graph_rect(window, Point::new(30.0, 120.0), false, 38.0, 1.0, true).w, 1241.0);
+    }
+
+    #[test]
+    fn the_commit_details_keep_their_width_within_what_the_lists_leave() {
+        assert_eq!(details_width(true, None, 1241.0), Some(USUAL_DETAILS));
+        assert_eq!(details_width(false, None, 1241.0), None);
+        assert_eq!(details_width(true, Some(100.0), 1241.0), Some(LEAST_DETAILS));
+        // As wide as dragged while the branches and the commits keep their least.
+        assert_eq!(details_width(true, Some(900.0), 1241.0), Some(1241.0 - 2.0 - LEAST_BRANCHES - 400.0));
+        // No room for them at all: none.
+        assert_eq!(details_width(true, None, 700.0), None);
     }
 
     #[test]
