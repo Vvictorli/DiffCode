@@ -54,6 +54,30 @@ final class JavaLanguageService {
         return try DefinitionLocation.decodeResponse(data)
     }
 
+    /// Queries `textDocument/codeLens` (when the language server is already warm) to obtain exact
+    /// `[0-based line: UTF-16 start column]` positions for symbols with implementations.
+    func implementationCodeLenses(in root: URL, url: URL, text: String) async throws -> [Int: Int] {
+        let doc = Document(url: url, text: text, position: .init(row: 0, column: 0))
+        let server = try await prepare(in: root, document: doc)
+        let data = try await server.request("textDocument/codeLens", parameters: [
+            "textDocument": ["uri": url.absoluteString]
+        ])
+        let response = try DefinitionLocation.response(data)
+        guard let list = response["result"] as? [[String: Any]] else { return [:] }
+        var out: [Int: Int] = [:]
+        for item in list {
+            guard let extra = item["data"] as? [String: Any],
+                  extra["implementations"] as? Bool == true,
+                  let range = item["range"] as? [String: Any],
+                  let start = range["start"] as? [String: Any],
+                  let line = start["line"] as? Int,
+                  let col = start["character"] as? Int,
+                  line >= 0, col >= 0 else { continue }
+            if out[line] == nil { out[line] = col }
+        }
+        return out
+    }
+
     private func prepare(in root: URL, document: Document) async throws -> LSPConnection {
         let server = try start(in: root)
         try await initializing?.value

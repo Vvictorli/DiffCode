@@ -242,9 +242,18 @@ private final class Pane {
 final class CodeCanvasView: NSView {
     var onDefinition: ((Side, TextPosition) -> Void)?
     var onImplementation: ((Side, TextPosition) -> Void)?
+    var onImplementationMarkerClick: ((Int, Int, CGRect) -> Void)?
     var onDefinitionBack: (() -> Void)?
     /// Returns the active shortcut for navigating back from a definition, or nil when cleared.
     var definitionBackShortcut: (() -> (key: String, modifiers: NSEvent.ModifierFlags)?)?
+    /// Right-pane 0-based source lines that show a clickable gutter implementation arrow (`[line: utf16Column]`).
+    var implementationMarkers: [Int: Int] = [:] {
+        didSet {
+            guard oldValue != implementationMarkers else { return }
+            hoveredImplLine = nil
+            invalidate([.geometry, .tiles, .decor])
+        }
+    }
     enum Mode { case sideBySide, unified, single }
 
     private struct Dirty: OptionSet {
@@ -516,6 +525,11 @@ final class CodeCanvasView: NSView {
     private var revertLayers: [StillLayer] = []
     /// Where the visible revert buttons are, for clicks and hovering.
     private var revertHits: [(rect: CGRect, hunk: Int)] = []
+    private var implHits: [(rect: CGRect, line: Int, column: Int)] = []
+    private var implLayers: [StillLayer] = []
+    private var hoveredImplLine: Int? { didSet { if hoveredImplLine != oldValue { invalidate(.decor) } } }
+    private var pressedImpl: (line: Int, column: Int, rect: CGRect)?
+    private static var implIconCache: [String: CGImage] = [:]
     private var revertGlyphs: [String: CGImage] = [:]
     private var hoveredRevert: Int? {
         didSet { if hoveredRevert != oldValue { invalidate(.scroll) } }
@@ -1041,10 +1055,12 @@ final class CodeCanvasView: NSView {
 
     private func digits(_ n: Int) -> Int { max(3, String(max(1, n)).count) }
 
+    private var implColumnWidth: CGFloat { implementationMarkers.isEmpty ? 0 : 20 }
+
     /// Whole points, so every layer below it lands on a pixel boundary.
     private var gutterWidth: CGFloat {
         guard let doc = document else { return 40 }
-        return (CGFloat(digits(max(doc.left.lines.count, doc.right.lines.count))) * codeFont.charWidth).rounded(.up) + 20
+        return (CGFloat(digits(max(doc.left.lines.count, doc.right.lines.count))) * codeFont.charWidth).rounded(.up) + 20 + implColumnWidth
     }
 
     private var paneWidth: CGFloat {
@@ -1108,8 +1124,8 @@ final class CodeCanvasView: NSView {
     /// Where the Annotate column starts, in the canvas's coordinates.
     private var annotationX: CGFloat { mode == .sideBySide ? paneWidth + connectorWidth : 0 }
 
-    private var unifiedNumberWidth: CGFloat { gutterWidth - 6 }
-    private var unifiedGutterWidth: CGFloat { unifiedNumberWidth * 2 + 18 }
+    private var unifiedNumberWidth: CGFloat { gutterWidth - implColumnWidth - 6 }
+    private var unifiedGutterWidth: CGFloat { unifiedNumberWidth * 2 + 18 + implColumnWidth }
 
     /// Size of the scrollable space for the current document.
     func documentSize(viewport: CGSize) -> CGSize {
@@ -1385,7 +1401,7 @@ final class CodeCanvasView: NSView {
                 }
             } else {
                 // Line numbers hug the divider on both sides, as in IntelliJ.
-                let rightEdge = shift + gutterWidth - 10
+                let rightEdge = shift + gutterWidth - 10 - (tile.pane == .right ? implColumnWidth : 0)
                 for row in firstRow...lastRow {
                     drawNumber(ctx, row + 1, rightEdge: rightEdge, y: CGFloat(row - firstRow) * lh)
                 }
@@ -1466,7 +1482,7 @@ final class CodeCanvasView: NSView {
                         CTLineDraw(signLine(added: r.kind == .added), ctx)
                     }
                 } else {
-                    drawNumber(ctx, row + 1, rightEdge: shift + gutterWidth - 10, y: y)
+                    drawNumber(ctx, row + 1, rightEdge: shift + gutterWidth - 10 - (pane == .right ? implColumnWidth : 0), y: y)
                 }
             }
         }
@@ -1714,6 +1730,8 @@ final class CodeCanvasView: NSView {
             tickLayers.forEach { $0.isHidden = true }
             conflictHits.removeAll()
             conflictLayers.forEach { $0.isHidden = true }
+            implHits.removeAll()
+            implLayers.forEach { $0.isHidden = true }
             updateCaret()
             return
         }
@@ -1775,6 +1793,7 @@ final class CodeCanvasView: NSView {
         updateSidewaysThumb(scroll)
         updateRevertButtons(doc, scroll)
         updateConflictButtons(doc, scroll)
+        updateImplementationMarkers(doc, scroll)
         updateCaret()
     }
 
@@ -2715,6 +2734,119 @@ final class CodeCanvasView: NSView {
         return image
     }
 
+    private func updateImplementationMarkers(_ doc: DiffDocument, _ scroll: Scroll) {
+        implHits.removeAll(keepingCapacity: true)
+        guard !implementationMarkers.isEmpty else {
+            implLayers.forEach { $0.isHidden = true }
+            return
+        }
+        let count = paneRowCount(.right)
+        guard let visible = visibleRows(.right, top: scroll.right, count: count) else {
+            implLayers.forEach { $0.isHidden = true }
+            return
+        }
+        let lh = codeFont.lineHeight
+        let size: CGFloat = 16
+        let rightGutterEnd: CGFloat
+        switch mode {
+        case .sideBySide: rightGutterEnd = paneWidth + connectorWidth + annotationWidth + gutterWidth
+        case .unified: rightGutterEnd = annotationWidth + unifiedGutterWidth
+        case .single: rightGutterEnd = annotationWidth + gutterWidth
+        }
+        let x = pixelRound(rightGutterEnd - implColumnWidth + (implColumnWidth - size) / 2 - 1)
+        let scale = backingScale
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+
+        var used = 0
+        for row in visible {
+            guard let src = source(pane: .right, row: row), src.side == .right,
+                  let col = implementationMarkers[src.line] else { continue }
+            let y = pixelRound(rowY(.right, row) - scroll.right + (lh - size) / 2)
+            guard y + size >= 0, y <= bounds.height else { continue }
+            let frame = CGRect(x: x, y: y, width: size, height: size)
+            let hovered = hoveredImplLine == src.line
+            let layer: StillLayer
+            if used < implLayers.count {
+                layer = implLayers[used]
+            } else {
+                layer = StillLayer()
+                layer.zPosition = 20
+                self.layer?.addSublayer(layer)
+                implLayers.append(layer)
+            }
+            used += 1
+            layer.isHidden = false
+            layer.frame = frame
+            layer.contentsScale = scale
+            layer.contents = Self.implIconImage(size: size, scale: scale, hovered: hovered, dark: dark)
+            implHits.append((rect: frame, line: src.line, column: col))
+        }
+        for idx in used..<implLayers.count {
+            implLayers[idx].isHidden = true
+        }
+    }
+
+    private static func implIconImage(size: CGFloat, scale: CGFloat, hovered: Bool, dark: Bool) -> CGImage? {
+        let key = "\(Int(size))-\(Int(scale * 10))-\(hovered ? 1 : 0)-\(dark ? 1 : 0)"
+        if let cached = implIconCache[key] { return cached }
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(size * scale),
+            pixelsHigh: Int(size * scale),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        rep.size = NSSize(width: size, height: size)
+        NSGraphicsContext.saveGraphicsState()
+        let base = NSGraphicsContext(bitmapImageRep: rep)!
+        let cg = base.cgContext
+        cg.translateBy(x: 0, y: size)
+        cg.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+        if hovered {
+            (dark ? NSColor(srgbRed: 0.18, green: 0.29, blue: 0.48, alpha: 1)
+                  : NSColor(srgbRed: 0.80, green: 0.89, blue: 0.99, alpha: 1)).setFill()
+            NSBezierPath(roundedRect: CGRect(x: 0, y: 0, width: size, height: size), xRadius: 4, yRadius: 4).fill()
+        }
+        let tint: NSColor = hovered
+            ? (dark ? NSColor(srgbRed: 0.49, green: 0.77, blue: 0.98, alpha: 1) : NSColor(srgbRed: 0.08, green: 0.42, blue: 0.86, alpha: 1))
+            : (dark ? NSColor(srgbRed: 0.31, green: 0.58, blue: 0.83, alpha: 0.95) : NSColor(srgbRed: 0.15, green: 0.48, blue: 0.85, alpha: 0.9))
+        let cfg = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+        if let sym = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
+            let tinted = NSImage(size: sym.size, flipped: false) { r in
+                tint.set()
+                sym.draw(in: r)
+                r.fill(using: .sourceAtop)
+                return true
+            }
+            let dx = (size - sym.size.width) / 2
+            let dy = (size - sym.size.height) / 2
+            tinted.draw(in: CGRect(x: dx, y: dy, width: sym.size.width, height: sym.size.height))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let img = rep.cgImage
+        if let img { implIconCache[key] = img }
+        return img
+    }
+
+    private func implHit(at point: CGPoint) -> (rect: CGRect, line: Int, column: Int)? {
+        implHits.first { $0.rect.insetBy(dx: -3, dy: -2).contains(point) }
+    }
+
+    /// Returns a canvas-coordinate anchor rect for the given right-pane 0-based line, for positioning inline popups.
+    func anchorRect(forLine line: Int) -> CGRect {
+        let scroll = resolveScroll()
+        let r = row(forLine: line, side: .right)
+        let y = rowY(.right, r) - scroll.right
+        let x = textRect(.right).minX
+        return CGRect(x: x, y: y, width: 20, height: codeFont.lineHeight)
+    }
+
     private func revertHit(at point: CGPoint) -> Int? {
         revertHits.first { $0.rect.insetBy(dx: -3, dy: -3).contains(point) }?.hunk
     }
@@ -2780,6 +2912,8 @@ final class CodeCanvasView: NSView {
         if line != hoveredAnnotationLine { setHoveredAnnotation(line) }
         let hit = point.flatMap(revertHit(at:))
         if hit != hoveredRevert { hoveredRevert = hit }
+        let impl = point.flatMap(implHit(at:))
+        if impl?.line != hoveredImplLine { hoveredImplLine = impl?.line }
         let tick = point.flatMap(tickHit(at:))
         if tick != hoveredTick { hoveredTick = tick }
         let conflict = point.flatMap(conflictHit(at:))
@@ -2797,7 +2931,7 @@ final class CodeCanvasView: NSView {
         }
         if hit != nil || tick != nil || conflict != nil || inSidewaysBar(point) {
             NSCursor.arrow.set()
-        } else if fold != nil {
+        } else if impl != nil || fold != nil {
             NSCursor.pointingHand.set()
         } else if let divider = dividerRect, divider.contains(point) {
             ResizeAxis.columns.cursor.set()
@@ -3053,6 +3187,10 @@ final class CodeCanvasView: NSView {
             scrollRuler(to: point)
             return
         }
+        if let hit = implHit(at: point) {
+            pressedImpl = (hit.line, hit.column, hit.rect)
+            return
+        }
         if let hunk = tickHit(at: point) {
             pressedTick = hunk
             return
@@ -3155,6 +3293,13 @@ final class CodeCanvasView: NSView {
         if draggingDivider != nil {
             draggingDivider = nil
             delegate?.canvas(self, didMoveDividerTo: splitFraction)
+            return
+        }
+        if let pressed = pressedImpl {
+            pressedImpl = nil
+            if let hit = implHit(at: convert(event.locationInWindow, from: nil)), hit.line == pressed.line {
+                onImplementationMarkerClick?(pressed.line, pressed.column, pressed.rect)
+            }
             return
         }
         if let pressed = pressedTick {

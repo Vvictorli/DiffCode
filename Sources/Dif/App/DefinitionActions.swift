@@ -5,56 +5,27 @@ extension AppStore {
         viewer.definitionNavigation.onNavigate = { [weak self] visit in
             self?.openDefinition(visit)
         }
-        viewer.definitionNavigation.onChoose = { [weak self] locations, kind, workspace, choose in
-            let symbol: String
-            let title: String
-            let confirmTitle: String
-            switch kind {
-            case .definition:
-                symbol = "arrow.turn.down.right"
-                title = L("Choose Definition", "选择定义")
-                confirmTitle = L("Go to Definition", "跳转到定义")
-            case .implementation:
-                symbol = "arrow.down.right.square"
-                title = L("Implementations (\(locations.count))", "实现（\(locations.count) 处）")
-                confirmTitle = L("Go to Implementation", "跳转到实现")
-            case .reference:
-                symbol = "list.bullet.indent"
-                title = L("Usages (\(locations.count))", "引用（\(locations.count) 处）")
-                confirmTitle = L("Go to Usage", "跳转到引用")
+        viewer.definitionNavigation.onChoose = { [weak self] locations, kind, workspace, symbolName, anchor, choose in
+            guard let self else { return }
+            let items = locations.map { location -> SymbolChooserItem in
+                let rel = DefinitionNavigation.relativePath(location.url, in: workspace) ?? location.url.path
+                let stem = (location.url.lastPathComponent as NSString).deletingPathExtension
+                return SymbolChooserItem(
+                    id: "\(location.url.path):\(location.position.row):\(location.position.column)",
+                    location: location,
+                    symbolName: stem,
+                    displayPath: rel,
+                    lineNumber: location.position.row + 1
+                )
             }
-            var dialog = DialogRequest(style: .info, symbol: symbol, title: title, confirmTitle: confirmTitle)
-            var fileLinesCache: [URL: [String]] = [:]
-            dialog.choices = locations.map { location in
-                let displayPath = DefinitionNavigation.relativePath(location.url, in: workspace) ?? location.url.path
-                let title = "\(location.url.lastPathComponent):\(location.position.row + 1)"
-                let snippet = Self.lineSnippet(at: location, cache: &fileLinesCache)
-                let detail = snippet.isEmpty ? displayPath : "\(snippet)\n\(displayPath)"
-                return DialogRequest.Choice(title: title, detail: detail)
-            }
-            dialog.onAnswer = { answer in
-                guard locations.indices.contains(answer.choice) else { return }
-                choose(locations[answer.choice])
-            }
-            self?.ask(dialog)
+            self.viewer.symbolChooser = SymbolChooserState(
+                kind: kind,
+                symbolName: symbolName,
+                items: items,
+                anchor: anchor,
+                onSelect: choose
+            )
         }
-    }
-
-    private static func lineSnippet(at location: DefinitionLocation, cache: inout [URL: [String]]) -> String {
-        guard location.url.isFileURL else { return "" }
-        let lines: [String]
-        if let cached = cache[location.url] {
-            lines = cached
-        } else if let text = try? String(contentsOf: location.url, encoding: .utf8) {
-            lines = text.components(separatedBy: .newlines)
-            cache[location.url] = lines
-        } else {
-            cache[location.url] = []
-            return ""
-        }
-        guard lines.indices.contains(location.position.row) else { return "" }
-        let trimmed = lines[location.position.row].trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.count > 120 ? String(trimmed.prefix(120)) + "…" : trimmed
     }
 
     private func openDefinition(_ visit: DefinitionNavigation.Visit) {

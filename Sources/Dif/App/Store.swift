@@ -30,6 +30,7 @@ final class AppStore {
     let single: SingleRepository?
     let settings = Settings.shared
     let viewer = ViewerModel()
+    let fileTabs = FileTabsModel()
     let quickOpen = QuickOpenModel()
     let finder = FindInPathModel()
     let terminals = TerminalManager()
@@ -141,6 +142,9 @@ final class AppStore {
         viewer.onRevertHunk = { [weak self] index in self?.rollbackHunk(index) }
         viewer.onToggleCommitHunk = { [weak self] index in self?.toggleCommitHunk(index) }
         viewer.onDocumentChanged = { [weak self] in self?.viewerDocumentChanged() }
+        viewer.onDidOpenRequest = { [weak self] request, prevScroll in
+            self?.recordOpenedFileTab(request, previousScrollY: prevScroll)
+        }
         // A save shows in the Changes list straight away, without waiting for the file watcher.
         viewer.onFileWritten = { [weak self] root in self?.projects.first { $0.url == root }?.refresh() }
         viewer.onOpenAnnotation = { [weak self] entry in self?.openAnnotation(entry) }

@@ -150,6 +150,11 @@ extension AppStore {
             // Edits are written on their own a moment after typing stops; this writes them now.
             AppCommand(id: "file.save", title: L("Save", "保存"), symbol: "square.and.arrow.down", group: .file,
                        key: "s", modifiers: .command) { viewer.saveNow() },
+            AppCommand(id: "file.closeTab", title: L("Close File Tab", "关闭当前文件标签"), symbol: "xmark", group: .file,
+                       isEnabled: { [weak self] in
+                           guard let self, let project = self.currentProject else { return false }
+                           return self.showsFileTabs(for: project)
+                       }) { [weak self] in self?.closeActiveFileTab() },
             AppCommand(id: "file.exportHTML", title: L("Export as HTML…", "导出为 HTML…"), symbol: "safari", group: .file,
                        separatorBefore: true, isEnabled: { viewer.markdownMode != nil }) { [weak self] in
                 self?.presentMarkdownExport(.html)

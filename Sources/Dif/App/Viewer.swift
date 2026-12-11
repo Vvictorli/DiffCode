@@ -26,6 +26,8 @@ final class ViewerModel: CodeCanvasDelegate {
     var findCount = 0
     var findIndex = 0
     var findFocusToken = 0
+    /// Inline IDEA-style floating chooser for multiple Java implementations / usages / definitions.
+    var symbolChooser: SymbolChooserState?
 
     @ObservationIgnored weak var container: CodeScrollContainer?
     /// Called when something gives the viewer the keyboard: hidden, it shows again.
@@ -41,6 +43,8 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored var onToggleCommitHunk: ((Int) -> Void)?
     /// The document on screen was replaced, cleared or edited (its changes are new), or its request changed.
     @ObservationIgnored var onDocumentChanged: (() -> Void)?
+    /// Called whenever `open(_:)` switches to or loads a request, so open file tabs stay synchronized.
+    @ObservationIgnored var onDidOpenRequest: ((DiffRequest, CGFloat?) -> Void)?
 
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var pendingLine: Int?
@@ -138,6 +142,9 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.delegate = self
         container.canvas.onDefinition = { [weak self] side, position in self?.goToDefinition(side: side, position: position) }
         container.canvas.onImplementation = { [weak self] side, position in self?.goToImplementation(side: side, position: position) }
+        container.canvas.onImplementationMarkerClick = { [weak self] line, col, rect in
+            self?.goToImplementation(side: .right, position: TextPosition(row: line, column: col), anchor: rect)
+        }
         container.canvas.onDefinitionBack = { [weak self] in self?.goBackFromDefinition() }
         container.canvas.definitionBackShortcut = { [weak self] in
             guard let self else { return ("\u{F702}", [.command, .option]) }
@@ -152,7 +159,10 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.prominentScrollbar = settings.prominentScrollbars
         container.canvas.foldsUnchanged = settings.foldUnchanged
         container.canvas.splitFraction = settings.diffSplit ?? 0.5
-        container.onUserScroll = { [weak self] in self?.detachedFromFocus = true }
+        container.onUserScroll = { [weak self] in
+            self?.detachedFromFocus = true
+            if self?.symbolChooser != nil { self?.symbolChooser = nil }
+        }
         container.neighbourFile = { [weak self] delta in self?.onPeekFile?(delta) }
         applyScrollIntoNextFile()
         container.onDividerPlaced = { [weak self] x in
@@ -169,9 +179,11 @@ final class ViewerModel: CodeCanvasDelegate {
 
     /// Shows `request`. A request that is already on screen is left alone unless a line is given.
     func open(_ request: DiffRequest, line: Int? = nil, preserveScroll: Bool = false) {
+        let previousScrollY = container?.scrollY
         if request == self.request {
             if let line, document != nil, !isLoading { reveal(line: line) } else if line != nil { pendingLine = line }
             finishDefinitionNavigation()
+            onDidOpenRequest?(request, previousScrollY)
             return
         }
         if let current = self.request, let editor, editor.hasEdits, !isLoading,
@@ -187,10 +199,12 @@ final class ViewerModel: CodeCanvasDelegate {
             if current.source == .file || request.source == .file || self.request == request {
                 if let line { reveal(line: line) }
                 reloadIfStale(base: baseStamp)
+                onDidOpenRequest?(self.request ?? request, previousScrollY)
                 return
             }
         }
         load(request, line: line, preserveScroll: preserveScroll)
+        onDidOpenRequest?(request, previousScrollY)
     }
 
     func reload() {
@@ -261,6 +275,7 @@ final class ViewerModel: CodeCanvasDelegate {
         loadTask?.cancel()
         blameTask?.cancel()
         annotationHover = nil
+        symbolChooser = nil
         request = nil
         endEditing()
         document = nil
@@ -269,6 +284,7 @@ final class ViewerModel: CodeCanvasDelegate {
         focusedHunk = nil
         container?.show(nil, mode: canvasMode, preserveScroll: false)
         container?.canvas.showsRevertButtons = false
+        container?.canvas.implementationMarkers = [:]
         container?.canvas.conflicts = []
         conflictCount = 0
         refreshMarkdown()
@@ -325,6 +341,7 @@ final class ViewerModel: CodeCanvasDelegate {
         armed = nil
         container?.show(doc, mode: canvasMode, preserveScroll: preserveScroll)
         container?.canvas.showsRevertButtons = canRevertHunks
+        refreshJavaImplementationMarkers(doc)
         beginEditing(doc, caret: caret)
         refreshMarkdown()
         refreshConflicts()

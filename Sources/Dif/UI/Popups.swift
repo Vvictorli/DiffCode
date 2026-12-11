@@ -1109,6 +1109,23 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
             }
+            row(L("File tabs", "文件标签页")) {
+                Picker("", selection: Binding(get: { settings.fileTabsMode }, set: { store.setFileTabsMode($0) })) {
+                    ForEach(Settings.FileTabsMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
+            if settings.fileTabsMode != .off {
+                row(L("Tab limit", "标签页数量上限")) {
+                    HStack(spacing: 8) {
+                        IconButton(symbol: "minus", help: L("Fewer", "减少")) { store.changeFileTabLimit(by: -1) }
+                        Text("\(settings.fileTabLimit)").font(.ui(size: 12.5, design: .rounded)).frame(width: UI.s(44))
+                        IconButton(symbol: "plus", help: L("More", "增加")) { store.changeFileTabLimit(by: 1) }
+                    }
+                }
+            }
             VStack(alignment: .trailing, spacing: 6) {
                 row(L("Web pictures in Markdown", "Markdown 里的网络图片")) {
                     Picker("", selection: Binding(get: { settings.markdownWebPictures }, set: { store.viewer.setWebPictures($0) })) {

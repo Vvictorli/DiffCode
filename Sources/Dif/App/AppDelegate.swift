@@ -538,6 +538,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.lastShiftTap = nil
                 // Escape while an input method composes is the input method's: it drops the composition.
                 let composing = (store.window?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+                if event.keyCode == 53, store.viewer.symbolChooser != nil, !composing {
+                    store.viewer.symbolChooser = nil
+                    return nil
+                }
                 if event.keyCode == 53, store.popup != nil, !composing {
                     store.dismissPopup()
                     return nil

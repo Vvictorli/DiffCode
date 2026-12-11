@@ -197,6 +197,20 @@ final class Settings {
     var confirmCommitPush: Bool
     /// The code view's scroll bar drawn wide and strong, as VS Code draws it, so it is easy to find and to grab.
     var prominentScrollbars: Bool
+    enum FileTabsMode: String, CaseIterable {
+        case off, singleRow, multiRow
+
+        var title: String {
+            switch self {
+            case .off: L("Off", "关")
+            case .singleRow: L("Single Row", "单行")
+            case .multiRow: L("Multiple Rows", "多行")
+            }
+        }
+    }
+
+    static let fileTabLimitRange: ClosedRange<Int> = 5...30
+
     /// The editor F4 opens the file in, at the line; nil until one is chosen.
     var editor: ExternalEditor?
     /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; nil
@@ -209,6 +223,10 @@ final class Settings {
     /// How often, in minutes, the remotes of every project are fetched while a window shows (#51); 0 never.
     var autoFetchMinutes: Int
     static let autoFetchChoices = [0, 5, 10, 30, 60]
+    /// Open-file tabs below the viewer header (Off / Single Row / Multiple Rows, aligned with IDEA).
+    var fileTabsMode: FileTabsMode
+    /// Maximum number of open file tabs kept per project (aligned with IDEA Tab limit).
+    var fileTabLimit: Int
     /// The user's own shortcuts (#74): a command and its keys as the keymap writes them ("⌥⌘J"), empty for none. Those
     /// not here are the defaults.
     var shortcuts: [String: String] = [:]
@@ -286,6 +304,9 @@ final class Settings {
         }
         networkProxy = defaults.string(forKey: "networkProxy").flatMap { $0.isEmpty ? nil : $0 }
         shortcuts = defaults.dictionary(forKey: "shortcuts") as? [String: String] ?? [:]
+        fileTabsMode = FileTabsMode(rawValue: defaults.string(forKey: "fileTabsMode") ?? "") ?? .multiRow
+        let storedTabLimit = defaults.object(forKey: "fileTabLimit") as? Int ?? 15
+        fileTabLimit = min(Self.fileTabLimitRange.upperBound, max(Self.fileTabLimitRange.lowerBound, storedTabLimit))
     }
 
     func save() {
@@ -348,6 +369,8 @@ final class Settings {
             defaults.set(encoded, forKey: "aiCommitConfig")
         }
         defaults.set(networkProxy, forKey: "networkProxy")
+        defaults.set(fileTabsMode.rawValue, forKey: "fileTabsMode")
+        defaults.set(fileTabLimit, forKey: "fileTabLimit")
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a
         // choice made since in System Settings.
     }

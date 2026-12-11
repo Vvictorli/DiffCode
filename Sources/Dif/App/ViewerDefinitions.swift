@@ -20,7 +20,8 @@ final class DefinitionNavigation {
     var external: (file: URL, workspace: URL)?
     var history: [Visit] = []
     var onNavigate: ((Visit) -> Void)?
-    var onChoose: (([DefinitionLocation], Kind, URL, @escaping (DefinitionLocation) -> Void) -> Void)?
+    var onChoose: (([DefinitionLocation], Kind, URL, String, CGRect, @escaping (DefinitionLocation) -> Void) -> Void)?
+    var markerTask: Task<Void, Never>?
     static let historyLimit = 100
 
     func cancel() {
@@ -44,15 +45,41 @@ extension ViewerModel {
     }
 
     func goToDefinition(side: Side, position: TextPosition) {
-        runJavaNavigation(side: side, position: position, kind: .definition)
+        runJavaNavigation(side: side, position: position, kind: .definition, anchor: nil)
     }
 
-    func goToImplementation(side: Side, position: TextPosition) {
-        runJavaNavigation(side: side, position: position, kind: .implementation)
+    func goToImplementation(side: Side, position: TextPosition, anchor: CGRect? = nil) {
+        runJavaNavigation(side: side, position: position, kind: .implementation, anchor: anchor)
     }
 
     func findReferences(side: Side, position: TextPosition) {
-        runJavaNavigation(side: side, position: position, kind: .reference)
+        runJavaNavigation(side: side, position: position, kind: .reference, anchor: nil)
+    }
+
+    func refreshJavaImplementationMarkers(_ doc: DiffDocument) {
+        let state = definitionNavigation
+        state.markerTask?.cancel()
+        state.markerTask = nil
+        guard canRunJavaNavigation, let request, case .text = doc.content else {
+            container?.canvas.implementationMarkers = [:]
+            return
+        }
+        // 1. Instant local scan: zero latency for interfaces, abstract classes, and interface/abstract methods.
+        let quick = JavaSymbolScanner.implementationMarkers(in: doc.right.lines)
+        container?.canvas.implementationMarkers = quick
+
+        // 2. If java-analyzer is already warm for this workspace, refine with exact LSP code lenses.
+        let file = request.root.appendingPathComponent(request.path)
+        let root = state.external?.workspace ?? request.root
+        guard state.service.workspace == root else { return }
+        let text = doc.right.lines.joined(separator: "\n")
+        state.markerTask = Task { @MainActor [weak self] in
+            guard let lenses = try? await state.service.implementationCodeLenses(in: root, url: file, text: text),
+                  let self, !Task.isCancelled, self.request == request, self.document === doc else { return }
+            var merged = quick
+            for (line, col) in lenses { merged[line] = col }
+            self.container?.canvas.implementationMarkers = merged
+        }
     }
 
     func goToImplementationAtSelection() {
@@ -71,7 +98,7 @@ extension ViewerModel {
         findReferences(side: target.side, position: target.position)
     }
 
-    private func runJavaNavigation(side: Side, position: TextPosition, kind: DefinitionNavigation.Kind) {
+    private func runJavaNavigation(side: Side, position: TextPosition, kind: DefinitionNavigation.Kind, anchor: CGRect?) {
         guard let request, (request.path as NSString).pathExtension.lowercased() == "java" else { return }
         guard !request.root.isSSH, AppEnvironment.canOpenEditors else {
             onToast?(L("Java navigation needs a local project in the direct-download edition",
@@ -85,6 +112,7 @@ extension ViewerModel {
         }
         guard let doc = document, !isLoading, doc.right.lines.indices.contains(position.row),
               let canvas = container?.canvas else { return }
+        symbolChooser = nil
         let state = definitionNavigation
         state.cancel()
         let generation = state.generation
@@ -94,6 +122,8 @@ extension ViewerModel {
         let origin = DefinitionNavigation.Visit(location: .init(url: file, position: .init(row: position.row, column: position.column)), workspace: root)
         let text = doc.right.lines.joined(separator: "\n")
         let queryDoc = JavaLanguageService.Document(url: file, text: text, position: origin.location.position)
+        let symbolName = Self.identifierAt(line: doc.right.lines[position.row], column: position.column)
+        let popupAnchor = anchor ?? canvas.anchorRect(forLine: position.row)
         switch kind {
         case .definition: onToast?(L("Looking up definition…", "正在查找定义…"))
         case .implementation: onToast?(L("Finding implementations…", "正在查找实现…"))
@@ -114,20 +144,20 @@ extension ViewerModel {
                         let references = try await state.service.references(in: root, document: queryDoc, includeDeclaration: false)
                         guard self.definitionIsCurrent(request, document: doc, edits: edits, generation: generation) else { return }
                         let filtered = references.filter { !$0.contains(origin.location.position, in: origin.location.url) }
-                        self.chooseTarget(filtered, kind: .reference, origin: origin, isCurrent: isCurrent)
+                        self.chooseTarget(filtered, kind: .reference, symbolName: symbolName, anchor: popupAnchor, origin: origin, isCurrent: isCurrent)
                     } else {
-                        self.chooseTarget(locations, kind: .definition, origin: origin, isCurrent: isCurrent)
+                        self.chooseTarget(locations, kind: .definition, symbolName: symbolName, anchor: popupAnchor, origin: origin, isCurrent: isCurrent)
                     }
                 case .implementation:
                     let implementations = try await state.service.implementations(in: root, document: queryDoc)
                     guard let self, self.definitionIsCurrent(request, document: doc, edits: edits, generation: generation) else { return }
                     let filtered = implementations.filter { !$0.contains(origin.location.position, in: origin.location.url) }
-                    self.chooseTarget(filtered, kind: .implementation, origin: origin, isCurrent: isCurrent)
+                    self.chooseTarget(filtered, kind: .implementation, symbolName: symbolName, anchor: popupAnchor, origin: origin, isCurrent: isCurrent)
                 case .reference:
                     let references = try await state.service.references(in: root, document: queryDoc, includeDeclaration: false)
                     guard let self, self.definitionIsCurrent(request, document: doc, edits: edits, generation: generation) else { return }
                     let filtered = references.filter { !$0.contains(origin.location.position, in: origin.location.url) }
-                    self.chooseTarget(filtered, kind: .reference, origin: origin, isCurrent: isCurrent)
+                    self.chooseTarget(filtered, kind: .reference, symbolName: symbolName, anchor: popupAnchor, origin: origin, isCurrent: isCurrent)
                 }
             } catch is CancellationError { return }
             catch {
@@ -136,6 +166,21 @@ extension ViewerModel {
             }
             if state.generation == generation { state.task = nil }
         }
+    }
+
+    private static func identifierAt(line: String, column: Int) -> String {
+        let ns = line as NSString
+        guard ns.length > 0 else { return "" }
+        func isIdent(_ c: unichar) -> Bool {
+            c == 95 || c == 36 || UnicodeScalar(c).map({ CharacterSet.alphanumerics.contains($0) }) == true
+        }
+        var pivot = min(max(0, column), ns.length - 1)
+        if !isIdent(ns.character(at: pivot)), pivot > 0, isIdent(ns.character(at: pivot - 1)) { pivot -= 1 }
+        guard isIdent(ns.character(at: pivot)) else { return "" }
+        var start = pivot, end = pivot + 1
+        while start > 0, isIdent(ns.character(at: start - 1)) { start -= 1 }
+        while end < ns.length, isIdent(ns.character(at: end)) { end += 1 }
+        return ns.substring(with: NSRange(location: start, length: end - start))
     }
 
     private func isWorkingTree(_ source: DiffRequest.Source) -> Bool {
@@ -149,6 +194,7 @@ extension ViewerModel {
     }
 
     private func chooseTarget(_ locations: [DefinitionLocation], kind: DefinitionNavigation.Kind,
+                              symbolName: String, anchor: CGRect,
                               origin: DefinitionNavigation.Visit, isCurrent: @escaping () -> Bool) {
         var unique: [DefinitionLocation] = []
         for location in locations {
@@ -180,8 +226,24 @@ extension ViewerModel {
             if self.definitionNavigation.history.count > DefinitionNavigation.historyLimit { self.definitionNavigation.history.removeFirst() }
             self.navigateToDefinition(.init(location: location, workspace: origin.workspace, kind: kind))
         }
-        if unique.count == 1 { choose(unique[0]) }
-        else { definitionNavigation.onChoose?(unique, kind, origin.workspace, choose) }
+        if unique.count == 1 {
+            choose(unique[0])
+        } else if let onChoose = definitionNavigation.onChoose {
+            onChoose(unique, kind, origin.workspace, symbolName, anchor, choose)
+        } else {
+            let items = unique.map { loc -> SymbolChooserItem in
+                let rel = DefinitionNavigation.relativePath(loc.url, in: origin.workspace) ?? loc.url.path
+                let stem = (loc.url.lastPathComponent as NSString).deletingPathExtension
+                return SymbolChooserItem(
+                    id: "\(loc.url.path):\(loc.position.row):\(loc.position.column)",
+                    location: loc,
+                    symbolName: stem,
+                    displayPath: rel,
+                    lineNumber: loc.position.row + 1
+                )
+            }
+            symbolChooser = SymbolChooserState(kind: kind, symbolName: symbolName, items: items, anchor: anchor, onSelect: choose)
+        }
     }
 
     func navigateToDefinition(_ visit: DefinitionNavigation.Visit) {
@@ -213,8 +275,11 @@ extension ViewerModel {
 
     /// 切换文件后，旧请求即使晚到也不能抢走用户正在看的文件。
     func definitionWillLoad(_ request: DiffRequest) {
+        symbolChooser = nil
         let state = definitionNavigation
         state.cancel()
+        state.markerTask?.cancel()
+        state.markerTask = nil
         let file = request.root.appendingPathComponent(request.path).resolvingSymlinksInPath()
         if state.external?.file.resolvingSymlinksInPath() != file { state.external = nil }
         if state.pending?.location.url.resolvingSymlinksInPath() != file { state.pending = nil }

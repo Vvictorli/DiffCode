@@ -40,6 +40,9 @@ struct ViewerPanel: View {
         VStack(spacing: 0) {
             ViewerHeader(project: project)
             Rectangle().fill(Color.difHairline).frame(height: 1)
+            if store.showsFileTabs(for: project) {
+                FileTabBar(project: project)
+            }
             if viewer.showsConflicts, let request = viewer.request, request.root == project.url {
                 ConflictBar(project: project, path: request.path)
             }
@@ -60,6 +63,13 @@ struct ViewerPanel: View {
                             overlay(viewer)
                             if let hover = viewer.annotationHover {
                                 AnnotationCard(hover: hover, lineHeight: (store.settings.fontSize * 1.5).rounded())
+                            }
+                            if let chooser = viewer.symbolChooser {
+                                GeometryReader { canvasGeo in
+                                    SymbolChooserPopup(state: chooser, containerSize: canvasGeo.size) {
+                                        viewer.symbolChooser = nil
+                                    }
+                                }
                             }
                         }
                     }
@@ -195,13 +205,16 @@ private struct ViewerHeader: View {
 
     private func row(shedding shed: Shed) -> some View {
         let viewer = store.viewer
+        let showsFileTabs = store.showsFileTabs(for: project)
         return HStack(spacing: 8) {
             if let request = viewer.request {
-                FileIcon(path: request.path, size: 13)
-                if shed != .name {
-                    PathLabel(request: request)
+                if !showsFileTabs {
+                    FileIcon(path: request.path, size: 13)
+                    if shed != .name {
+                        PathLabel(request: request)
+                    }
                 }
-                if viewer.isDirty {
+                if viewer.isDirty && !showsFileTabs {
                     // Typed and not yet written; it goes to the file a moment after typing stops.
                     Circle()
                         .fill(Color.difText2)
