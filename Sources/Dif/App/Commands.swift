@@ -234,6 +234,10 @@ extension AppStore {
             // Navigate
             AppCommand(id: "nav.definitionBack", title: L("Back from Definition", "返回定义跳转前的位置"), symbol: "arrow.backward", group: .navigate,
                        key: "\u{F702}", modifiers: [.command, .option], isEnabled: { !viewer.definitionNavigation.history.isEmpty }) { viewer.goBackFromDefinition() },
+            AppCommand(id: "nav.implementation", title: L("Go to Implementation", "跳转到实现"), symbol: "arrow.down.right.square", group: .navigate,
+                       key: "i", modifiers: [.command, .option], isEnabled: { viewer.canRunJavaNavigation }) { viewer.goToImplementationAtSelection() },
+            AppCommand(id: "nav.references", title: L("Find Usages", "查找引用"), symbol: "list.bullet.indent", group: .navigate,
+                       key: "u", modifiers: [.command, .option], isEnabled: { viewer.canRunJavaNavigation }) { viewer.findReferencesAtSelection() },
             AppCommand(id: "nav.everywhere", title: L("Search Everywhere", "随处搜索"), symbol: "magnifyingglass", group: .navigate,
                        shortcutLabel: "⇧⇧") { [weak self] in self?.showQuickOpen(.all) },
             AppCommand(id: "nav.file", title: L("Go to File…", "查找文件…"), symbol: "doc.text.magnifyingglass", group: .navigate,

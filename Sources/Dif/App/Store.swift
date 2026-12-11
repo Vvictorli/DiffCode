@@ -1425,6 +1425,18 @@ final class AppStore {
             menu.addItem(ClosureMenuItem(L("Copy", "复制")) { [weak self] in self?.viewer.container?.canvas.copy(nil) })
             menu.addItem(.separator())
         }
+        if viewer.canRunJavaNavigation, let target = viewer.container?.canvas.contextDefinitionTarget, target.side == .right {
+            menu.addItem(ClosureMenuItem(L("Go to Definition", "跳转到定义")) { [weak self] in
+                self?.viewer.goToDefinition(side: target.side, position: target.position)
+            })
+            menu.addItem(ClosureMenuItem(L("Go to Implementation", "跳转到实现")) { [weak self] in
+                self?.viewer.goToImplementation(side: target.side, position: target.position)
+            })
+            menu.addItem(ClosureMenuItem(L("Find Usages", "查找引用")) { [weak self] in
+                self?.viewer.findReferences(side: target.side, position: target.position)
+            })
+            menu.addItem(.separator())
+        }
         if let project = currentProject, let change = viewerChange(in: project) {
             var added = false
             if viewer.canRevertHunks, let hunk = viewer.container?.canvas.contextHunk {

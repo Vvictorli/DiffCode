@@ -35,6 +35,15 @@ final class JavaLanguageService {
         return try DefinitionLocation.decodeResponse(data)
     }
 
+    func implementations(in root: URL, document: Document) async throws -> [DefinitionLocation] {
+        let server = try await prepare(in: root, document: document)
+        let data = try await server.request("textDocument/implementation", parameters: [
+            "textDocument": ["uri": document.url.absoluteString],
+            "position": ["line": document.position.row, "character": document.position.column]
+        ])
+        return try DefinitionLocation.decodeResponse(data)
+    }
+
     func references(in root: URL, document: Document, includeDeclaration: Bool = false) async throws -> [DefinitionLocation] {
         let server = try await prepare(in: root, document: document)
         let data = try await server.request("textDocument/references", parameters: [
@@ -115,6 +124,7 @@ final class JavaLanguageService {
                 "general": ["positionEncodings": ["utf-16"]],
                 "textDocument": [
                     "definition": ["linkSupport": true],
+                    "implementation": ["linkSupport": true],
                     "references": [:]
                 ],
                 "workspace": ["configuration": true, "workspaceFolders": true]

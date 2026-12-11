@@ -137,6 +137,7 @@ final class ViewerModel: CodeCanvasDelegate {
         observeScrollIntoNextFile()
         container.canvas.delegate = self
         container.canvas.onDefinition = { [weak self] side, position in self?.goToDefinition(side: side, position: position) }
+        container.canvas.onImplementation = { [weak self] side, position in self?.goToImplementation(side: side, position: position) }
         container.canvas.onDefinitionBack = { [weak self] in self?.goBackFromDefinition() }
         container.canvas.definitionBackShortcut = { [weak self] in
             guard let self else { return ("\u{F702}", [.command, .option]) }

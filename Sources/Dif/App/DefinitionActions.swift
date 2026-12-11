@@ -6,14 +6,24 @@ extension AppStore {
             self?.openDefinition(visit)
         }
         viewer.definitionNavigation.onChoose = { [weak self] locations, kind, workspace, choose in
-            let isRef = kind == .reference
-            var dialog = DialogRequest(
-                style: .info,
-                symbol: isRef ? "list.bullet.indent" : "arrow.turn.down.right",
-                title: isRef ? L("Usages (\(locations.count))", "引用（\(locations.count) 处）")
-                             : L("Choose Definition", "选择定义"),
-                confirmTitle: isRef ? L("Go to Usage", "跳转到引用") : L("Go to Definition", "跳转到定义")
-            )
+            let symbol: String
+            let title: String
+            let confirmTitle: String
+            switch kind {
+            case .definition:
+                symbol = "arrow.turn.down.right"
+                title = L("Choose Definition", "选择定义")
+                confirmTitle = L("Go to Definition", "跳转到定义")
+            case .implementation:
+                symbol = "arrow.down.right.square"
+                title = L("Implementations (\(locations.count))", "实现（\(locations.count) 处）")
+                confirmTitle = L("Go to Implementation", "跳转到实现")
+            case .reference:
+                symbol = "list.bullet.indent"
+                title = L("Usages (\(locations.count))", "引用（\(locations.count) 处）")
+                confirmTitle = L("Go to Usage", "跳转到引用")
+            }
+            var dialog = DialogRequest(style: .info, symbol: symbol, title: title, confirmTitle: confirmTitle)
             var fileLinesCache: [URL: [String]] = [:]
             dialog.choices = locations.map { location in
                 let displayPath = DefinitionNavigation.relativePath(location.url, in: workspace) ?? location.url.path

@@ -241,6 +241,7 @@ private final class Pane {
 /// makes the IntelliJ-style curved connectors possible.
 final class CodeCanvasView: NSView {
     var onDefinition: ((Side, TextPosition) -> Void)?
+    var onImplementation: ((Side, TextPosition) -> Void)?
     var onDefinitionBack: (() -> Void)?
     /// Returns the active shortcut for navigating back from a definition, or nil when cleared.
     var definitionBackShortcut: (() -> (key: String, modifiers: NSEvent.ModifierFlags)?)?
@@ -393,6 +394,7 @@ final class CodeCanvasView: NSView {
     private(set) var contextHunk: Int?
     /// Where the pointer was when the context menu opened, for opening the file there in another editor.
     private(set) var contextEditorLocation: (line: Int, column: Int)?
+    private(set) var contextDefinitionTarget: (side: Side, position: TextPosition)?
 
     /// Gives every change a tick for the next commit, and pales the lines that stay out of it.
     var commitTicks: CommitTicks? {
@@ -2746,12 +2748,14 @@ final class CodeCanvasView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         contextHunk = hunkIndex(at: point)
         contextEditorLocation = editorLocation(at: point)
+        contextDefinitionTarget = definitionTarget(at: point)
     }
 
     /// The change a context menu is for, set directly (the debug hooks build menus without a click).
     func noteContextHunk(_ index: Int?) {
         contextHunk = index
         contextEditorLocation = nil
+        contextDefinitionTarget = nil
     }
 
     /// Where F4 would open the file for the place under `point` (see `editorLocation()`).
@@ -2966,6 +2970,35 @@ final class CodeCanvasView: NSView {
     }
 
     /// 返回源文件位置，不能将 unified 的显示行号交给语言服务。
+    /// Maps the active caret or selection on the canvas to a Java symbol target for keyboard navigation.
+    func currentDefinitionTarget() -> (side: Side, position: TextPosition)? {
+        guard let doc = document, case .text = doc.content else { return nil }
+        let candidate: (side: Side, row: Int, col: Int)?
+        if let editSel = editSelection {
+            candidate = (.right, editSel.head.row, editSel.head.column)
+        } else if let sel = selection, let src = source(pane: sel.pane, row: sel.head.row) {
+            candidate = (src.side, src.line, sel.head.column)
+        } else {
+            candidate = nil
+        }
+        guard let candidate else { return nil }
+        let lines = doc.buffer(candidate.side).lines
+        guard lines.indices.contains(candidate.row) else { return nil }
+        let text = lines[candidate.row] as NSString
+        func isIdentifier(_ col: Int) -> Bool {
+            guard col >= 0, col < text.length else { return false }
+            let ch = text.character(at: col)
+            return ch == 95 || ch == 36 || UnicodeScalar(ch).map({ CharacterSet.alphanumerics.contains($0) }) == true
+        }
+        if isIdentifier(candidate.col) {
+            return (candidate.side, TextPosition(row: candidate.row, column: candidate.col))
+        }
+        if isIdentifier(candidate.col - 1) {
+            return (candidate.side, TextPosition(row: candidate.row, column: candidate.col - 1))
+        }
+        return nil
+    }
+
     func definitionTarget(at point: CGPoint) -> (side: Side, position: TextPosition)? {
         let pane = pane(at: point)
         guard textRect(pane).contains(point), foldHit(at: point) == nil,
@@ -3060,7 +3093,11 @@ final class CodeCanvasView: NSView {
         let side = pane(at: point)
         guard let pos = position(at: point, pane: side) else { selection = nil; return }
         if event.modifierFlags.contains(.command), let target = definitionTarget(at: point) {
-            onDefinition?(target.side, target.position)
+            if event.modifierFlags.contains(.option), let onImplementation {
+                onImplementation(target.side, target.position)
+            } else {
+                onDefinition?(target.side, target.position)
+            }
             return
         }
         switch event.clickCount {

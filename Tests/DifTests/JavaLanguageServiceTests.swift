@@ -101,6 +101,43 @@ final class JavaLanguageServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testRealServerFindsImplementationsFromInterfaceAndCallSite() async throws {
+        guard let path = ProcessInfo.processInfo.environment["DIFFCODE_TEST_JAVA_ANALYZER"] else {
+            throw XCTSkip("Set DIFFCODE_TEST_JAVA_ANALYZER to run the real language server integration test")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("java-impls-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sources = root.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        let ifaceText = "public interface MyService {\n    void work();\n}\n"
+        let ifaceFile = sources.appendingPathComponent("MyService.java")
+        try ifaceText.write(to: ifaceFile, atomically: true, encoding: .utf8)
+        try "public class ImplA implements MyService {\n    @Override public void work() {}\n}\n"
+            .write(to: sources.appendingPathComponent("ImplA.java"), atomically: true, encoding: .utf8)
+        try "public class ImplB implements MyService {\n    @Override public void work() {}\n}\n"
+            .write(to: sources.appendingPathComponent("ImplB.java"), atomically: true, encoding: .utf8)
+        let callerText = "public class Caller {\n    void run(MyService s) { s.work(); }\n}\n"
+        let callerFile = sources.appendingPathComponent("Caller.java")
+        try callerText.write(to: callerFile, atomically: true, encoding: .utf8)
+
+        let service = JavaLanguageService(executable: URL(fileURLWithPath: path))
+        defer { service.stop() }
+
+        let ifaceLine = ifaceText.components(separatedBy: "\n")[1]
+        let ifaceImpls = try await service.implementations(in: root, document: .init(
+            url: ifaceFile, text: ifaceText,
+            position: .init(row: 1, column: (ifaceLine as NSString).range(of: "work").location + 1)))
+        XCTAssertEqual(Set(["ImplA.java", "ImplB.java"]), Set(ifaceImpls.map { $0.url.lastPathComponent }))
+
+        let callerLine = callerText.components(separatedBy: "\n")[1]
+        let callerImpls = try await service.implementations(in: root, document: .init(
+            url: callerFile, text: callerText,
+            position: .init(row: 1, column: (callerLine as NSString).range(of: "work").location + 1)))
+        XCTAssertEqual(Set(["ImplA.java", "ImplB.java"]), Set(callerImpls.map { $0.url.lastPathComponent }))
+    }
+
+    @MainActor
     func testMissingExecutableReportsAnError() async {
         let service = JavaLanguageService(executable: URL(fileURLWithPath: "/no-such-java-analyzer"))
         defer { service.stop() }

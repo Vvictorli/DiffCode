@@ -9,6 +9,7 @@ final class CanvasDefinitionTests: XCTestCase {
         let container = CodeScrollContainer(frame: NSRect(x: 0, y: 0, width: 1056, height: 400))
         var canvas: CodeCanvasView { container.canvas }
         var hits: [(Side, TextPosition)] = []
+        var implHits: [(Side, TextPosition)] = []
 
         init(mode: CodeCanvasView.Mode = .single) {
             window = NSWindow(contentRect: container.frame, styleMask: [.borderless], backing: .buffered, defer: true)
@@ -21,6 +22,7 @@ final class CanvasDefinitionTests: XCTestCase {
                                    language: .detect(path: "A.java"), isPlainFile: mode == .single)
             container.show(doc, mode: mode, preserveScroll: false)
             canvas.onDefinition = { [weak self] side, position in self?.hits.append((side, position)) }
+            canvas.onImplementation = { [weak self] side, position in self?.implHits.append((side, position)) }
         }
 
         func click(_ point: CGPoint, flags: NSEvent.ModifierFlags = .command) {
@@ -118,5 +120,15 @@ final class CanvasDefinitionTests: XCTestCase {
         let rect = h.canvas.viewRect(line: 0, from: column, to: column + 1)
         h.click(CGPoint(x: rect.minX + 1, y: rect.midY))
         XCTAssertEqual(TextPosition(row: 0, column: column), h.hits.first?.1)
+    }
+
+    @MainActor
+    func testOptionCommandClickRequestsImplementation() {
+        let h = Harness()
+        h.click(h.symbolPoint(), flags: [.command, .option])
+        XCTAssertTrue(h.hits.isEmpty)
+        XCTAssertEqual(1, h.implHits.count)
+        XCTAssertEqual(.right, h.implHits.first?.0)
+        XCTAssertEqual(TextPosition(row: 1, column: 7), h.implHits.first?.1)
     }
 }
