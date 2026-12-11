@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use crate::core::lang::l;
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
 use crate::input::{Event, Key, Modifiers};
@@ -562,6 +563,105 @@ pub fn folder_icon(ui: &mut Ui, rect: Rect, open: bool, size: f32) {
 
 /// A coloured monogram so projects are recognisable at a glance.
 pub fn avatar(ui: &mut Ui, rect: Rect, name: &str) {
+    // The same stable hash as the Mac app, so a project wears the same colour on both.
+    let (a, b) = tile_colors(name);
+    let radius = rect.w * 0.28;
+    let (ca, cb) = (Color::hex(a), Color::hex(b));
+    ui.round(rect, radius, ca.lerp(cb, 0.5));
+    // A lighter top left and a darker bottom right, for the gradient's direction.
+    ui.round(rect.inset_by(0.0, 0.0, rect.w * 0.45, rect.h * 0.45), radius, ca.alpha(0.55));
+    let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
+    let font = crate::paint::Font::ui(rect.h * 0.5).weight(Weight::Bold);
+    ui.label_with(rect, &letter, font, Color::WHITE, Align::Center, Overflow::Clip);
+}
+
+/// A commit on no remote yet (#82): an arrow up in a pill, as on the push button, ending at `end` (its right edge and
+/// middle). Returns where it is.
+pub fn unpushed_mark(ui: &mut Ui, end: Point) -> Rect {
+    let t = ui.theme;
+    let (w, h) = (t.s(17.0), t.s(14.0));
+    let r = Rect::new(end.x - w, end.y - h / 2.0, w, h);
+    ui.round(r, h / 2.0, t.accent.alpha(0.15));
+    let s = t.s(10.0);
+    ui.icon(Icon::ArrowUp, r.centered(Size::new(s, s)), t.accent);
+    r
+}
+
+pub fn unpushed_tip() -> String {
+    l("Not pushed: on no remote branch yet", "未推送：还不在任何远程分支上")
+}
+
+/// The branches that hold a commit (#82), in `line` under its message: local ones, then remote ones, a few by name
+/// and the rest counted, all of them in the tooltip; at the end the unpushed mark when the commit is on no remote.
+/// `branches` is None while they are read.
+pub fn branches_line(ui: &mut Ui, id: Id, line: Rect, branches: Option<&[String]>, unpushed: bool) {
+    let t = ui.theme;
+    let mut right = line.right();
+    if unpushed {
+        let mark = unpushed_mark(ui, Point::new(right, line.center().y));
+        right = mark.x - t.s(6.0);
+    }
+    let s = t.s(10.0);
+    ui.icon(Icon::Branch, Rect::new(line.x, line.center().y - s / 2.0, s, s), t.text3);
+    let x = line.x + s + t.s(5.0);
+    let text = branches.map(branches_text).unwrap_or_else(|| l("Reading branches…", "正在读取分支…"));
+    let r = Rect::new(x, line.y, (right - x).max(0.0), line.h);
+    ui.label(r, &text, t.font(11.0), t.text3);
+    let hover = ui.interact(id, Rect::new(line.x, line.y, right - line.x, line.h));
+    ui.tooltip(&hover, &branches_tip(branches));
+}
+
+/// How many branches the line under a message names; the rest are counted.
+pub const BRANCHES_SHOWN: usize = 6;
+
+pub fn branches_text(branches: &[String]) -> String {
+    if branches.is_empty() {
+        return l("On no branch", "不在任何分支上");
+    }
+    let names = branches.iter().take(BRANCHES_SHOWN).cloned().collect::<Vec<_>>().join(&l(", ", "、"));
+    if branches.len() > BRANCHES_SHOWN {
+        let (more, all) = (branches.len() - BRANCHES_SHOWN, branches.len());
+        crate::core::lf!("{names} and {more} more", "{names} 等 {all} 个分支")
+    } else {
+        names
+    }
+}
+
+fn branches_tip(branches: Option<&[String]>) -> String {
+    match branches {
+        Some(list) if !list.is_empty() => {
+            let mut tip = l("Branches that hold this commit:", "包含这个提交的分支：");
+            for name in list.iter().take(40) {
+                tip.push('\n');
+                tip.push_str(name);
+            }
+            if list.len() > 40 {
+                tip.push_str("\n…");
+            }
+            tip
+        }
+        _ => l("The branches that hold this commit", "包含这个提交的分支"),
+    }
+}
+
+/// A commit's author as a small round picture (#82): GitHub's when it has arrived, else the first letter of the name
+/// in a circle of the colour the name's project tile would have.
+pub fn author_avatar(ui: &mut Ui, rect: Rect, name: &str, picture: Option<&crate::paint::ImageSource>) {
+    if let Some(picture) = picture {
+        ui.painter.image_round(picture, rect, rect.w / 2.0);
+        return;
+    }
+    let (a, b) = tile_colors(name);
+    let (ca, cb) = (Color::hex(a), Color::hex(b));
+    let radius = rect.w / 2.0;
+    ui.round(rect, radius, ca.lerp(cb, 0.5));
+    let letter: String = name.trim().chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
+    let font = crate::paint::Font::ui(rect.h * 0.56).weight(Weight::Bold);
+    ui.label_with(rect, &letter, font, Color::WHITE, Align::Center, Overflow::Clip);
+}
+
+/// The two colours of a name's tile, the same at every launch and on the Mac.
+fn tile_colors(name: &str) -> (u32, u32) {
     const PAIRS: [(u32, u32); 8] = [
         (0x5B8DEF, 0x3A5FD9),
         (0x34C8A0, 0x1E9E84),
@@ -572,17 +672,8 @@ pub fn avatar(ui: &mut Ui, rect: Rect, name: &str) {
         (0xE6B93D, 0xD9952A),
         (0x7ED06F, 0x4DAE4E),
     ];
-    // The same stable hash as the Mac app, so a project wears the same colour on both.
     let seed = name.bytes().fold(5381i64, |h, b| h.wrapping_mul(33).wrapping_add(b as i64));
-    let (a, b) = PAIRS[(seed.unsigned_abs() % PAIRS.len() as u64) as usize];
-    let radius = rect.w * 0.28;
-    let (ca, cb) = (Color::hex(a), Color::hex(b));
-    ui.round(rect, radius, ca.lerp(cb, 0.5));
-    // A lighter top left and a darker bottom right, for the gradient's direction.
-    ui.round(rect.inset_by(0.0, 0.0, rect.w * 0.45, rect.h * 0.45), radius, ca.alpha(0.55));
-    let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    let font = crate::paint::Font::ui(rect.h * 0.5).weight(Weight::Bold);
-    ui.label_with(rect, &letter, font, Color::WHITE, Align::Center, Overflow::Clip);
+    PAIRS[(seed.unsigned_abs() % PAIRS.len() as u64) as usize]
 }
 
 /// A project's own icon (`project_icon`), fitted in the monogram's square with the corners an app icon gets.

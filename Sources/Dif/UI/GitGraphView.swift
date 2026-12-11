@@ -256,7 +256,7 @@ private struct BranchList: View {
                          onDoubleClick: { row in if case .ref(let ref) = row.kind { model.checkout(ref) } },
                          canSelect: { $0.isSelectable },
                          menu: { row in model.branchMenu(for: row) }) { row, _, _ in
-                BranchRowView(row: row)
+                BranchRowView(row: row, neverPushed: model.isNeverPushed(row))
             }
         }
     }
@@ -264,6 +264,8 @@ private struct BranchList: View {
 
 private struct BranchRowView: View {
     var row: GitGraphModel.BranchRow
+    /// A local branch with no upstream whose commits no remote has (#82).
+    var neverPushed = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -304,6 +306,7 @@ private struct BranchRowView: View {
                 if ref.upstreamGone {
                     Image(systemName: "cloud.slash").font(.ui(size: 10)).foregroundStyle(Color.difText3)
                 }
+                if neverPushed { UnpushedMark() }
             }
         }
         .padding(.horizontal, 12)
@@ -325,6 +328,7 @@ private struct BranchRowView: View {
         if let upstream = ref.upstream {
             lines.append(ref.upstreamGone ? L("Upstream \(upstream) is gone", "上游 \(upstream) 已不存在") : L("Tracking \(upstream)", "跟踪 \(upstream)"))
         }
+        if neverPushed { lines.append(L("Not pushed: no remote has it yet", "未推送：还没有推送到任何远程")) }
         return lines.joined(separator: "\n")
     }
 }
@@ -404,10 +408,15 @@ private struct CommitDetailsPane: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
-                Text(commit.email.isEmpty ? commit.author : "\(commit.author) <\(commit.email)>")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+                HStack(spacing: 5) {
+                    if model.avatars != .off {
+                        AuthorAvatar(name: commit.author, email: commit.email, github: model.avatars == .github && model.onGitHub, size: 16)
+                    }
+                    Text(commit.email.isEmpty ? commit.author : "\(commit.author) <\(commit.email)>")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
                 Text(commit.date.formatted(date: .abbreviated, time: .shortened))
                 HStack(spacing: 4) {
                     Text(String(commit.hash.prefix(12))).font(.code(11)).textSelection(.enabled)
@@ -425,6 +434,8 @@ private struct CommitDetailsPane: View {
                     Text(L("Merge of \(commit.parents.map { String($0.prefix(7)) }.joined(separator: ", "))",
                            "合并自 \(commit.parents.map { String($0.prefix(7)) }.joined(separator: "、"))"))
                 }
+                CommitBranchesLine(branches: model.details?.hash == commit.hash ? model.details?.branches : nil,
+                                   unpushed: model.unpushed.contains(commit.hash))
             }
             .font(.ui(size: 11))
             .foregroundStyle(Color.difText3)
@@ -532,19 +543,27 @@ private struct GraphRowView: View {
         let commit = row.commit
         HStack(spacing: 8) {
             Color.clear.frame(width: GraphLanes.width(lanes: lanes)) // the lanes are drawn by the overlay
-            LabelsAndSubject(spacing: 8) {
-                if !commit.refs.isEmpty { RefLabels(refs: commit.refs, spacing: 8) }
-                Text(commit.subject)
-                    .font(.ui(size: 12.5))
-                    .foregroundStyle(Color.difText)
-                    .lineLimit(1)
+            HStack(spacing: 6) {
+                LabelsAndSubject(spacing: 8) {
+                    if !commit.refs.isEmpty { RefLabels(refs: commit.refs, spacing: 8) }
+                    Text(commit.subject)
+                        .font(.ui(size: 12.5))
+                        .foregroundStyle(Color.difText)
+                        .lineLimit(1)
+                }
+                if model.unpushed.contains(commit.hash) { UnpushedMark() }
             }
             .padding(.trailing, 16) // with the spacing, 24 points to the author
-            Text(commit.author)
-                .font(.ui(size: 11.5))
-                .foregroundStyle(Color.difText3)
-                .lineLimit(1)
-                .frame(width: UI.s(104), alignment: .leading)
+            HStack(spacing: 5) {
+                if model.avatars != .off {
+                    AuthorAvatar(name: commit.author, email: commit.email, github: model.avatars == .github && model.onGitHub, size: 14)
+                }
+                Text(commit.author)
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .lineLimit(1)
+            }
+            .frame(width: UI.s(model.avatars == .off ? 104 : 120), alignment: .leading)
             Text(Self.relative.localizedString(for: commit.date, relativeTo: Date()))
                 .font(.ui(size: 11.5))
                 .foregroundStyle(Color.difText3)
@@ -569,7 +588,7 @@ private struct GraphRowView: View {
             }
         }
         // The whole message, who and when, on a card (#55).
-        .onHover { CommitHoverCard.shared.hover(commit, in: model.repositoryURL, inside: $0) }
+        .onHover { CommitHoverCard.shared.hover(commit, in: model.repositoryURL, inside: $0, avatars: model.avatars, onGitHub: model.onGitHub) }
     }
 }
 

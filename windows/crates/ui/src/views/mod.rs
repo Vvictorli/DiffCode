@@ -33,6 +33,9 @@ use crate::widgets::splitter;
 pub const LIST_RANGE: (f32, f32) = (236.0, 620.0);
 
 pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
+    if app.avatar_web.is_none() {
+        app.avatar_web = Some(platform.http_bytes().map(|fetch| (fetch, platform.waker())));
+    }
     let mut vs = std::mem::take(&mut app.views);
     layout_switches::picker_keys(app, ui);
     menu::menu_keys(app, ui);

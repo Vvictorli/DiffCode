@@ -916,10 +916,15 @@ struct ProjectAvatar: View {
         }
     }
 
-    private var monogram: some View {
+    /// The two colours of a name's tile, the same at every launch.
+    static func colors(for name: String) -> (UInt32, UInt32) {
         // A stable hash: `hashValue` is reseeded on every launch, which would reshuffle the colours.
         let seed = name.utf8.reduce(5381) { ($0 &* 33) &+ Int($1) }
-        let pair = Self.gradients[abs(seed) % Self.gradients.count]
+        return gradients[abs(seed) % gradients.count]
+    }
+
+    private var monogram: some View {
+        let pair = Self.colors(for: name)
         return RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
             .fill(LinearGradient(colors: [Color(NSColor(hex: pair.0)), Color(NSColor(hex: pair.1))],
                                  startPoint: .topLeading, endPoint: .bottomTrailing))

@@ -29,6 +29,7 @@ pub mod ai;
 pub mod history;
 pub mod history_edits;
 pub mod ref_edits;
+pub mod commit_places;
 pub mod annotations;
 pub mod fuzzy;
 pub mod watcher;

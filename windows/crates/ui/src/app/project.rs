@@ -10,6 +10,7 @@ use super::jobs::Jobs;
 use super::AppCallback;
 use crate::canvas::Inclusion;
 use crate::core::commit::{ChangeLine, CommitResult};
+use crate::core::commit_places;
 use crate::core::diff::{DiffRequest, Source};
 use crate::core::fuzzy::{self, Ranked};
 use crate::core::git::{self, ChangeKind, Commit, FileChange, RepoStatus, Stage, EMPTY_TREE, INDEX_REV};
@@ -231,6 +232,13 @@ pub struct Project {
     pub selected_commit_id: Option<String>,
     pub commit_files: Vec<FileChange>,
     pub commit_body: String,
+    /// The branches that hold the selected commit (#82), local ones first; None while they are read.
+    pub commit_branches: Option<Vec<String>>,
+    branches_generation: u64,
+    /// The commits on no remote yet (#82), read with each reload of the Log.
+    pub unpushed: HashSet<String>,
+    /// A remote is on github.com, which has its authors' pictures (#82).
+    pub on_github: bool,
     /// Several commits picked together (#72): for each file listed, the two commits its diff is between (after,
     /// before). None while one commit is picked.
     pub combined: Option<HashMap<String, (String, Option<String>)>>,
@@ -352,6 +360,10 @@ impl Project {
             selected_commit_id: None,
             commit_files: Vec::new(),
             commit_body: String::new(),
+            commit_branches: None,
+            branches_generation: 0,
+            unpushed: HashSet::new(),
+            on_github: false,
             combined: None,
             commit_message_view: crate::text_field::TextField::read_only(),
             selected_commit_file_id: None,
@@ -824,6 +836,38 @@ impl Project {
         );
     }
 
+    /// Reads which commits are on no remote yet, and whether GitHub hosts the repository (#82).
+    pub fn load_unpushed(&mut self) {
+        let url = self.url.clone();
+        self.jobs.spawn(
+            move || {
+                let remotes = crate::core::ref_edits::remote_urls(&url);
+                (commit_places::unpushed_commits(&url, &remotes), commit_places::is_on_github(&remotes))
+            },
+            move |p: &mut Project, (unpushed, github): (HashSet<String>, bool)| {
+                p.unpushed = unpushed;
+                p.on_github = github;
+            },
+        );
+    }
+
+    /// Reads the branches that hold the selected commit (#82), for the line under its message.
+    fn load_commit_branches(&mut self, hash: String) {
+        self.branches_generation += 1;
+        let generation = self.branches_generation;
+        self.commit_branches = None;
+        let url = self.url.clone();
+        let wanted = hash.clone();
+        self.jobs.spawn(
+            move || commit_places::branches_containing(&url, &wanted),
+            move |p: &mut Project, branches: Vec<String>| {
+                if p.branches_generation == generation && p.selected_commit_id.as_deref() == Some(hash.as_str()) {
+                    p.commit_branches = Some(branches);
+                }
+            },
+        );
+    }
+
     /// Lists only `author`'s commits in the Log (#58), or everyone's.
     pub fn filter_log(&mut self, author: Option<git::LogAuthor>) {
         if author != self.log_author {
@@ -895,6 +939,9 @@ impl Project {
                 }
                 p.has_more_commits = page.len() >= limit;
                 p.is_loading_log = false;
+                if reset {
+                    p.load_unpushed();
+                }
                 if reset && p.selected_commit().is_none() {
                     p.selected_commit_id = p.commits.first().map(|c| c.hash.clone());
                     p.selected_commit_ids = p.selected_commit_id.iter().cloned().collect();
@@ -947,6 +994,7 @@ impl Project {
             );
             return;
         }
+        self.load_commit_branches(commit.hash.clone());
         self.jobs.spawn(
             {
                 let commit = commit.clone();

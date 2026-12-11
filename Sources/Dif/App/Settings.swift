@@ -15,6 +15,24 @@ final class Settings {
     static let commitBoxRange: ClosedRange<Double> = 96...640
     static let foldContextRange: ClosedRange<Int> = 0...20
 
+    /// What stands for a commit's author in the Log and the Git graph (#82).
+    enum AuthorAvatars: String, CaseIterable {
+        /// Their name alone.
+        case off
+        /// A letter in a circle, coloured by the name.
+        case letters
+        /// GitHub's picture for the commit email, for a repository on github.com; else the letter.
+        case github
+
+        var title: String {
+            switch self {
+            case .off: return L("Off", "不显示")
+            case .letters: return L("Initials", "首字母")
+            case .github: return L("GitHub", "GitHub 头像")
+            }
+        }
+    }
+
     enum Appearance: String, CaseIterable {
         case system, light, dark
 
@@ -150,6 +168,8 @@ final class Settings {
     var projectsHeight: Double?
     /// The projects as a row of tabs along the top of the window rather than the list in the sidebar (#64).
     var projectTabs: Bool
+    /// What stands for a commit's author in the Log and the Git graph (#82).
+    var authorAvatars: AuthorAvatars
     /// How tall the selected commit's details are under the Log's commits, as the user dragged them; nil is the
     /// usual height.
     var logDetailsHeight: Double?
@@ -244,6 +264,7 @@ final class Settings {
         autoFetchMinutes = Self.autoFetchChoices.contains(autoFetch) ? autoFetch : 10
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
         projectTabs = defaults.bool(forKey: "projectTabs")
+        authorAvatars = AuthorAvatars(rawValue: defaults.string(forKey: "authorAvatars") ?? "") ?? .github
         logDetailsHeight = (defaults.object(forKey: "logDetailsHeight") as? Double).map { max(0, $0) }
         logMessageHeight = (defaults.object(forKey: "logMessageHeight") as? Double).map { max(0, $0) }
         gitGraphMaximized = defaults.bool(forKey: "gitGraphMaximized")
@@ -304,6 +325,7 @@ final class Settings {
         defaults.set(autoFetchMinutes, forKey: "autoFetchMinutes")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
         defaults.set(projectTabs, forKey: "projectTabs")
+        defaults.set(authorAvatars.rawValue, forKey: "authorAvatars")
         defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
         defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key
         defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")

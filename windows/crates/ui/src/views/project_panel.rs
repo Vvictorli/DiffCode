@@ -8,6 +8,7 @@ use super::components::{self, ListView, ViewState};
 use crate::app::change_tree::{self, ChangeRow, RowKind};
 use crate::app::edits::{can_delete, can_rollback};
 use crate::app::project::{CompareCounts, Comparison, ProjectId, ProjectTab};
+use crate::app::settings::AuthorAvatars;
 use crate::app::{ids, App, MenuItem, PlatformRequest};
 use crate::canvas::Inclusion;
 use crate::core::git::{ChangeKind, Commit, FileChange, IndexShare, LogAuthor};
@@ -20,7 +21,7 @@ use crate::core::util::{date_time_text, relative_text};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
 use crate::input::{Event, Key};
-use crate::paint::{CursorIcon, Overflow, Weight};
+use crate::paint::{CursorIcon, ImageSource, Overflow, Weight};
 use crate::text_field::Clipboard;
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
@@ -1459,15 +1460,18 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
     let row_h = t.s(44.0);
     let list_id = ids::list();
     let view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref()).multi(&multi);
+    let (unpushed, on_github, avatars) = (p.unpushed.clone(), p.on_github, app.settings.author_avatars);
     let result = components::list(ui, vs.list(list_id.with(("log", id))), view, |ui, i, r, _, _| {
-        commit_row(ui, &commits[i], r);
+        let commit = &commits[i];
+        let avatar = (avatars != AuthorAvatars::Off).then(|| app.author_picture(&commit.email, on_github));
+        commit_row(ui, commit, r, unpushed.contains(&commit.hash), avatar);
     });
     // The whole message, who and when, on a card (#55).
     if let Some((i, rect)) = super::git_graph::hovered_row(ui, vs, area, list_id.with(("log", id)), commits.len(), row_h) {
         let row = list_id.with(("row", &commits[i].hash));
         let response = crate::ui::Response { id: row, rect, hovered: ui.is_hovered(row), ..Default::default() };
-        if let Some(root) = app.project(id).map(|p| p.url.clone()) {
-            ui.commit_card(&response, || app.commit_card(&root, &commits[i]));
+        if let Some((root, on_github)) = app.project(id).map(|p| (p.url.clone(), p.on_github)) {
+            ui.commit_card(&response, || app.commit_card(&root, &commits[i], on_github));
         }
     }
     let mut changed = false;
@@ -1564,7 +1568,8 @@ const LEAST_MESSAGE: f32 = 36.0;
 /// What the details take around the message: the padding above and below, the author's line and the hairline under
 /// them. `s` scales a length as the theme does.
 fn message_frame(s: impl Fn(f32) -> f32) -> f32 {
-    s(8.0) + s(4.0) + s(16.0) + s(8.0) + 1.0
+    // Under the message: who, when and the hash, then the branches that hold the commit (#82).
+    s(8.0) + s(4.0) + s(16.0) + s(18.0) + s(8.0) + 1.0
 }
 
 /// The most a long message may take of the details `panel`: as dragged (`chosen`, unscaled), or else what the
@@ -1609,9 +1614,11 @@ fn message_divider(app: &mut App, ui: &mut Ui, rect: Rect, line_y: f32, shown: f
     }
 }
 
-fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect) {
+/// A commit of the Log: its labels and subject, then who, when and its hash. `unpushed`: on no remote yet (#82);
+/// `avatar`: the author's picture, or None for the letter, when Settings shows one.
+fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect, unpushed: bool, avatar: Option<Option<ImageSource>>) {
     let t = ui.theme;
-    let x0 = rect.x + t.s(14.0);
+    let mut x0 = rect.x + t.s(14.0);
     let right = rect.right() - t.s(14.0);
     let line1 = Rect::new(x0, rect.y + t.s(5.0), right - x0, t.s(18.0));
     labels_and_subject(ui, &commit.refs, &commit.subject, line1, t.s(5.0));
@@ -1621,10 +1628,19 @@ fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect) {
     let hw = ui.text_width(&hash, hash_font).ceil();
     ui.label_with(Rect::new(right - hw, line2.y, hw + 1.0, line2.h), &hash, hash_font, t.text3, Align::Left, Overflow::Clip);
     let mut end = right - hw - t.s(6.0);
+    if unpushed {
+        let mark = components::unpushed_mark(ui, Point::new(end, line2.center().y));
+        end = mark.x - t.s(6.0);
+    }
     if commit.is_merge() {
         let s = t.s(11.0);
         ui.icon(Icon::Merge, Rect::new(end - s, line2.center().y - s / 2.0, s, s), t.text3);
         end -= s + t.s(6.0);
+    }
+    if let Some(picture) = avatar {
+        let s = t.s(14.0);
+        components::author_avatar(ui, Rect::new(x0, line2.center().y - s / 2.0, s, s), &commit.author, picture.as_ref());
+        x0 += s + t.s(5.0);
     }
     let text = format!("{}  ·  {}", commit.author, relative_text(commit.date));
     ui.label(Rect::new(x0, line2.y, (end - x0).max(0.0), line2.h), &text, t.font(11.0), t.text3);
@@ -1776,7 +1792,9 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         let scrolls = text_h > room + 0.5;
         let fade = if scrolls { t.s(14.0) } else { 0.0 };
         let view_h = text_h.min(room);
-        let head = area.take_top(t.s(8.0) + view_h + t.s(4.0) + t.s(16.0) + t.s(8.0));
+        let single = p.selected_commit_ids.len() <= 1;
+        let branches_h = if single { t.s(18.0) } else { 0.0 };
+        let head = area.take_top(t.s(8.0) + view_h + t.s(4.0) + t.s(16.0) + branches_h + t.s(8.0));
         let text_rect = Rect::new(head.x, head.y + t.s(8.0), head.w, view_h);
         let scroll_id = Id::new("commit-message").with(id);
         // Another commit's message starts at its top.
@@ -1870,8 +1888,21 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
                 app.requests.push(PlatformRequest::Copy(commit.hash.clone()));
                 app.show_toast(lf!("Copied {hash}", "已复制 {hash}"));
             }
+            let mut x = info.x;
+            let (on_github, unpushed, branches) = app
+                .project(id)
+                .map(|p| (p.on_github, p.unpushed.contains(&commit.hash), p.commit_branches.clone()))
+                .unwrap_or((false, false, None));
+            if app.settings.author_avatars != AuthorAvatars::Off {
+                let s = t.s(14.0);
+                let picture = app.author_picture(&commit.email, on_github);
+                components::author_avatar(ui, Rect::new(x, info.center().y - s / 2.0, s, s), &commit.author, picture.as_ref());
+                x += s + t.s(5.0);
+            }
             let text = format!("{}   {}", commit.author, date_time_text(commit.date));
-            ui.label(Rect::new(info.x, info.y, (b.x - t.s(6.0) - info.x).max(0.0), info.h), &text, t.font(11.0), t.text3);
+            ui.label(Rect::new(x, info.y, (b.x - t.s(6.0) - x).max(0.0), info.h), &text, t.font(11.0), t.text3);
+            let line = Rect::new(info.x, info.bottom() + t.s(2.0), info.w, t.s(16.0));
+            components::branches_line(ui, Id::new("commit-branches").with(id), line, branches.as_deref(), unpushed);
         }
         ui.hline(area.x, area.y, area.w, t.hairline);
         message_line = Some((area.y, view_h, text_h.min(most_message(rect.h, file_rows, |v| t.s(v)))));
@@ -2010,8 +2041,9 @@ mod tests {
     /// other half, so a taller panel shows more of them.
     #[test]
     fn many_files_share_the_details_with_a_long_message() {
+        // Around the message: 55 for who, when and the hash, the branches line (#82) and the gaps.
         let same = |v: f32| v;
-        assert_eq!(message_room(600.0, 2, None, same), 600.0 - 37.0 - 24.0 * 2.0 - 8.0);
+        assert_eq!(message_room(600.0, 2, None, same), 600.0 - 55.0 - 24.0 * 2.0 - 8.0);
         assert_eq!(message_room(600.0, 40, None, same), 300.0);
         assert_eq!(message_room(100.0, 40, None, same), 68.0);
     }
@@ -2021,8 +2053,8 @@ mod tests {
     fn the_message_takes_what_its_line_was_dragged_to() {
         let same = |v: f32| v;
         assert_eq!(message_room(600.0, 40, Some(120.0), same), 120.0);
-        assert_eq!(message_room(600.0, 40, Some(550.0), same), 600.0 - 37.0 - 24.0 * 2.0 - 8.0);
-        assert_eq!(message_room(600.0, 1, Some(5000.0), same), 600.0 - 37.0 - 24.0 - 8.0);
+        assert_eq!(message_room(600.0, 40, Some(550.0), same), 600.0 - 55.0 - 24.0 * 2.0 - 8.0);
+        assert_eq!(message_room(600.0, 1, Some(5000.0), same), 600.0 - 55.0 - 24.0 - 8.0);
         assert_eq!(message_room(600.0, 40, Some(0.0), same), LEAST_MESSAGE);
         // In details too short to leave two files, the message keeps its two lines.
         assert_eq!(message_room(100.0, 40, Some(80.0), same), LEAST_MESSAGE);

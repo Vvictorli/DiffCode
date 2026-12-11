@@ -49,6 +49,11 @@ final class GitGraphModel {
     @ObservationIgnored var checkedOut: Set<String> = []
     /// The repository's remotes and where each is ("origin" → its URL), read with `refs`, for the branches' menus.
     @ObservationIgnored var remoteURLs: [String: String] = [:]
+    /// The commits on no remote yet (#82), read with `refs`.
+    var unpushed: Set<String> = []
+    /// A remote is on github.com, which has the authors' pictures (#82).
+    var onGitHub = false
+    var avatars: Settings.AuthorAvatars { store?.settings.authorAvatars ?? .off }
     var rows: [GraphRow] = []
     /// Lanes the graph needs: as many as its widest row touches. How many show depends on the room
     /// (`GraphLanes.shownLanes`).
@@ -106,6 +111,8 @@ final class GitGraphModel {
         var hash: String
         var message: String
         var files: [FileChange]
+        /// The branches that hold it (#82), local ones first; nil while they are read.
+        var branches: [String]?
     }
 
     var details: Details?
@@ -128,6 +135,8 @@ final class GitGraphModel {
             refs = []
             rows = []
             commits = []
+            unpushed = []
+            onGitHub = false
             query = ""
             author = nil
             authors = []
@@ -230,6 +239,11 @@ final class GitGraphModel {
             self.checkedOut = busy
             self.remoteURLs = urls
             if loaded != self.refs { self.refs = loaded }
+            let github = Git.isOnGitHub(urls)
+            if github != self.onGitHub { self.onGitHub = github }
+            let unpushed = await Git.unpushedCommits(in: root, remotes: urls)
+            guard !Task.isCancelled else { return }
+            if unpushed != self.unpushed { self.unpushed = unpushed }
         }
     }
 
@@ -417,10 +431,21 @@ final class GitGraphModel {
             guard !Task.isCancelled else { return }
             async let files = Git.commitFiles(commit, in: root)
             async let message = Git.commitBody(commit.hash, in: root)
+            // Slower in a long history, so the message and files show first.
+            async let branches = Git.branches(containing: commit.hash, in: root)
             let (list, text) = ((try? await files) ?? [], await message)
             guard let self, !Task.isCancelled, self.selectedCommitID == id else { return }
             self.details = Details(hash: id, message: text.isEmpty ? commit.subject : text, files: list)
+            let holding = await branches
+            guard !Task.isCancelled, self.details?.hash == id else { return }
+            self.details?.branches = holding
         }
+    }
+
+    /// A local branch with no upstream whose tip no remote has (#82): one with an upstream says ↑ and how many.
+    func isNeverPushed(_ row: BranchRow) -> Bool {
+        guard case .ref(let ref) = row.kind, ref.kind == .local, ref.upstream == nil else { return false }
+        return unpushed.contains(ref.target)
     }
 
     /// The picked branch's tip, or the commit HEAD is on.

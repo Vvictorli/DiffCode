@@ -328,6 +328,8 @@ pub struct App {
     pub outline: OutlinePopup,
     /// What fetches pictures on the web for Markdown pages, asked of the platform the first time it is needed.
     picture_fetcher: Option<Option<crate::platform::HttpBytes>>,
+    /// What asks GitHub for authors' pictures (#82), and what to wake when one arrives; set at the first frame.
+    pub avatar_web: Option<Option<(crate::platform::HttpBytes, crate::platform::Waker)>>,
     pub settings_open_section: usize,
     pub quick_open: search::QuickOpen,
     pub find_in_path: search::FindInPath,
@@ -451,6 +453,7 @@ impl App {
             go_to_line: Default::default(),
             outline: Default::default(),
             picture_fetcher: None,
+            avatar_web: None,
             settings_open_section: 0,
             quick_open: Default::default(),
             find_in_path: Default::default(),
@@ -2034,7 +2037,7 @@ impl App {
     /// Whether turning the wheel on past the end of a diff moves to the next or previous file (PR #50).
     /// The card for `commit` of the repository at `root` (#55). The message's body is read in the background the first
     /// time; until then the card shows the rest.
-    pub fn commit_card(&mut self, root: &Path, commit: &git::Commit) -> crate::widgets::CommitCard {
+    pub fn commit_card(&mut self, root: &Path, commit: &git::Commit, on_github: bool) -> crate::widgets::CommitCard {
         let details = match self.commit_details.get(&commit.hash) {
             Some(known) => known.clone().unwrap_or_default(),
             None => {
@@ -2055,7 +2058,8 @@ impl App {
         };
         let author = if commit.email.is_empty() { commit.author.clone() } else { format!("{} <{}>", commit.author, commit.email) };
         let when = format!("{} ({})", crate::core::util::date_time_text(commit.date), crate::core::util::relative_text(commit.date));
-        crate::widgets::CommitCard { subject: commit.subject.clone(), details, author, when, hash: commit.hash.clone() }
+        let avatar = (self.settings.author_avatars != crate::app::settings::AuthorAvatars::Off).then(|| self.author_picture(&commit.email, on_github));
+        crate::widgets::CommitCard { subject: commit.subject.clone(), details, author, when, hash: commit.hash.clone(), name: commit.author.clone(), avatar }
     }
 
     pub fn set_scroll_into_next_file(&mut self, on: bool) {
@@ -2289,6 +2293,15 @@ impl App {
         self.go_to_line.set_text(&line.to_string());
         self.go_to_line.select_all();
         self.present(Popup::GoToLine);
+    }
+
+    /// An author's picture from GitHub (#82), where Settings and the repository allow it, once it has arrived.
+    pub fn author_picture(&self, email: &str, on_github: bool) -> Option<crate::paint::ImageSource> {
+        if !self.settings.author_avatars.github(on_github) {
+            return None;
+        }
+        let (fetch, wake) = self.avatar_web.as_ref()?.as_ref()?;
+        crate::avatars::picture(email, fetch, wake)
     }
 
     /// What fetches pictures on the web for Markdown pages, when Settings says they are fetched.

@@ -46,6 +46,46 @@ impl Appearance {
     }
 }
 
+/// What stands for a commit's author in the Log and the Git graph (#82).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthorAvatars {
+    /// Their name alone.
+    Off,
+    /// A letter in a circle, coloured by the name.
+    Letters,
+    /// GitHub's picture for the commit email, for a repository on github.com; else the letter.
+    GitHub,
+}
+
+impl AuthorAvatars {
+    pub const ALL: [AuthorAvatars; 3] = [AuthorAvatars::Off, AuthorAvatars::Letters, AuthorAvatars::GitHub];
+
+    pub fn title(self) -> String {
+        match self {
+            AuthorAvatars::Off => l("Off", "不显示"),
+            AuthorAvatars::Letters => l("Initials", "首字母"),
+            AuthorAvatars::GitHub => l("GitHub", "GitHub 头像"),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            AuthorAvatars::Off => "off",
+            AuthorAvatars::Letters => "letters",
+            AuthorAvatars::GitHub => "github",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<AuthorAvatars> {
+        AuthorAvatars::ALL.into_iter().find(|a| a.key() == key)
+    }
+
+    /// Whether GitHub's picture may be asked for in a repository: the setting says so and GitHub hosts it.
+    pub fn github(self, on_github: bool) -> bool {
+        self == AuthorAvatars::GitHub && on_github
+    }
+}
+
 /// The interface language; read once at launch, so a change shows after a restart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -193,6 +233,8 @@ pub struct Settings {
     pub inactive_folded: bool,
     /// The projects as a row of tabs along the top of the window rather than the list in the sidebar (#64).
     pub project_tabs: bool,
+    /// What stands for a commit's author in the Log and the Git graph (#82).
+    pub author_avatars: AuthorAvatars,
     /// The window's place: x, y, width, height in pixels, and whether maximised.
     pub window: Option<(i32, i32, i32, i32, bool)>,
     pub recent_actions: Vec<String>,
@@ -304,6 +346,7 @@ impl Default for Settings {
             inactive: Vec::new(),
             inactive_folded: false,
             project_tabs: false,
+            author_avatars: AuthorAvatars::GitHub,
             projects: Vec::new(),
             selected_project: None,
             collapsed: Vec::new(),
@@ -428,6 +471,7 @@ impl Settings {
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.inactive_folded = b("inactiveFolded").unwrap_or(false);
         s.project_tabs = b("projectTabs").unwrap_or(false);
+        s.author_avatars = map.get("authorAvatars").and_then(|v| AuthorAvatars::from_key(v)).unwrap_or(AuthorAvatars::GitHub);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
         if let Some(command) = name("editorCommand") {
@@ -560,6 +604,7 @@ impl Settings {
         }
         put("inactiveFolded", self.inactive_folded.to_string());
         put("projectTabs", self.project_tabs.to_string());
+        put("authorAvatars", self.author_avatars.key().into());
         for a in &self.recent_actions {
             put("recentAction", a.clone());
         }
@@ -639,6 +684,8 @@ mod tests {
         let mut s = Settings::load(&file);
         assert_eq!(s.appearance, Appearance::Dark);
         assert_eq!(s.scheme, "default");
+        assert_eq!(s.author_avatars, AuthorAvatars::GitHub);
+        s.author_avatars = AuthorAvatars::Letters;
         s.scheme = "custom:My Theme".into();
         s.unified = true;
         s.wrap_lines = true;
@@ -668,6 +715,21 @@ mod tests {
         s.save();
         let t = Settings::load(&file);
         assert_eq!(t, s);
+    }
+
+    /// GitHub is asked for authors' pictures only when the setting says so and the repository is there (#82).
+    #[test]
+    fn github_pictures_need_the_setting_and_a_github_remote() {
+        assert!(AuthorAvatars::GitHub.github(true));
+        assert!(!AuthorAvatars::GitHub.github(false));
+        assert!(!AuthorAvatars::Letters.github(true));
+        assert!(!AuthorAvatars::Off.github(true));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        std::fs::write(&file, "authorAvatars=off\n").unwrap();
+        assert_eq!(Settings::load(&file).author_avatars, AuthorAvatars::Off);
+        std::fs::write(&file, "authorAvatars=someday\n").unwrap();
+        assert_eq!(Settings::load(&file).author_avatars, AuthorAvatars::GitHub);
     }
 
     /// Two windows share the file: each writes only what it changed, over what the other wrote (#27).

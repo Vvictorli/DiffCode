@@ -17,7 +17,8 @@ use crate::core::util::{date_time_text, relative_text};
 use crate::geom::{Color, Point, Rect};
 use crate::icons::Icon;
 use crate::input::{Event, Key};
-use crate::paint::{CursorIcon, Overflow, Placement, TextStyle, VectorPath, Weight};
+use crate::app::settings::AuthorAvatars;
+use crate::paint::{CursorIcon, ImageSource, Overflow, Placement, TextStyle, VectorPath, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
 use crate::ui::{layer, Align, Id, Response, Ui};
@@ -204,9 +205,11 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     mem.scroll = app.git_graph.branch_scroll;
     // Ctrl+click picks several branches, which the graph then shows together (#73).
     let view = ListView::new(list_id, area, t.s(26.0), &row_ids, selected.as_deref()).selectable(&selectable).multi(&picked);
-    let result = components::list(ui, mem, view, |ui, i, r, _, _| branch_row(ui, &rows[i], r));
+    // Local branches no remote has yet (#82).
+    let never: Vec<bool> = rows.iter().map(|r| app.is_never_pushed(r)).collect();
+    let result = components::list(ui, mem, view, |ui, i, r, _, _| branch_row(ui, &rows[i], r, never[i]));
     app.git_graph.branch_scroll = vs.list(Id::new("graph-branches-memory")).scroll;
-    branch_tip(ui, vs, area, &rows);
+    branch_tip(ui, vs, area, &rows, &never);
 
     if let Some(Some(id)) = &result.select {
         if let Some(row) = rows.iter().find(|r| &r.id == id) {
@@ -241,7 +244,7 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     }
 }
 
-fn branch_row(ui: &mut Ui, row: &BranchRow, rect: Rect) {
+fn branch_row(ui: &mut Ui, row: &BranchRow, rect: Rect, never_pushed: bool) {
     let t = ui.theme;
     let r = rect.inset_xy(t.s(12.0), 0.0);
     let cy = r.center().y;
@@ -277,6 +280,10 @@ fn branch_row(ui: &mut Ui, row: &BranchRow, rect: Rect) {
                 ui.painter.line(Point::new(g.x + 1.0, g.y + 1.0), Point::new(g.right() - 1.0, g.bottom() - 1.0), 1.2, t.text3);
                 right -= gs + t.s(6.0);
             }
+            if never_pushed {
+                let mark = components::unpushed_mark(ui, Point::new(right, cy));
+                right = mark.x - t.s(6.0);
+            }
             let small = t.font_w(10.5, Weight::Medium);
             for text in [(gr.behind > 0).then(|| format!("↓{}", gr.behind)), (gr.ahead > 0).then(|| format!("↑{}", gr.ahead))].into_iter().flatten() {
                 let w = ui.text_width(&text, small).ceil();
@@ -303,12 +310,15 @@ fn ref_icon(ui: &Ui, r: &GitRef) -> (Icon, Color) {
     (icon, t.text3)
 }
 
-fn branch_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, rows: &[BranchRow]) {
+fn branch_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, rows: &[BranchRow], never: &[bool]) {
     let Some((i, rect)) = hovered_row(ui, vs, area, Id::new("graph-branches-memory"), rows.len(), ui.theme.s(26.0)) else { return };
     let BranchRowKind::Ref(r) = &rows[i].kind else { return };
     let mut lines = vec![r.short_name.clone()];
     if let Some(up) = &r.upstream {
         lines.push(if r.upstream_gone { lf!("Upstream {up} is gone", "上游 {up} 已不存在") } else { lf!("Tracking {up}", "跟踪 {up}") });
+    }
+    if never[i] {
+        lines.push(l("Not pushed: on no remote yet", "未推送：还没有推送到任何远程"));
     }
     let id = ids::graph_branches().with(("row", &rows[i].id));
     let response = Response { id, rect, hovered: ui.is_hovered(id), ..Default::default() };
@@ -426,7 +436,11 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     style.overflow = Overflow::Wrap;
     let text_h = ui.text_layout(&message, style).size().h;
     let line = t.s(17.0);
-    let meta_lines = if commit.is_merge() { 4.0 } else { 3.0 };
+    // Who, when, the hash, what a merge joined, and the branches that hold it (#82).
+    let meta_lines = if commit.is_merge() { 5.0 } else { 4.0 };
+    let branches = loaded.map(|d| d.branches.clone()).unwrap_or(None);
+    let unpushed = g.unpushed.contains(&commit.hash);
+    let face = (app.settings.author_avatars != AuthorAvatars::Off).then(|| app.author_picture(&commit.email, app.git_graph.on_github));
     let content_h = t.s(10.0) + text_h + t.s(10.0) + meta_lines * line + t.s(8.0);
     // As tall as it needs, up to a little over half: the files have the rest.
     let head_h = content_h.min(rect.h * 0.55).max(0.0);
@@ -491,7 +505,13 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
         let f = t.font(11.0);
         let mut y = text_rect.bottom() + t.s(10.0);
         let who = if commit.email.is_empty() { commit.author.clone() } else { format!("{} <{}>", commit.author, commit.email) };
-        ui.label_with(Rect::new(text_rect.x, y, max_w, line), &who, f, t.text3, Align::Left, Overflow::EllipsisMiddle);
+        let mut wx = text_rect.x;
+        if let Some(picture) = &face {
+            let s = t.s(15.0);
+            components::author_avatar(ui, Rect::new(wx, y + (line - s) / 2.0, s, s), &commit.author, picture.as_ref());
+            wx += s + t.s(5.0);
+        }
+        ui.label_with(Rect::new(wx, y, (text_rect.x + max_w - wx).max(0.0), line), &who, f, t.text3, Align::Left, Overflow::EllipsisMiddle);
         y += line;
         ui.label(Rect::new(text_rect.x, y, max_w, line), &date_time_text(commit.date), f, t.text3);
         y += line;
@@ -512,6 +532,11 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
             let parents: Vec<String> = commit.parents.iter().map(|p| p.chars().take(7).collect()).collect();
             let (en, zh) = (parents.join(", "), parents.join("、"));
             ui.label(Rect::new(text_rect.x, y, max_w, line), &lf!("Merge of {en}", "合并自 {zh}"), f, t.text3);
+            y += line;
+        }
+        let branches_rect = Rect::new(text_rect.x, y, max_w, line);
+        if branches_rect.bottom() > head.y && branches_rect.y < head.bottom() {
+            components::branches_line(ui, Id::new("graph-commit-branches"), branches_rect, branches.as_deref(), unpushed);
         }
     });
     app.git_graph.details_view = field;
@@ -596,9 +621,12 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
     let mut dates = HashMap::new();
     // The labels drawn this frame, where they are and what they stand for (#36).
     let mut chips: Vec<(Rect, Vec<RefLabel>)> = Vec::new();
+    let (unpushed, on_github, avatars) = (&app.git_graph.unpushed, app.git_graph.on_github, app.settings.author_avatars);
     let result = components::list(ui, mem, view, |ui, i, r, _, _| {
-        let date = dates.entry(rows[i].commit.date).or_insert_with(|| relative_text(rows[i].commit.date)).clone();
-        chips.extend(graph_row(ui, &rows[i], lanes, r, &date));
+        let commit = &rows[i].commit;
+        let date = dates.entry(commit.date).or_insert_with(|| relative_text(commit.date)).clone();
+        let avatar = (avatars != AuthorAvatars::Off).then(|| app.author_picture(&commit.email, on_github));
+        chips.extend(graph_row(ui, &rows[i], lanes, r, &date, unpushed.contains(&commit.hash), avatar));
     });
     let chip_at = |at: Point| chips.iter().find(|(r, _)| r.inset_xy(-2.0, -3.0).contains(at)).map(|(_, labels)| labels.clone());
     let mem = vs.list(memory);
@@ -609,7 +637,8 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
         let id = list_id.with(("row", &commit.hash));
         let response = Response { id, rect, hovered: ui.is_hovered(id), ..Default::default() };
         if let Some(root) = app.git_graph.project.and_then(|p| app.project(p)).map(|p| p.url.clone()) {
-            ui.commit_card(&response, || app.commit_card(&root, &commit));
+            let on_github = app.git_graph.on_github;
+            ui.commit_card(&response, || app.commit_card(&root, &commit, on_github));
         }
     }
 
@@ -672,8 +701,9 @@ fn shown_lanes(needed: usize, width: f32, lane: f32) -> usize {
     needed.min(fit.max(12)).max(1)
 }
 
-/// Draws a commit's row. Returns where its labels are.
-fn graph_row(ui: &mut Ui, row: &GraphRow, lanes: usize, rect: Rect, date: &str) -> Vec<(Rect, Vec<RefLabel>)> {
+/// Draws a commit's row. `unpushed`: on no remote yet (#82); `avatar`: the author's picture, or None for the letter,
+/// when Settings shows one. Returns where its labels are.
+fn graph_row(ui: &mut Ui, row: &GraphRow, lanes: usize, rect: Rect, date: &str, unpushed: bool, avatar: Option<Option<ImageSource>>) -> Vec<(Rect, Vec<RefLabel>)> {
     let t = ui.theme;
     let commit = &row.commit;
     let lanes_rect = Rect::new(rect.x + t.s(8.0), rect.y, lanes_width(ui, lanes), rect.h);
@@ -687,9 +717,19 @@ fn graph_row(ui: &mut Ui, row: &GraphRow, lanes: usize, rect: Rect, date: &str) 
     let dw = t.s(70.0);
     ui.label_with(Rect::new(right - dw, rect.y, dw, rect.h), date, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
     right -= dw + t.s(8.0);
-    let aw = t.s(104.0);
-    ui.label_with(Rect::new(right - aw, rect.y, aw, rect.h), &commit.author, t.font(11.5), t.text3, Align::Left, Overflow::Ellipsis);
+    let aw = t.s(if avatar.is_some() { 120.0 } else { 104.0 });
+    let mut ax = right - aw;
+    if let Some(picture) = &avatar {
+        let s = t.s(14.0);
+        components::author_avatar(ui, Rect::new(ax, rect.center().y - s / 2.0, s, s), &commit.author, picture.as_ref());
+        ax += s + t.s(5.0);
+    }
+    ui.label_with(Rect::new(ax, rect.y, right - ax, rect.h), &commit.author, t.font(11.5), t.text3, Align::Left, Overflow::Ellipsis);
     right -= aw + t.s(8.0);
+    if unpushed {
+        let mark = components::unpushed_mark(ui, Point::new(right, rect.center().y));
+        right = mark.x - t.s(8.0);
+    }
 
     // From the left: the labels and the subject.
     let x = lanes_rect.right() + t.s(8.0);

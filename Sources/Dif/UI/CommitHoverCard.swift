@@ -20,7 +20,8 @@ final class CommitHoverCard {
     private var bodies: [String: String] = [:]
 
     /// The pointer came onto (`inside`) or left a commit's row; `dir` is the repository, to read the body from.
-    func hover(_ commit: Commit, in dir: URL?, inside: Bool) {
+    /// `avatars` and `onGitHub` say how the author shows (#82).
+    func hover(_ commit: Commit, in dir: URL?, inside: Bool, avatars: Settings.AuthorAvatars = .off, onGitHub: Bool = false) {
         guard inside else {
             if current == commit.hash { hide() }
             return
@@ -39,7 +40,7 @@ final class CommitHoverCard {
                 self.bodies[commit.hash] = body
             }
             guard !Task.isCancelled, self.current == commit.hash else { return }
-            self.show(commit, body: body ?? "")
+            self.show(commit, body: body ?? "", avatars: avatars, onGitHub: onGitHub)
         }
     }
 
@@ -74,8 +75,8 @@ final class CommitHoverCard {
     }
     #endif
 
-    private func show(_ commit: Commit, body: String) {
-        let host = NSHostingView(rootView: CommitCardView(commit: commit, details: body))
+    private func show(_ commit: Commit, body: String, avatars: Settings.AuthorAvatars, onGitHub: Bool) {
+        let host = NSHostingView(rootView: CommitCardView(commit: commit, details: body, avatars: avatars, onGitHub: onGitHub))
         let size = host.fittingSize
         let panel = self.panel ?? Self.makePanel()
         self.panel = panel
@@ -126,6 +127,8 @@ private struct CommitCardView: View {
     var commit: Commit
     /// The message after its first paragraph.
     var details: String
+    var avatars = Settings.AuthorAvatars.off
+    var onGitHub = false
 
     private static let relative: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
@@ -147,11 +150,16 @@ private struct CommitCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Rectangle().fill(Color.difHairline).frame(height: 1).padding(.vertical, 1)
-            Text(commit.email.isEmpty ? commit.author : "\(commit.author) <\(commit.email)>")
-                .font(.ui(size: 11))
-                .foregroundStyle(Color.difText2)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            HStack(spacing: 5) {
+                if avatars != .off {
+                    AuthorAvatar(name: commit.author, email: commit.email, github: avatars == .github && onGitHub, size: 16)
+                }
+                Text(commit.email.isEmpty ? commit.author : "\(commit.author) <\(commit.email)>")
+                    .font(.ui(size: 11))
+                    .foregroundStyle(Color.difText2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
             HStack(spacing: 6) {
                 Text(commit.date.formatted(date: .abbreviated, time: .shortened))
                 Text("(" + Self.relative.localizedString(for: commit.date, relativeTo: Date()) + ")")

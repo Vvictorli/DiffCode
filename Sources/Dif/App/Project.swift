@@ -192,6 +192,12 @@ final class Project: Identifiable {
     var selectedCommitID: String?
     var commitFiles: [FileChange] = []
     var commitBody = ""
+    /// The branches that hold the selected commit (#82), local ones first; nil while they are read.
+    var commitBranches: [String]?
+    /// The commits on no remote yet (#82), read with each reload of the Log.
+    var unpushed: Set<String> = []
+    /// A remote is on github.com, which has its authors' pictures (#82).
+    var onGitHub = false
     /// Several commits picked together (#72): for each file listed, the two commits its diff is between. nil while
     /// one commit is picked.
     var combined: [String: (after: String, before: String?)]?
@@ -223,6 +229,8 @@ final class Project: Identifiable {
     @ObservationIgnored private var lastRefresh = Date.distantPast
     @ObservationIgnored private var logTask: Task<Void, Never>?
     @ObservationIgnored private var commitTask: Task<Void, Never>?
+    @ObservationIgnored private var unpushedTask: Task<Void, Never>?
+    @ObservationIgnored private var branchesTask: Task<Void, Never>?
     @ObservationIgnored private var compareTask: Task<Void, Never>?
     @ObservationIgnored private var fileIndex: [String]?
     @ObservationIgnored private var fileIndexStale = true
@@ -567,10 +575,35 @@ final class Project: Identifiable {
             }
             self.hasMoreCommits = page.count >= limit
             self.isLoadingLog = false
+            if reset { self.loadUnpushed() }
             if reset, self.selectedCommit == nil {
                 self.selectedCommitID = self.commits.first?.id
             }
             completion?()
+        }
+    }
+
+    /// Reads which commits are on no remote yet, and whether GitHub hosts the repository (#82).
+    func loadUnpushed() {
+        unpushedTask?.cancel()
+        unpushedTask = Task { @MainActor [weak self, url] in
+            let remotes = await Git.remoteURLs(in: url)
+            let unpushed = await Git.unpushedCommits(in: url, remotes: remotes)
+            guard let self, !Task.isCancelled else { return }
+            if self.unpushed != unpushed { self.unpushed = unpushed }
+            let github = Git.isOnGitHub(remotes)
+            if self.onGitHub != github { self.onGitHub = github }
+        }
+    }
+
+    /// Reads the branches that hold the selected commit (#82), for the line under its message.
+    private func loadCommitBranches(_ hash: String) {
+        branchesTask?.cancel()
+        commitBranches = nil
+        branchesTask = Task { @MainActor [weak self, url] in
+            let branches = await Git.branches(containing: hash, in: url)
+            guard let self, !Task.isCancelled, self.selectedCommitID == hash else { return }
+            self.commitBranches = branches
         }
     }
 
@@ -640,6 +673,7 @@ final class Project: Identifiable {
             }
             return
         }
+        loadCommitBranches(commit.hash)
         commitTask = Task { @MainActor [weak self] in
             guard let self else { return }
             async let filesResult = Git.commitFiles(commit, in: self.url)

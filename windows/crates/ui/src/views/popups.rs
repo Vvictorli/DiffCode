@@ -6,7 +6,7 @@ use super::{dialog, git_graph};
 use crate::app::commands::{commands, Group, Shortcut};
 use crate::app::keymap;
 use crate::app::search::{QuickItem, QuickOpenMode};
-use crate::app::settings::{Appearance, Language, SettingsSection};
+use crate::app::settings::{Appearance, AuthorAvatars, Language, SettingsSection};
 use crate::app::{ids, App, MenuItem, Popup};
 use crate::core::history::RefKind;
 use crate::core::lang::l;
@@ -1371,6 +1371,17 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
                 y += t.s(28.0);
 
+                let r = row(ui, &mut y, &l("Author pictures", "作者头像"));
+                let titles: Vec<String> = AuthorAvatars::ALL.iter().map(|a| a.title()).collect();
+                let current = AuthorAvatars::ALL.iter().position(|a| *a == app.settings.author_avatars).unwrap_or(0);
+                if let Some(i) = segmented(ui, Id::new("set-author-avatars"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                    app.settings.author_avatars = AuthorAvatars::ALL[i];
+                    app.settings.save();
+                }
+                let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+                ui.label_with(line, &author_avatars_note(app.settings.author_avatars), t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+                y += t.s(28.0);
+
                 let r = row(ui, &mut y, &l("Network proxy", "网络代理"));
                 let title = app.settings.network_proxy.clone().unwrap_or_else(|| l("Not set", "未设置"));
                 if dropdown_button(ui, Id::new("set-proxy"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title).is_some() {
@@ -1431,6 +1442,18 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
 }
 
 /// How tall a group of Settings is: its rows, the lines under some of them, and the margins.
+/// What the author pictures setting does (#82), under it.
+pub fn author_avatars_note(choice: AuthorAvatars) -> String {
+    match choice {
+        AuthorAvatars::Off => l("The Log and the Git graph show authors by name alone", "「历史」和 Git 树里只显示作者的名字"),
+        AuthorAvatars::Letters => l("A letter in a circle before each author's name", "作者名字前显示首字母圆形头像"),
+        AuthorAvatars::GitHub => l(
+            "For repositories on github.com, GitHub's picture of the commit email, no sign-in needed; others get initials",
+            "托管在 github.com 的仓库按提交邮箱向 GitHub 取头像，不需要登录；其他仓库显示首字母",
+        ),
+    }
+}
+
 fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, updates: bool) -> f32 {
     let t = ui.theme;
     let (rows, notes, extra) = match section {
@@ -1439,9 +1462,9 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         SettingsSection::Fonts => (if app.has_terminal() { 5 } else { 3 }, 0, 0.0),
         // The web pictures' line.
         SettingsSection::Viewer => (5, 1, 0.0),
-        // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the proxy's (#66) and the AI
-        // command's (#35).
-        SettingsSection::Git => (6, 5, 0.0),
+        // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the
+        // proxy's (#66) and the AI command's (#35).
+        SettingsSection::Git => (7, 6, 0.0),
     };
     let rows = rows as f32;
     t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0) + notes as f32 * t.s(28.0) + t.s(extra)

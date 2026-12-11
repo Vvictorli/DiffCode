@@ -13,7 +13,7 @@ use super::project::{ProjectId, ProjectTab};
 use super::{App, MenuItem, Popup};
 use crate::core::git::{self, Commit, FileChange, LogAuthor};
 use crate::core::history::{self, GitRef, GraphRow, RefKind, RefLabel};
-use crate::core::ref_edits;
+use crate::core::{commit_places, ref_edits};
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::geom::Point;
@@ -60,6 +60,8 @@ pub struct GraphDetails {
     pub hash: String,
     pub message: String,
     pub files: Vec<FileChange>,
+    /// The branches that hold it (#82), local ones first; None while they are read.
+    pub branches: Option<Vec<String>>,
 }
 
 pub struct GitGraph {
@@ -70,6 +72,10 @@ pub struct GitGraph {
     pub checked_out: HashSet<String>,
     /// The repository's remotes and where each is ("origin" → its URL), read with `refs`, for the branches' menus.
     pub remote_urls: HashMap<String, String>,
+    /// The commits on no remote yet (#82), read with `refs`.
+    pub unpushed: HashSet<String>,
+    /// A remote is on github.com, which has the authors' pictures (#82).
+    pub on_github: bool,
     pub rows: Vec<GraphRow>,
     /// Lanes the graph needs: as many as its widest row touches. How many show depends on the room (`shown_lanes`
     /// in the view).
@@ -134,6 +140,8 @@ impl Default for GitGraph {
             refs: Vec::new(),
             checked_out: HashSet::new(),
             remote_urls: HashMap::new(),
+            unpushed: HashSet::new(),
+            on_github: false,
             rows: Vec::new(),
             lane_count: 1,
             has_more: false,
@@ -349,13 +357,19 @@ impl App {
         self.git_graph.refs_generation += 1;
         let generation = self.git_graph.refs_generation;
         self.jobs.spawn(
-            move || (history::refs(&root).unwrap_or_default(), git::checked_out_branches(&root), ref_edits::remote_urls(&root)),
-            move |app: &mut App, (refs, checked_out, remote_urls): (Vec<GitRef>, HashSet<String>, HashMap<String, String>)| {
+            move || {
+                let remote_urls = ref_edits::remote_urls(&root);
+                let unpushed = commit_places::unpushed_commits(&root, &remote_urls);
+                (history::refs(&root).unwrap_or_default(), git::checked_out_branches(&root), remote_urls, unpushed)
+            },
+            move |app: &mut App, (refs, checked_out, remote_urls, unpushed): (Vec<GitRef>, HashSet<String>, HashMap<String, String>, HashSet<String>)| {
                 if app.git_graph.refs_generation != generation {
                     return;
                 }
                 app.git_graph.checked_out = checked_out;
+                app.git_graph.on_github = commit_places::is_on_github(&remote_urls);
                 app.git_graph.remote_urls = remote_urls;
+                app.git_graph.unpushed = unpushed;
                 if refs != app.git_graph.refs {
                     app.git_graph.refs = refs;
                 }
@@ -547,7 +561,7 @@ impl App {
                 let files = git::commit_files(&commit, &root).unwrap_or_default();
                 let body = git::commit_body(&commit.hash, &root);
                 let message = if body.is_empty() { commit.subject.clone() } else { body };
-                Some(GraphDetails { hash: commit.hash.clone(), message, files })
+                Some(GraphDetails { hash: commit.hash.clone(), message, files, branches: None })
             },
             move |app: &mut App, details: Option<GraphDetails>| {
                 let g = &mut app.git_graph;
@@ -555,9 +569,29 @@ impl App {
                 if g.details_wanted.load(Ordering::Relaxed) != wanted || g.selected_commit_id.as_deref() != Some(details.hash.as_str()) {
                     return;
                 }
+                // Slower in a long history, so they come after the message and files.
+                let Some(root) = g.root.clone() else { return };
+                let hash = details.hash.clone();
                 g.details = Some(details);
+                app.jobs.spawn(
+                    {
+                        let hash = hash.clone();
+                        move || commit_places::branches_containing(&root, &hash)
+                    },
+                    move |app: &mut App, branches: Vec<String>| {
+                        if let Some(details) = app.git_graph.details.as_mut().filter(|d| d.hash == hash) {
+                            details.branches = Some(branches);
+                        }
+                    },
+                );
             },
         );
+    }
+
+    /// A local branch with no upstream whose tip no remote has (#82): one with an upstream says ↑ and how many.
+    pub fn is_never_pushed(&self, row: &BranchRow) -> bool {
+        let BranchRowKind::Ref(r) = &row.kind else { return false };
+        r.kind == RefKind::Local && r.upstream.is_none() && self.git_graph.unpushed.contains(&r.target)
     }
 
     pub fn pick_branch_row(&mut self, row: &BranchRow) {

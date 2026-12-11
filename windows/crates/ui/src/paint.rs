@@ -275,6 +275,13 @@ pub struct ImageSource {
     pub bytes: Arc<Vec<u8>>,
 }
 
+/// The same picture: the same identity, as the caches see it.
+impl PartialEq for ImageSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.bytes.len() == other.bytes.len()
+    }
+}
+
 impl ImageSource {
     pub fn new(bytes: Arc<Vec<u8>>) -> Self {
         let mut h = std::collections::hash_map::DefaultHasher::new();

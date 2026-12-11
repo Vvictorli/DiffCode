@@ -303,6 +303,10 @@ pub struct CommitCard {
     pub author: String,
     pub when: String,
     pub hash: String,
+    /// The author's name, for the letter in their circle (#82).
+    pub name: String,
+    /// The author's picture before their name, or None for the letter, when Settings shows one (#82).
+    pub avatar: Option<Option<crate::paint::ImageSource>>,
 }
 
 /// Below the row at the pointer (`anchor` is the row's height at the pointer's x), or above it without room.
@@ -329,7 +333,13 @@ pub(crate) fn draw_commit_card(ui: &mut Ui, card: &CommitCard, anchor: Rect) {
             style.overflow = Overflow::EllipsisMiddle;
             ui.text_layout(text, style)
         };
-        let author = line(ui, &card.author, t.font(11.0));
+        let face = card.avatar.is_some().then(|| t.s(16.0));
+        let author = {
+            let mut style = TextStyle::new(t.font(11.0));
+            style.max_width = Some(inner - face.map_or(0.0, |s| s + t.s(6.0)));
+            style.overflow = Overflow::EllipsisMiddle;
+            ui.text_layout(&card.author, style)
+        };
         let when = line(ui, &card.when, t.font(11.0));
         let hash = line(ui, &card.hash, t.mono(10.5));
         let details_h = details.as_ref().map_or(0.0, |d| d.size().h.min(t.s(400.0)) + gap);
@@ -357,7 +367,13 @@ pub(crate) fn draw_commit_card(ui: &mut Ui, card: &CommitCard, anchor: Rect) {
         }
         ui.hline(x, y + rule / 2.0, inner, t.hairline);
         y += rule + gap;
-        ui.painter.text(author.as_ref(), Point::new(x, y), t.text2);
+        let mut ax = x;
+        if let (Some(s), Some(picture)) = (face, &card.avatar) {
+            let mid = y + author.size().h / 2.0;
+            crate::views::components::author_avatar(ui, Rect::new(x, mid - s / 2.0, s, s), &card.name, picture.as_ref());
+            ax += s + t.s(6.0);
+        }
+        ui.painter.text(author.as_ref(), Point::new(ax, y), t.text2);
         y += author.size().h + gap / 2.0;
         ui.painter.text(when.as_ref(), Point::new(x, y), t.text3);
         y += when.size().h + gap / 2.0;

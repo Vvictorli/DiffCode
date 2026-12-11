@@ -1093,6 +1093,16 @@ struct SettingsView: View {
         .padding(20)
     }
 
+    /// Under the author pictures' choice (#82): what each does, and what leaves the computer.
+    static func authorAvatarsNote(_ choice: Settings.AuthorAvatars) -> String {
+        switch choice {
+        case .off: return L("The Log and the Git graph show authors by name alone", "「历史」和 Git 树里只显示作者的名字")
+        case .letters: return L("A letter in a circle before each author's name", "作者名字前显示首字母圆形头像")
+        case .github: return L("For repositories on github.com, GitHub's picture of the commit email, no sign-in needed; others get initials",
+                               "托管在 github.com 的仓库按提交邮箱向 GitHub 取头像，不需要登录；其他仓库显示首字母")
+        }
+    }
+
     private var gitPage: some View {
         @Bindable var settings = store.settings
         return VStack(alignment: .leading, spacing: 16) {
@@ -1147,6 +1157,21 @@ struct SettingsView: View {
                 }
                 Text(L("Fetches all projects so ↓ shows what to pull; never asks for a password",
                        "定时获取各项目的远程分支，有待拉取的提交时显示 ↓，不会弹出密码框"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Author pictures", "作者头像")) {
+                    Picker("", selection: Binding(get: { settings.authorAvatars }, set: { settings.authorAvatars = $0; settings.save() })) {
+                        ForEach(Settings.AuthorAvatars.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                Text(Self.authorAvatarsNote(settings.authorAvatars))
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                     .multilineTextAlignment(.trailing)

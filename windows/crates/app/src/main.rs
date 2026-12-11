@@ -742,6 +742,18 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         fn caption_buttons(&self) -> bool {
             true
         }
+        /// Pictures on the web (authors' pictures, #82) through curl, only when a test asks with DIFFCODE_HARNESS_WEB.
+        fn http_bytes(&self) -> Option<diffcode_ui::platform::HttpBytes> {
+            std::env::var_os("DIFFCODE_HARNESS_WEB")?;
+            Some(std::sync::Arc::new(|url: &str| {
+                let out = std::process::Command::new("curl").args(["-sfL", "--max-time", "15", url]).output().map_err(|e| e.to_string())?;
+                if out.status.success() {
+                    Ok(out.stdout)
+                } else {
+                    Err(format!("curl failed: {}", out.status))
+                }
+            }))
+        }
         fn http_get(&self) -> Option<diffcode_ui::platform::HttpGet> {
             let json = self.1.clone()?;
             let package = self.4.clone();
