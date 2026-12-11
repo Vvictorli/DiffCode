@@ -5,36 +5,82 @@ import SwiftUI
 struct FileTabBar: View {
     let project: Project
     @Environment(AppStore.self) private var store
+    @State private var measuredHeight: CGFloat = 0
+
+    private var rowHeight: CGFloat { UI.s(25) }
+    private let rowSpacing: CGFloat = 5
+    private let verticalPadding: CGFloat = 6
+
+    private var maxMultiRowHeight: CGFloat {
+        let rows = max(1, store.settings.fileTabMaxRows)
+        return CGFloat(rows) * rowHeight + CGFloat(rows - 1) * rowSpacing + verticalPadding * 2
+    }
 
     var body: some View {
         let tabs = store.fileTabs.tabs(for: project.url)
         let activeID = store.fileTabs.activeTabID(for: project.url)
         Group {
             if store.settings.fileTabsMode == .singleRow {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(tabs) { tab in
-                            FileTabPill(tab: tab, isActive: tab.id == activeID, isDirty: tab.id == activeID && store.viewer.isDirty,
-                                        hasOthers: tabs.count > 1, hasRight: tabs.last?.id != tab.id)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            ForEach(tabs) { tab in
+                                FileTabPill(tab: tab, isActive: tab.id == activeID, isDirty: tab.id == activeID && store.viewer.isDirty,
+                                            hasOthers: tabs.count > 1, hasRight: tabs.last?.id != tab.id)
+                                    .id(tab.id)
+                            }
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, verticalPadding)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .onChange(of: activeID) { _, id in
+                        if let id { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(id) } }
+                    }
                 }
             } else {
-                TabFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
-                    ForEach(tabs) { tab in
-                        FileTabPill(tab: tab, isActive: tab.id == activeID, isDirty: tab.id == activeID && store.viewer.isDirty,
-                                    hasOthers: tabs.count > 1, hasRight: tabs.last?.id != tab.id)
+                let singleRowHeight = rowHeight + verticalPadding * 2
+                let displayHeight = measuredHeight > 0 ? min(measuredHeight, maxMultiRowHeight) : singleRowHeight
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        TabFlowLayout(horizontalSpacing: 5, verticalSpacing: rowSpacing) {
+                            ForEach(tabs) { tab in
+                                FileTabPill(tab: tab, isActive: tab.id == activeID, isDirty: tab.id == activeID && store.viewer.isDirty,
+                                            hasOthers: tabs.count > 1, hasRight: tabs.last?.id != tab.id)
+                                    .id(tab.id)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, verticalPadding)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.preference(key: FileTabBarHeightKey.self, value: geo.size.height)
+                            }
+                        )
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: displayHeight)
+                    .onPreferenceChange(FileTabBarHeightKey.self) { height in
+                        if height > 0, abs(height - measuredHeight) > 0.5 {
+                            measuredHeight = height
+                        }
+                    }
+                    .onChange(of: activeID) { _, id in
+                        if let id { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(id) } }
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .background(Color.difSidebar.opacity(0.45))
         .overlay(alignment: .bottom) { Rectangle().fill(Color.difHairline).frame(height: 1) }
+    }
+}
+
+private struct FileTabBarHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
     }
 }
 

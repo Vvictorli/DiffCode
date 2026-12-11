@@ -209,7 +209,7 @@ final class Settings {
         }
     }
 
-    static let fileTabLimitRange: ClosedRange<Int> = 5...30
+    static let fileTabMaxRowsRange: ClosedRange<Int> = 1...8
 
     /// The editor F4 opens the file in, at the line; nil until one is chosen.
     var editor: ExternalEditor?
@@ -225,8 +225,8 @@ final class Settings {
     static let autoFetchChoices = [0, 5, 10, 30, 60]
     /// Open-file tabs below the viewer header (Off / Single Row / Multiple Rows, aligned with IDEA).
     var fileTabsMode: FileTabsMode
-    /// Maximum number of open file tabs kept per project (aligned with IDEA Tab limit).
-    var fileTabLimit: Int
+    /// Maximum visible rows of open file tabs in multi-row mode (1...8).
+    var fileTabMaxRows: Int
     /// The user's own shortcuts (#74): a command and its keys as the keymap writes them ("⌥⌘J"), empty for none. Those
     /// not here are the defaults.
     var shortcuts: [String: String] = [:]
@@ -305,8 +305,8 @@ final class Settings {
         networkProxy = defaults.string(forKey: "networkProxy").flatMap { $0.isEmpty ? nil : $0 }
         shortcuts = defaults.dictionary(forKey: "shortcuts") as? [String: String] ?? [:]
         fileTabsMode = FileTabsMode(rawValue: defaults.string(forKey: "fileTabsMode") ?? "") ?? .multiRow
-        let storedTabLimit = defaults.object(forKey: "fileTabLimit") as? Int ?? 15
-        fileTabLimit = min(Self.fileTabLimitRange.upperBound, max(Self.fileTabLimitRange.lowerBound, storedTabLimit))
+        let storedTabRows = defaults.object(forKey: "fileTabMaxRows") as? Int ?? 3
+        fileTabMaxRows = min(Self.fileTabMaxRowsRange.upperBound, max(Self.fileTabMaxRowsRange.lowerBound, storedTabRows))
     }
 
     func save() {
@@ -370,7 +370,7 @@ final class Settings {
         }
         defaults.set(networkProxy, forKey: "networkProxy")
         defaults.set(fileTabsMode.rawValue, forKey: "fileTabsMode")
-        defaults.set(fileTabLimit, forKey: "fileTabLimit")
+        defaults.set(fileTabMaxRows, forKey: "fileTabMaxRows")
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a
         // choice made since in System Settings.
     }

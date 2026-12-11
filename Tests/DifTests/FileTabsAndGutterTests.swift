@@ -46,15 +46,15 @@ final class FileTabsAndGutterTests: XCTestCase {
 
         let settings = Settings(defaults: defaults)
         XCTAssertEqual(.multiRow, settings.fileTabsMode)
-        XCTAssertEqual(15, settings.fileTabLimit)
+        XCTAssertEqual(3, settings.fileTabMaxRows)
 
         settings.fileTabsMode = .singleRow
-        settings.fileTabLimit = 10
+        settings.fileTabMaxRows = 5
         settings.save()
 
         let reloaded = Settings(defaults: defaults)
         XCTAssertEqual(.singleRow, reloaded.fileTabsMode)
-        XCTAssertEqual(10, reloaded.fileTabLimit)
+        XCTAssertEqual(5, reloaded.fileTabMaxRows)
     }
 
     func testJavaSymbolScannerFindsInterfaceAndAbstractMethodMarkers() {

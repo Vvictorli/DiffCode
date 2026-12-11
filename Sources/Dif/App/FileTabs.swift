@@ -122,12 +122,14 @@ extension AppStore {
         settings.fileTabsMode != .off && !fileTabs.tabs(for: project.url).isEmpty
     }
 
+    static let defaultTabCap = 40
+
     func recordOpenedFileTab(_ request: DiffRequest, previousScrollY: CGFloat?) {
         let workspace = viewer.definitionNavigation.external?.workspace
             ?? projects.first(where: { $0.url.standardizedFileURL == request.root.standardizedFileURL })?.url
             ?? currentProject?.url
             ?? request.root
-        fileTabs.record(request: request, in: workspace, previousScrollY: previousScrollY, limit: settings.fileTabLimit)
+        fileTabs.record(request: request, in: workspace, previousScrollY: previousScrollY, limit: Self.defaultTabCap)
     }
 
     func selectFileTab(_ tab: FileTab) {
@@ -195,11 +197,10 @@ extension AppStore {
         }
     }
 
-    func changeFileTabLimit(by delta: Int) {
-        let next = min(Settings.fileTabLimitRange.upperBound, max(Settings.fileTabLimitRange.lowerBound, settings.fileTabLimit + delta))
-        guard next != settings.fileTabLimit else { return }
-        settings.fileTabLimit = next
+    func changeFileTabMaxRows(by delta: Int) {
+        let next = min(Settings.fileTabMaxRowsRange.upperBound, max(Settings.fileTabMaxRowsRange.lowerBound, settings.fileTabMaxRows + delta))
+        guard next != settings.fileTabMaxRows else { return }
+        settings.fileTabMaxRows = next
         settings.save()
-        fileTabs.trim(limit: next)
     }
 }
