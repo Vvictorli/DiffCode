@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.32.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.32.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>标出还没推送的提交和分支。</b>「提交历史」和 Git 树里，还不在任何远程分支上的提交在哈希旁边带一个 ↑；Git 树左边，没有上游、也从没推送过的本地分支带同样的标记。</li>
+  <li><b>提交包含在哪些分支里。</b>选中一个提交，详情里列出包含它的分支，本地分支在前，悬停看全部。</li>
+  <li><b>作者头像。</b>「提交历史」、Git 树和提交悬停卡片里，作者名字前有圆形头像。托管在 github.com 的仓库按提交邮箱向 GitHub 取头像，不需要登录，在本机缓存一周；GitHub 不认识的邮箱和其他仓库显示首字母。在「设置 → Git 与工具 → 作者头像」里可以改成只显示首字母或不显示。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Commits and branches not pushed yet are marked.</b> In the Log and the Git graph, a commit no remote branch has yet carries an ↑ beside its hash; in the Git graph's list, a local branch with no upstream that was never pushed carries the same mark.</li>
+  <li><b>The branches that hold a commit.</b> Pick a commit and its details list the branches it is on, local ones first; hover to see them all.</li>
+  <li><b>Authors' pictures.</b> The Log, the Git graph and the commit hover card show a round picture before each author's name. For repositories on github.com it is GitHub's picture for the commit email — no sign-in needed, kept on this computer for a week; emails GitHub does not know, and other repositories, get initials. Settings → Git &amp; Tools → Author pictures switches to initials only, or off.</li>
+</ul>
+</body>
+</html>
