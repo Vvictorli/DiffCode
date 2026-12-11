@@ -911,7 +911,9 @@ struct SettingsView: View {
                     pages
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(minHeight: UI.s(360), idealHeight: UI.s(460), maxHeight: UI.s(460))
+                // No least height: in a short window the panel gets shorter and the rows scroll, rather than run off
+                // the bottom.
+                .frame(idealHeight: UI.s(460), maxHeight: UI.s(460))
                 .overlay(alignment: .leading) { Rectangle().fill(Color.difHairline).frame(width: 1) }
             }
             .background(alignment: .leading) { Color.difSidebar.opacity(0.6).frame(width: UI.s(Self.sidebarWidth)) }
