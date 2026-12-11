@@ -29,15 +29,17 @@ final class AppStore {
     /// The folder this window lists the repositories of; nil for the main window.
     let single: SingleRepository?
     let settings = Settings.shared
-    let shortcuts = ShortcutPreferences.shared
-    var settingsPage = SettingsPage.general
     let viewer = ViewerModel()
     let quickOpen = QuickOpenModel()
     let finder = FindInPathModel()
     let terminals = TerminalManager()
     let gitGraph = GitGraphModel()
+    /// Waits for the keys of a command's new shortcut in the keymap (#74).
+    let shortcutRecorder = ShortcutRecorder()
     /// Where each project's branch sits in the sidebar, in window coordinates: ⌥⌘B opens the graph under it.
     @ObservationIgnored var branchLabelFrames: [UUID: CGRect] = [:]
+    /// With the projects as tabs (#64): what each tab goes back to when clicked, by its key.
+    @ObservationIgnored var tabPicks: [String: TopTab.Pick] = [:]
 
     var projects: [Project] = []
     /// The projects whose repositories inside are folded away in the sidebar, by path; and the groups folded away.
@@ -45,6 +47,10 @@ final class AppStore {
     /// Plain folders the user added (not repositories themselves), by path: the repositories in each are listed
     /// under it as a group (#32).
     var projectGroups: [String] = []
+    /// The top-level projects and groups set aside below the divider as less used (#64), by path, in the order they
+    /// were put there; and whether they are folded away under it.
+    var setAsideProjects: [String] = []
+    var setAsideFolded = false
     /// The work tree that was selected when DiffCode last quit, until git lists it again.
     @ObservationIgnored private var awaitedSelection: String?
     var selectedProjectID: UUID? {
@@ -113,6 +119,7 @@ final class AppStore {
 
     init(single: SingleRepository? = nil) {
         self.single = single
+        Git.proxy = settings.networkProxy
         viewer.settings = settings
         configureDefinitionNavigation()
         viewer.onExit = { [weak self] in
@@ -214,6 +221,8 @@ final class AppStore {
         }
         collapsedProjects = Set(defaults.stringArray(forKey: "collapsedProjects") ?? [])
         projectGroups = defaults.stringArray(forKey: "projectGroups") ?? []
+        setAsideProjects = defaults.stringArray(forKey: "setAsideProjects") ?? []
+        setAsideFolded = defaults.bool(forKey: "setAsideFolded")
         let last = defaults.string(forKey: "selectedProject")
         // A work tree was selected: it is listed once its repository has been asked for its work trees.
         if let last, !projects.contains(where: { $0.key == last }) { awaitedSelection = last }
@@ -267,6 +276,28 @@ final class AppStore {
         autoFetcher.runDue()
     }
 
+    /// Settings' network proxy (#66): asks for the address; empty, none.
+    func editNetworkProxy() {
+        var request = DialogRequest(
+            style: .info, symbol: "globe",
+            title: L("Network proxy", "网络代理"),
+            message: L("Fetch, pull and push go through it, for HTTPS and SSH remotes alike, such as http://127.0.0.1:7890 or socks5://127.0.0.1:1080. "
+                       + "Leave it empty to use git's own settings. Where git is already told how to run ssh (core.sshCommand, GIT_SSH_COMMAND), that is kept.",
+                       "HTTPS 和 SSH 远程的获取、拉取、推送都走这个代理，例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080。"
+                       + "留空则用 git 自己的设置。已经给 git 指定了 ssh 命令（core.sshCommand、GIT_SSH_COMMAND）的，保持不变。"),
+            confirmTitle: L("Save", "保存"))
+        request.input = .init(placeholder: "http://127.0.0.1:7890", text: settings.networkProxy ?? "")
+        request.onSubmit = { [weak self] proxy in self?.setNetworkProxy(proxy) }
+        ask(request)
+    }
+
+    func setNetworkProxy(_ proxy: String?) {
+        let value = proxy?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        settings.networkProxy = value.isEmpty ? nil : value
+        Git.proxy = settings.networkProxy
+        settings.save()
+    }
+
     private func updateMemoryReadout() {
         let value = Self.footprintMB()
         if abs(value - memoryMB) >= 0.5 { memoryMB = value }
@@ -306,6 +337,9 @@ final class AppStore {
         defaults.set(projectGroups, forKey: "projectGroups")
         // Only what is still listed, so the setting does not grow with every folder ever collapsed.
         defaults.set((paths + projectGroups).filter(collapsedProjects.contains), forKey: "collapsedProjects")
+        setAsideProjects.removeAll { !paths.contains($0) && !projectGroups.contains($0) }
+        defaults.set(setAsideProjects, forKey: "setAsideProjects")
+        defaults.set(setAsideFolded, forKey: "setAsideFolded")
     }
 
     var isWindowVisible: Bool {
@@ -435,6 +469,7 @@ final class AppStore {
         // Asked for: a computer that refused or could not be reached is tried again now (#13).
         if let target = project.url.sshTarget { SSH.retry(target) }
         project.refresh()
+        project.lookForIcon(again: true)
         if project.gitDirectory != nil { syncWorktrees(of: project, force: true) }
         Task { @MainActor in
             let found = await Git.repositories(for: project.url)
@@ -589,12 +624,13 @@ final class AppStore {
         let paths = projects.map(\.key)
         for project in projects where project.key.hasPrefix(folder + "/") { project.refresh() }
         Task { @MainActor in
-            let found = await Git.repositories(for: URL(fileURLWithPath: folder))
+            // A folder on another computer (#13) is kept by its address.
+            let found = await Git.repositories(for: URL(projectKey: folder))
             var added = 0
             for root in found {
-                let path = root.standardizedFileURL.path
+                let path = root.projectKey
                 guard !paths.contains(path), !self.projects.contains(where: { $0.key == path }),
-                      FolderAccess.shared.covers(path) else { continue }
+                      root.isSSH || FolderAccess.shared.covers(path) else { continue }
                 let project = Project(url: root)
                 self.install(project)
                 project.refresh()
@@ -638,7 +674,15 @@ final class AppStore {
     }
 
     var projectSiblingGroups: [[Int]] {
-        ProjectTree.siblingGroups(paths: projects.map(\.key), parents: projectParents, groups: projectGroups)
+        let paths = projects.map(\.key)
+        let parents = projectParents
+        // At the top level, those on the same side of the divider (#64).
+        return ProjectTree.siblingGroups(paths: paths, parents: parents, groups: projectGroups).flatMap { level -> [[Int]] in
+            guard let first = level.first, parents[first] == nil, ProjectTree.group(of: paths[first], in: projectGroups) == nil
+            else { return [level] }
+            let aside = Set(setAsideProjects)
+            return [level.filter { !aside.contains(paths[$0]) }, level.filter { aside.contains(paths[$0]) }].filter { !$0.isEmpty }
+        }
     }
 
     /// Up or down among the projects at its level; those inside it follow, being shown under it wherever it is.
@@ -678,7 +722,7 @@ final class AppStore {
     /// A work tree git lists is watched and asked for its status only while its row is in sight or it is selected:
     /// an agent can leave dozens behind, and each would cost a watcher and a `git status` at every change.
     func updateDormancy() {
-        let visible = Set(projectLines.compactMap { line -> UUID? in
+        let visible = Set(visibleProjectLines.compactMap { line -> UUID? in
             if case .project(let row) = line { return projects[row.index].id }
             return nil
         })
@@ -755,8 +799,14 @@ final class AppStore {
             let ancestors = ProjectTree.ancestors(of: index, parents: projectParents)
             var folded = ancestors.map { projects[$0].key }
             let top = ancestors.last ?? index
-            if let group = ProjectTree.group(of: projects[top].key, in: projectGroups) { folded.append(projectGroups[group]) }
+            let group = ProjectTree.group(of: projects[top].key, in: projectGroups)
+            if let group { folded.append(projectGroups[group]) }
             if !collapsedProjects.isDisjoint(with: folded) { collapsedProjects.subtract(folded) }
+            // Below a folded divider (#64): it unfolds.
+            if setAsideFolded, setAsideProjects.contains(group.map { projectGroups[$0] } ?? projects[top].key) {
+                setAsideFolded = false
+                persistProjects()
+            }
         }
         selectedGroup = nil
         if selectedProjectID != project.id {
@@ -1125,7 +1175,7 @@ final class AppStore {
         follow(path, in: project)
     }
 
-    private func browse(_ path: String, in project: Project, line: Int?) {
+    func browse(_ path: String, in project: Project, line: Int?) {
         noteRecent(project, path)
         project.browsedPath = path
         viewer.setBaseStamp(project.status.headOID)

@@ -8,19 +8,21 @@ use super::components::{self, ListView, ViewState};
 use crate::app::change_tree::{self, ChangeRow, RowKind};
 use crate::app::edits::{can_delete, can_rollback};
 use crate::app::project::{CompareCounts, Comparison, ProjectId, ProjectTab};
+use crate::app::settings::AuthorAvatars;
 use crate::app::{ids, App, MenuItem, PlatformRequest};
 use crate::canvas::Inclusion;
-use crate::core::git::{ChangeKind, Commit, FileChange};
-use crate::core::history::{RefLabel, RefLabelKind};
+use crate::core::git::{ChangeKind, Commit, FileChange, IndexShare, LogAuthor};
+use crate::core::history::{GitRef, RefKind, RefLabel, RefLabelKind};
 use crate::core::history_edits::StashEntry;
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::core::remote::{PullMode, RepoOperation};
 use crate::core::util::{date_time_text, relative_text};
-use crate::geom::{Color, Rect, Size};
+use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
-use crate::input::Key;
-use crate::paint::{Overflow, Weight};
+use crate::input::{Event, Key};
+use crate::paint::{CursorIcon, ImageSource, Overflow, Weight};
+use crate::text_field::Clipboard;
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
 use crate::ui::{Align, Id, Ui};
@@ -65,11 +67,12 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let hosts = app.hosts_switches(Region::List);
     let tabs_stop = if hosts { right - super::layout_switches::width(app, ui, true) - t.s(4.0) } else { rect.right() };
     ui.push_clip(Rect::new(rect.x, rect.y, (tabs_stop - rect.x).max(0.0), rect.h));
-    if tab_button(ui, &mut x, cy, &changes, Some(count), "Alt+0", tab == ProjectTab::Changes) {
+    let (changes_keys, log_keys) = (app.shortcut_label("view.changes"), app.shortcut_label("view.log"));
+    if tab_button(ui, &mut x, cy, &changes, Some(count), &changes_keys, tab == ProjectTab::Changes) {
         app.set_tab(ProjectTab::Changes);
     }
     x += t.s(4.0);
-    if tab_button(ui, &mut x, cy, &log, None, "Alt+9", tab == ProjectTab::Log) {
+    if tab_button(ui, &mut x, cy, &log, None, &log_keys, tab == ProjectTab::Log) {
         app.set_tab(ProjectTab::Log);
     }
     ui.pop_clip();
@@ -158,7 +161,7 @@ pub(super) fn tab_button(ui: &mut Ui, x: &mut f32, cy: f32, title: &str, count: 
             Overflow::Clip,
         );
     }
-    ui.tooltip(&r, &format!("{title} ({shortcut})"));
+    ui.tooltip(&r, &if shortcut.is_empty() { title.to_string() } else { format!("{title} ({shortcut})") });
     *x += w;
     r.clicked
 }
@@ -186,6 +189,8 @@ pub(super) fn draw_change_row(
     clicks: &mut RowClicks,
 ) {
     let t = ui.theme;
+    // Ticking files to commit, not staging them.
+    let ticking = matches!(tick, Some((_, false)));
     let cy = rect.center().y;
     let gap = t.s(5.0);
     let mut x = rect.x + row.depth as f32 * t.s(12.0) + t.s(6.0) + gap;
@@ -285,6 +290,22 @@ pub(super) fn draw_change_row(
                 ui.hline(x, cy, layout.size().w, t.status(Some(ChangeKind::Deleted)).alpha(0.7));
             }
             x += w + gap;
+            // Ticking files to commit: what `git add` put in the index already shows beside the name (#57).
+            if let Some(share) = change.index_share().filter(|_| ticking) {
+                let d = t.s(7.0);
+                if end - x >= d {
+                    let dot = Rect::new(x + t.s(1.0), cy - d / 2.0, d, d);
+                    match share {
+                        IndexShare::All => {
+                            ui.round(dot, d / 2.0, t.added);
+                        }
+                        IndexShare::Part => {
+                            ui.painter.stroke_round_rect(dot.inset(0.75 * t.scale), d / 2.0, 1.5 * t.scale, t.added);
+                        }
+                    }
+                    x += d + t.s(1.0) + gap;
+                }
+            }
             let directory = change.directory();
             if show_directory && !directory.is_empty() && end - x > t.s(16.0) {
                 ui.label_with(Rect::new(x, rect.y, end - x, rect.h), directory, t.font(11.0), t.text3, Align::Left, Overflow::EllipsisMiddle);
@@ -293,13 +314,114 @@ pub(super) fn draw_change_row(
     }
 }
 
-fn row_tip(row: &ChangeRow) -> String {
-    match row.file() {
-        Some(c) => match &c.old_path {
-            Some(old) => format!("{old} → {}", c.path),
-            None => c.path.clone(),
-        },
-        None => String::new(),
+/// How many authors the Log's author menu names (#58); the search field finds the rest.
+const AUTHORS_SHOWN: usize = 30;
+
+/// The Log's author menu (#58): everyone, me, then those who wrote the most of what it lists.
+fn log_author_menu(app: &App, id: ProjectId) -> Vec<MenuItem> {
+    let Some(p) = app.project(id) else { return Vec::new() };
+    let picked = |author: Option<&LogAuthor>| match (author, &p.log_author) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.is_same(b),
+        _ => false,
+    };
+    let pick = |author: Option<LogAuthor>| {
+        move |app: &mut App| {
+            if let Some(p) = app.project_mut(id) {
+                p.filter_log(author);
+            }
+        }
+    };
+    let mut items = vec![MenuItem::new(l("All Authors", "所有作者"), pick(None)).checked(picked(None))];
+    if let Some(me) = &p.me {
+        let label = me.label();
+        items.push(MenuItem::separator());
+        items.push(MenuItem::new(lf!("Me ({label})", "我（{label}）"), pick(Some(me.clone()))).checked(picked(Some(me))));
+    }
+    items.push(MenuItem::separator());
+    if p.log_authors.is_empty() {
+        items.push(MenuItem::new(l("Reading the authors…", "正在读取作者…"), |_| {}).disabled(true));
+    }
+    for author in p.log_authors.iter().take(AUTHORS_SHOWN) {
+        let (label, count) = (author.label(), author.commits);
+        items.push(MenuItem::new(format!("{label}  ·  {count}"), pick(Some(author.clone()))).checked(picked(Some(author))));
+    }
+    if p.log_authors.len() > AUTHORS_SHOWN {
+        let rest = p.log_authors.len() - AUTHORS_SHOWN;
+        items.push(MenuItem::new(lf!("{rest} more: type a name in the search field", "还有 {rest} 位：在搜索框里输入名字"), |_| {}).disabled(true));
+    }
+    items
+}
+
+/// How many branches of each kind the Log's branch menu names (#73), the most recently changed first.
+const BRANCHES_SHOWN: usize = 30;
+
+/// The Log's branch menu (#73): the current branch, every branch, or the branches ticked, one more at each pick.
+fn log_branch_menu(app: &App, id: ProjectId, refs: &[GitRef]) -> Vec<MenuItem> {
+    let Some(p) = app.project(id) else { return Vec::new() };
+    let current = !p.log_all_branches && p.log_refs.is_empty() && p.log_range.is_none();
+    let mut items = vec![
+        MenuItem::new(l("Current Branch", "当前分支"), move |app| {
+            if let Some(p) = app.project_mut(id) {
+                (p.log_all_branches, p.log_range) = (false, None);
+                p.log_refs.clear();
+                p.load_log(true, 0, None);
+            }
+        })
+        .checked(current),
+        MenuItem::new(l("All Branches", "所有分支"), move |app| {
+            if let Some(p) = app.project_mut(id) {
+                (p.log_all_branches, p.log_range) = (true, None);
+                p.log_refs.clear();
+                p.load_log(true, 0, None);
+            }
+        })
+        .checked(p.log_all_branches),
+    ];
+    for (kind, title) in [(RefKind::Local, l("Local Branches", "本地分支")), (RefKind::Remote, l("Remote Branches", "远程分支"))] {
+        let list: Vec<&GitRef> = refs.iter().filter(|r| r.kind == kind).collect();
+        if list.is_empty() {
+            continue;
+        }
+        items.push(MenuItem::separator());
+        items.push(MenuItem::new(title, |_| {}).disabled(true));
+        for r in list.iter().take(BRANCHES_SHOWN) {
+            let name = r.name.clone();
+            let ticked = p.log_refs.contains(&r.name);
+            items.push(
+                MenuItem::new(r.short_name.clone(), move |app| {
+                    if let Some(p) = app.project_mut(id) {
+                        p.toggle_log_ref(&name);
+                    }
+                })
+                .checked(ticked),
+            );
+        }
+        if list.len() > BRANCHES_SHOWN {
+            let rest = list.len() - BRANCHES_SHOWN;
+            items.push(MenuItem::new(lf!("{rest} more: Ctrl+click branches in the Git graph", "还有 {rest} 个：在 Git 树的分支列表里按 Ctrl 点选"), |_| {}).disabled(true));
+        }
+    }
+    items
+}
+
+/// The file's path (or where it was renamed from); ticking files to commit, also how much of it is staged (#57).
+fn row_tip(row: &ChangeRow, ticking: bool) -> String {
+    let Some(c) = row.file() else { return String::new() };
+    let path = match &c.old_path {
+        Some(old) => format!("{old} → {}", c.path),
+        None => c.path.clone(),
+    };
+    match c.index_share().filter(|_| ticking) {
+        Some(share) => format!("{path}\n{}", index_share_tip(share)),
+        None => path,
+    }
+}
+
+pub(super) fn index_share_tip(share: IndexShare) -> String {
+    match share {
+        IndexShare::All => l("Staged", "已暂存（Staged）"),
+        IndexShare::Part => l("Partly staged: the working tree has changed since", "部分已暂存（工作区仍有未暂存的新修改）"),
     }
 }
 
@@ -408,7 +530,10 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
                 area,
                 Icon::CheckmarkCircle,
                 &l("Working tree clean", "工作区很干净"),
-                &l("Nothing to compare. Press Alt+9 to browse history.", "没有改动。按 Alt+9 查看提交历史。"),
+                &match app.shortcut_label("view.log") {
+                    keys if keys.is_empty() => l("Nothing to compare.", "没有改动。"),
+                    keys => lf!("Nothing to compare. Press {keys} to browse history.", "没有改动。按 {keys} 查看提交历史。"),
+                },
             );
         }
         return;
@@ -449,7 +574,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     let result = components::list(ui, vs.list(list_id.with(("changes", id))), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((ticks[i], staging)), &mut clicks);
     });
-    hover_tip(ui, vs, area, row_h, &rows, list_id.with(("changes", id)));
+    hover_tip(ui, vs, area, row_h, &rows, list_id.with(("changes", id)), !staging);
 
     let mut selection_changed = false;
     if let Some(p) = app.project_mut(id) {
@@ -540,7 +665,8 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
 }
 
 /// A tooltip for the row under the pointer (the file's path, or where it was renamed from).
-pub(super) fn hover_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, row_h: f32, rows: &[ChangeRow], memory: Id) {
+/// `ticking`: the list ticks files to commit, so a staged file says so.
+pub(super) fn hover_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, row_h: f32, rows: &[ChangeRow], memory: Id, ticking: bool) {
     let m = ui.mouse();
     if !area.contains(m) {
         return;
@@ -552,7 +678,7 @@ pub(super) fn hover_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, row_h: f32,
         return;
     }
     let Some(row) = rows.get(i as usize) else { return };
-    let tip = row_tip(row);
+    let tip = row_tip(row, ticking);
     if tip.is_empty() {
         return;
     }
@@ -693,10 +819,8 @@ fn banner_width(ui: &mut Ui, title: &str) -> f32 {
     ui.text_width(title, t.font_w(11.0, Weight::Semibold)).ceil() + t.s(18.0)
 }
 
-/// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
-/// the way out either side (Continue, or Abort back to the start).
-/// How far the branch is from its upstream, at the top of the Changes list (#35): commits to push, commits to pull (as
-/// of the last fetch), and the buttons for each. Shown only while there is something to do.
+/// How far the branch is from its upstream, at the top of the Changes list (#35) and of the Log (#61): commits to push,
+/// commits to pull (as of the last fetch), and the buttons for each. Shown only while there is something to do.
 fn sync_bar(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let t = ui.theme;
     let Some(p) = app.project(id) else { return };
@@ -750,6 +874,8 @@ fn sync_bar(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     ui.tooltip(&r, &lf!("Compared with {upstream} as of the last fetch", "与 {upstream} 比较，以上次获取为准"));
 }
 
+/// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
+/// the way out either side (Continue, or Abort back to the start).
 fn operation_banner(app: &mut App, ui: &mut Ui, id: ProjectId, operation: RepoOperation, rect: Rect) {
     let t = ui.theme;
     let Some(p) = app.project(id) else { return };
@@ -1059,7 +1185,7 @@ fn comparison_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, flat, None, &mut clicks);
     });
-    hover_tip(ui, vs, area, row_h, &rows, memory);
+    hover_tip(ui, vs, area, row_h, &rows, memory, false);
     let mut changed = false;
     if let Some(p) = app.project_mut(id) {
         if let Some(sel) = result.select.clone() {
@@ -1172,19 +1298,35 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
         }
     }
 
-    // The search field and the all-branches toggle.
+    // Commits to pull can be pulled from here, without going to the Changes list and back (#61).
+    let syncing = app.project(id).is_some_and(|p| p.status.operation.is_none() && p.status.upstream.is_some() && (p.status.ahead > 0 || p.status.behind > 0));
+    if syncing {
+        let bar = area.take_top(t.s(42.0));
+        sync_bar(app, ui, id, bar.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
+    }
+
+    // The search field, the author menu (#58) and the all-branches toggle.
     let top = area.take_top(t.s(36.0));
     let b = Rect::new(top.right() - t.s(6.0) - t.s(26.0), top.y + t.s(9.0), t.s(26.0), t.s(24.0));
-    let field = Rect::new(top.x + t.s(8.0), top.y + t.s(8.0), b.x - t.s(4.0) - top.x - t.s(8.0), t.s(26.0));
-    let all = app.project(id).is_some_and(|p| p.log_all_branches);
-    if icon_button(ui, Id::new("log-all"), b, Icon::Branch, &l("Show all branches", "显示所有分支"), true, all).clicked {
+    let who = Rect::new(b.x - t.s(2.0) - t.s(26.0), b.y, t.s(26.0), t.s(24.0));
+    let field = Rect::new(top.x + t.s(8.0), top.y + t.s(8.0), who.x - t.s(4.0) - top.x - t.s(8.0), t.s(26.0));
+    if let Some(p) = app.project_mut(id) {
+        p.load_log_authors();
+    }
+    let picked = app.project(id).is_some_and(|p| p.log_author.is_some());
+    if icon_button(ui, Id::new("log-author"), who, Icon::Person, &l("Filter by author", "按作者筛选"), true, picked).clicked {
+        let items = log_author_menu(app, id);
+        app.open_menu(Point::new(who.x, who.bottom() + t.s(2.0)), items);
+    }
+    // Which branches the Log lists: the current one, all, or those ticked (#73).
+    let scoped = app.project(id).is_some_and(|p| p.log_all_branches || !p.log_refs.is_empty());
+    if icon_button(ui, Id::new("log-all"), b, Icon::Branch, &l("Branches to show", "要显示的分支"), true, scoped).clicked {
+        let at = Point::new(b.x, b.bottom() + t.s(2.0));
         if let Some(p) = app.project_mut(id) {
-            p.log_all_branches = !p.log_all_branches;
-            if p.log_all_branches {
-                p.log_ref = None;
-                p.log_range = None;
-            }
-            p.load_log(true, 0, None);
+            p.with_branches(move |app, refs| {
+                let items = log_branch_menu(app, id, &refs);
+                app.open_menu(at, items);
+            });
         }
     }
     if let Some(p) = app.project_mut(id) {
@@ -1247,12 +1389,27 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
         }
     }
     let Some(p) = app.project(id) else { return };
-    if let Some(label) = p.log_ref_label() {
-        // The Log lists a branch picked in the Git graph; ✕ goes back to the current branch.
+    if let Some(author) = p.log_author.clone() {
+        // The Log lists one author's commits (#58); ✕ lists everyone's again.
         let chip = area.take_top(t.s(28.0));
-        if filter_chip(ui, Id::new("ref-chip"), chip, Icon::Branch, &label, &label, &l("Back to the current branch", "回到当前分支")) {
+        let label = author.label().to_string();
+        let text = if p.me.as_ref().is_some_and(|me| me.is_same(&author)) { l("Author: me", "作者：我") } else { lf!("Author: {label}", "作者：{label}") };
+        let tip = if author.email.is_empty() { author.name.clone() } else { format!("{} <{}>", author.name, author.email) };
+        if filter_chip(ui, Id::new("author-chip"), chip, Icon::Person, &text, &tip, &l("All authors", "所有作者")) {
             if let Some(p) = app.project_mut(id) {
-                p.log_ref = None;
+                p.filter_log(None);
+            }
+            return;
+        }
+    }
+    let Some(p) = app.project(id) else { return };
+    if let Some(label) = p.log_refs_label() {
+        // The Log lists the branches ticked (#73) or picked in the Git graph; ✕ goes back to the current branch.
+        let chip = area.take_top(t.s(28.0));
+        let tip = p.log_refs.iter().map(|r| crate::app::project::short_ref_name(r)).collect::<Vec<_>>().join("\n");
+        if filter_chip(ui, Id::new("ref-chip"), chip, Icon::Branch, &label, &tip, &l("Back to the current branch", "回到当前分支")) {
+            if let Some(p) = app.project_mut(id) {
+                p.log_refs.clear();
                 p.load_log(true, 0, None);
             }
             return;
@@ -1303,16 +1460,29 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
     let row_h = t.s(44.0);
     let list_id = ids::list();
     let view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref()).multi(&multi);
+    let (unpushed, on_github, avatars) = (p.unpushed.clone(), p.on_github, app.settings.author_avatars);
     let result = components::list(ui, vs.list(list_id.with(("log", id))), view, |ui, i, r, _, _| {
-        commit_row(ui, &commits[i], r);
+        let commit = &commits[i];
+        let avatar = (avatars != AuthorAvatars::Off).then(|| app.author_picture(&commit.email, on_github));
+        commit_row(ui, commit, r, unpushed.contains(&commit.hash), avatar);
     });
+    // The whole message, who and when, on a card (#55).
+    if let Some((i, rect)) = super::git_graph::hovered_row(ui, vs, area, list_id.with(("log", id)), commits.len(), row_h) {
+        let row = list_id.with(("row", &commits[i].hash));
+        let response = crate::ui::Response { id: row, rect, hovered: ui.is_hovered(row), ..Default::default() };
+        if let Some((root, on_github)) = app.project(id).map(|p| (p.url.clone(), p.on_github)) {
+            ui.commit_card(&response, || app.commit_card(&root, &commits[i], on_github));
+        }
+    }
     let mut changed = false;
     if let Some(p) = app.project_mut(id) {
         if let Some(set) = result.multi.clone() {
+            // Several commits picked, or one more or fewer of them: what they changed together comes next (#72).
+            changed = set != p.selected_commit_ids && (set.len() > 1 || p.selected_commit_ids.len() > 1);
             p.selected_commit_ids = set;
         }
         if let Some(sel) = result.select.clone() {
-            changed = p.selected_commit_id != sel;
+            changed |= p.selected_commit_id != sel;
             p.selected_commit_id = sel;
         }
         if result.at_end && p.has_more_commits && !p.is_loading_log {
@@ -1398,7 +1568,8 @@ const LEAST_MESSAGE: f32 = 36.0;
 /// What the details take around the message: the padding above and below, the author's line and the hairline under
 /// them. `s` scales a length as the theme does.
 fn message_frame(s: impl Fn(f32) -> f32) -> f32 {
-    s(8.0) + s(4.0) + s(16.0) + s(8.0) + 1.0
+    // Under the message: who, when and the hash, then the branches that hold the commit (#82).
+    s(8.0) + s(4.0) + s(16.0) + s(18.0) + s(8.0) + 1.0
 }
 
 /// The most a long message may take of the details `panel`: as dragged (`chosen`, unscaled), or else what the
@@ -1443,9 +1614,11 @@ fn message_divider(app: &mut App, ui: &mut Ui, rect: Rect, line_y: f32, shown: f
     }
 }
 
-fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect) {
+/// A commit of the Log: its labels and subject, then who, when and its hash. `unpushed`: on no remote yet (#82);
+/// `avatar`: the author's picture, or None for the letter, when Settings shows one.
+fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect, unpushed: bool, avatar: Option<Option<ImageSource>>) {
     let t = ui.theme;
-    let x0 = rect.x + t.s(14.0);
+    let mut x0 = rect.x + t.s(14.0);
     let right = rect.right() - t.s(14.0);
     let line1 = Rect::new(x0, rect.y + t.s(5.0), right - x0, t.s(18.0));
     labels_and_subject(ui, &commit.refs, &commit.subject, line1, t.s(5.0));
@@ -1455,10 +1628,19 @@ fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect) {
     let hw = ui.text_width(&hash, hash_font).ceil();
     ui.label_with(Rect::new(right - hw, line2.y, hw + 1.0, line2.h), &hash, hash_font, t.text3, Align::Left, Overflow::Clip);
     let mut end = right - hw - t.s(6.0);
+    if unpushed {
+        let mark = components::unpushed_mark(ui, Point::new(end, line2.center().y));
+        end = mark.x - t.s(6.0);
+    }
     if commit.is_merge() {
         let s = t.s(11.0);
         ui.icon(Icon::Merge, Rect::new(end - s, line2.center().y - s / 2.0, s, s), t.text3);
         end -= s + t.s(6.0);
+    }
+    if let Some(picture) = avatar {
+        let s = t.s(14.0);
+        components::author_avatar(ui, Rect::new(x0, line2.center().y - s / 2.0, s, s), &commit.author, picture.as_ref());
+        x0 += s + t.s(5.0);
     }
     let text = format!("{}  ·  {}", commit.author, relative_text(commit.date));
     ui.label(Rect::new(x0, line2.y, (end - x0).max(0.0), line2.h), &text, t.font(11.0), t.text3);
@@ -1610,7 +1792,9 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         let scrolls = text_h > room + 0.5;
         let fade = if scrolls { t.s(14.0) } else { 0.0 };
         let view_h = text_h.min(room);
-        let head = area.take_top(t.s(8.0) + view_h + t.s(4.0) + t.s(16.0) + t.s(8.0));
+        let single = p.selected_commit_ids.len() <= 1;
+        let branches_h = if single { t.s(18.0) } else { 0.0 };
+        let head = area.take_top(t.s(8.0) + view_h + t.s(4.0) + t.s(16.0) + branches_h + t.s(8.0));
         let text_rect = Rect::new(head.x, head.y + t.s(8.0), head.w, view_h);
         let scroll_id = Id::new("commit-message").with(id);
         // Another commit's message starts at its top.
@@ -1621,9 +1805,55 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         // Scrolled to the end, the last line comes clear of the fade.
         scroll_area(ui, scroll_id, text_rect, text_h + fade, scroll);
         let offset = scroll.offset;
+        // The message is text to select and copy from (#65): drawn by a read-only field, laid out as above, the whole
+        // of it at its scrolled place so that the field itself never scrolls.
+        let field_id = Id::new("commit-message-text").with(id);
+        let shown = message.trim_end().to_string();
+        let mut field = app.project_mut(id).map(|p| std::mem::take(&mut p.commit_message_view)).unwrap_or_default();
+        (field.multiline, field.read_only) = (true, true);
+        if field.text != shown {
+            field.set_text(&shown);
+        }
+        // The keys it knows while it has the keyboard: moving, selecting, Ctrl+A and Ctrl+C; Esc goes back to the list.
+        if ui.has_focus(field_id) && !ui.is_consumed() {
+            if let Some(event @ (Event::Key { .. } | Event::Text(_) | Event::Preedit { .. })) = ui.event.clone() {
+                let mut copied = CopiedText(None);
+                match field.handle(&event, &mut copied) {
+                    FieldOutcome::Ignored => {}
+                    FieldOutcome::Cancel => {
+                        ui.consume();
+                        app.focus_request = Some(ids::list());
+                    }
+                    _ => {
+                        ui.consume();
+                        ui.request_repaint();
+                    }
+                }
+                if let Some(text) = copied.0 {
+                    app.requests.push(PlatformRequest::Copy(text));
+                }
+            }
+        }
+        let hit = ui.interact(field_id, text_rect);
+        if hit.hovered || hit.dragging {
+            ui.set_cursor(CursorIcon::Text);
+        }
+        if hit.secondary {
+            let selected = field.text[field.selection()].to_string();
+            let all = field.text.clone();
+            let mut items = Vec::new();
+            if !selected.is_empty() {
+                items.push(MenuItem::new(l("Copy", "复制"), move |app| app.requests.push(PlatformRequest::Copy(selected.clone()))));
+            }
+            items.push(MenuItem::new(l("Copy Commit Message", "复制提交信息"), move |app| {
+                app.requests.push(PlatformRequest::Copy(all.clone()));
+                app.show_toast(l("Copied the commit message", "已复制提交信息"));
+            }));
+            app.open_menu(ui.mouse(), items);
+        }
         ui.clipped(text_rect, |ui| {
-            let r = Rect::new(head.x + t.s(14.0), text_rect.y - offset, layout.size().w, text_h);
-            ui.draw_layout(&layout, r, t.text, Align::Left);
+            let r = Rect::new(head.x + t.s(14.0), text_rect.y - offset, max_w, text_h);
+            field.draw_text(ui, field_id, r, "", t.font(12.0), ui.has_focus(field_id), &hit);
             if scrolls {
                 // Bands of the panel's colour, ever less clear, short of the scrollbar.
                 const BANDS: usize = 7;
@@ -1634,24 +1864,46 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
                 }
             }
         });
-        let info = Rect::new(head.x + t.s(14.0), text_rect.bottom() + t.s(4.0), head.w - t.s(28.0), t.s(16.0));
-        // The hash at the right copies the full hash.
-        let hash = commit.short_hash();
-        let hash_font = t.mono(10.5);
-        let hw = ui.text_width(&hash, hash_font).ceil();
-        let icon = t.s(10.0);
-        let b = Rect::new(info.right() - hw - icon - t.s(3.0), info.y, hw + icon + t.s(3.0), info.h);
-        let r = ui.interact(Id::new("copy-hash"), b.inset(-t.s(2.0)));
-        let color = if r.hovered { t.text2 } else { t.text3 };
-        ui.label_with(Rect::new(b.x, b.y, hw + 1.0, b.h), &hash, hash_font, color, Align::Left, Overflow::Clip);
-        ui.icon(Icon::Copy, Rect::new(b.right() - icon, b.center().y - icon / 2.0, icon, icon), color);
-        ui.tooltip(&r, &l("Copy full hash", "复制完整哈希"));
-        if r.clicked {
-            app.requests.push(PlatformRequest::Copy(commit.hash.clone()));
-            app.show_toast(lf!("Copied {hash}", "已复制 {hash}"));
+        if let Some(p) = app.project_mut(id) {
+            p.commit_message_view = field;
         }
-        let text = format!("{}   {}", commit.author, date_time_text(commit.date));
-        ui.label(Rect::new(info.x, info.y, (b.x - t.s(6.0) - info.x).max(0.0), info.h), &text, t.font(11.0), t.text3);
+        let info = Rect::new(head.x + t.s(14.0), text_rect.bottom() + t.s(4.0), head.w - t.s(28.0), t.s(16.0));
+        let picked = app.project(id).map_or(0, |p| p.selected_commit_ids.len());
+        if picked > 1 {
+            // Several commits picked together (#72): how many, and their subjects above.
+            ui.label(info, &lf!("{picked} commits picked: what they changed together", "选中了 {picked} 个提交：合在一起的改动"), t.font(11.0), t.text3);
+        } else {
+            // The hash at the right copies the full hash.
+            let hash = commit.short_hash();
+            let hash_font = t.mono(10.5);
+            let hw = ui.text_width(&hash, hash_font).ceil();
+            let icon = t.s(10.0);
+            let b = Rect::new(info.right() - hw - icon - t.s(3.0), info.y, hw + icon + t.s(3.0), info.h);
+            let r = ui.interact(Id::new("copy-hash"), b.inset(-t.s(2.0)));
+            let color = if r.hovered { t.text2 } else { t.text3 };
+            ui.label_with(Rect::new(b.x, b.y, hw + 1.0, b.h), &hash, hash_font, color, Align::Left, Overflow::Clip);
+            ui.icon(Icon::Copy, Rect::new(b.right() - icon, b.center().y - icon / 2.0, icon, icon), color);
+            ui.tooltip(&r, &l("Copy full hash", "复制完整哈希"));
+            if r.clicked {
+                app.requests.push(PlatformRequest::Copy(commit.hash.clone()));
+                app.show_toast(lf!("Copied {hash}", "已复制 {hash}"));
+            }
+            let mut x = info.x;
+            let (on_github, unpushed, branches) = app
+                .project(id)
+                .map(|p| (p.on_github, p.unpushed.contains(&commit.hash), p.commit_branches.clone()))
+                .unwrap_or((false, false, None));
+            if app.settings.author_avatars != AuthorAvatars::Off {
+                let s = t.s(14.0);
+                let picture = app.author_picture(&commit.email, on_github);
+                components::author_avatar(ui, Rect::new(x, info.center().y - s / 2.0, s, s), &commit.author, picture.as_ref());
+                x += s + t.s(5.0);
+            }
+            let text = format!("{}   {}", commit.author, date_time_text(commit.date));
+            ui.label(Rect::new(x, info.y, (b.x - t.s(6.0) - x).max(0.0), info.h), &text, t.font(11.0), t.text3);
+            let line = Rect::new(info.x, info.bottom() + t.s(2.0), info.w, t.s(16.0));
+            components::branches_line(ui, Id::new("commit-branches").with(id), line, branches.as_deref(), unpushed);
+        }
         ui.hline(area.x, area.y, area.w, t.hairline);
         message_line = Some((area.y, view_h, text_h.min(most_message(rect.h, file_rows, |v| t.s(v)))));
         area.take_top(1.0);
@@ -1754,6 +2006,18 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
     }
 }
 
+/// A clipboard that only keeps what a read-only field copies, to hand to the platform.
+pub(super) struct CopiedText(pub Option<String>);
+
+impl Clipboard for CopiedText {
+    fn get(&mut self) -> Option<String> {
+        None
+    }
+    fn set(&mut self, text: &str) {
+        self.0 = Some(text.to_string());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1777,8 +2041,9 @@ mod tests {
     /// other half, so a taller panel shows more of them.
     #[test]
     fn many_files_share_the_details_with_a_long_message() {
+        // Around the message: 55 for who, when and the hash, the branches line (#82) and the gaps.
         let same = |v: f32| v;
-        assert_eq!(message_room(600.0, 2, None, same), 600.0 - 37.0 - 24.0 * 2.0 - 8.0);
+        assert_eq!(message_room(600.0, 2, None, same), 600.0 - 55.0 - 24.0 * 2.0 - 8.0);
         assert_eq!(message_room(600.0, 40, None, same), 300.0);
         assert_eq!(message_room(100.0, 40, None, same), 68.0);
     }
@@ -1788,8 +2053,8 @@ mod tests {
     fn the_message_takes_what_its_line_was_dragged_to() {
         let same = |v: f32| v;
         assert_eq!(message_room(600.0, 40, Some(120.0), same), 120.0);
-        assert_eq!(message_room(600.0, 40, Some(550.0), same), 600.0 - 37.0 - 24.0 * 2.0 - 8.0);
-        assert_eq!(message_room(600.0, 1, Some(5000.0), same), 600.0 - 37.0 - 24.0 - 8.0);
+        assert_eq!(message_room(600.0, 40, Some(550.0), same), 600.0 - 55.0 - 24.0 * 2.0 - 8.0);
+        assert_eq!(message_room(600.0, 1, Some(5000.0), same), 600.0 - 55.0 - 24.0 - 8.0);
         assert_eq!(message_room(600.0, 40, Some(0.0), same), LEAST_MESSAGE);
         // In details too short to leave two files, the message keeps its two lines.
         assert_eq!(message_room(100.0, 40, Some(80.0), same), LEAST_MESSAGE);

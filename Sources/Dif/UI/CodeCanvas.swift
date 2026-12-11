@@ -242,7 +242,8 @@ private final class Pane {
 final class CodeCanvasView: NSView {
     var onDefinition: ((Side, TextPosition) -> Void)?
     var onDefinitionBack: (() -> Void)?
-    var definitionBackShortcut: (() -> KeyboardBinding)?
+    /// Returns the active shortcut for navigating back from a definition, or nil when cleared.
+    var definitionBackShortcut: (() -> (key: String, modifiers: NSEvent.ModifierFlags)?)?
     enum Mode { case sideBySide, unified, single }
 
     private struct Dirty: OptionSet {
@@ -477,6 +478,12 @@ final class CodeCanvasView: NSView {
     /// Virtual row at which each hunk starts, in the current mode.
     private var hunkRows: [Int] = []
     private var draggingRuler = false
+    /// While the sideways thumb is dragged: how far into it the pointer took it.
+    private var draggingSideways: CGFloat?
+    /// The pointer near the sideways thumb, which then shows stronger.
+    private var sidewaysHot = false {
+        didSet { if sidewaysHot != oldValue { invalidate(.scroll) } }
+    }
     private var dragSelecting = false
     /// While the line between the sides is dragged: how far right of where the left side ends the pointer took it.
     private var draggingDivider: CGFloat?
@@ -500,6 +507,9 @@ final class CodeCanvasView: NSView {
     private let ribbonOutline = StillShapeLayer()
     private let ruler = StillLayer()
     private let rulerThumb = StillLayer()
+    /// The sideways scroll bar's thumb, drawn by the canvas so it shows whenever lines run past the side (#56): the
+    /// system's overlay scroller came only while scrolling.
+    private let sidewaysThumb = StillLayer()
     private var rulerMarks: [StillShapeLayer] = []
     private var revertLayers: [StillLayer] = []
     /// Where the visible revert buttons are, for clicks and hovering.
@@ -568,6 +578,9 @@ final class CodeCanvasView: NSView {
             rulerMarks.append(mark)
         }
         root.addSublayer(ruler)
+        sidewaysThumb.anchorPoint = .zero
+        sidewaysThumb.zPosition = 8
+        root.addSublayer(sidewaysThumb)
 
         // Above the glyphs (z 5), so it shows on top of the text it sits in.
         caretLayer.zPosition = 6
@@ -1692,6 +1705,7 @@ final class CodeCanvasView: NSView {
             }
             connector.isHidden = true
             ruler.isHidden = true
+            sidewaysThumb.isHidden = true
             revertHits.removeAll()
             revertLayers.forEach { $0.isHidden = true }
             tickHits.removeAll()
@@ -1756,6 +1770,7 @@ final class CodeCanvasView: NSView {
 
         if currentMode == .sideBySide { updateConnectors(doc, scroll) }
         updateRuler(doc, scroll, marks: redecorate)
+        updateSidewaysThumb(scroll)
         updateRevertButtons(doc, scroll)
         updateConflictButtons(doc, scroll)
         updateCaret()
@@ -2767,6 +2782,8 @@ final class CodeCanvasView: NSView {
         if conflict?.block != hoveredConflict?.block || conflict?.choice != hoveredConflict?.choice { hoveredConflict = conflict }
         let fold = hit == nil && tick == nil && conflict == nil ? point.flatMap(foldHit(at:)) : nil
         if fold != hoveredFold { hoveredFold = fold }
+        let sideways = point.map { inSidewaysBar($0, reach: 2) } ?? false
+        if sideways != sidewaysHot { sidewaysHot = sideways }
         // The canvas is one big text cursor rectangle; over a button or a commit it should look clickable.
         guard let point, visibleRect.contains(point) else {
             // Left or covered: the pointers only the canvas sets go with it. Kept, the I-beam stayed on over the
@@ -2774,7 +2791,7 @@ final class CodeCanvasView: NSView {
             if NSCursor.current === NSCursor.iBeam || NSCursor.current === NSCursor.pointingHand { NSCursor.arrow.set() }
             return
         }
-        if hit != nil || tick != nil || conflict != nil {
+        if hit != nil || tick != nil || conflict != nil || inSidewaysBar(point) {
             NSCursor.arrow.set()
         } else if fold != nil {
             NSCursor.pointingHand.set()
@@ -2792,6 +2809,63 @@ final class CodeCanvasView: NSView {
     /// A prominent ruler thumb: the scheme's faint one made strong enough to see at a glance, whatever the scheme.
     static func strongThumb(_ base: CGColor) -> CGColor {
         base.copy(alpha: min(0.45, max(0.3, base.alpha * 3.5))) ?? base
+    }
+
+    /// Height of the strip along the bottom that the sideways thumb sits in.
+    static let sidewaysBarHeight: CGFloat = 8
+
+    /// How far the lines can scroll sideways, and how wide the text they scroll in is.
+    private var sidewaysRange: (max: CGFloat, view: CGFloat) {
+        guard !wrapsLines, document != nil else { return (0, 0) }
+        let size = documentSize(viewport: bounds.size)
+        let max = Swift.max(0, size.width - bounds.width)
+        let view: CGFloat = switch mode {
+        case .sideBySide: min(textRect(.left).width, textRect(.right).width)
+        case .unified, .single: textRect(.right).width
+        }
+        return (max, Swift.max(1, view))
+    }
+
+    /// The thumb and the track along the bottom it moves in, nil when nothing runs past the side.
+    private func sidewaysThumbRect() -> (thumb: CGRect, track: CGRect)? {
+        let range = sidewaysRange
+        guard range.max > 0.5 else { return nil }
+        let h = Self.sidewaysBarHeight
+        let track = CGRect(x: 0, y: bounds.height - h, width: max(0, bounds.width - rulerWidth), height: h)
+        let width = min(track.width, max(24, track.width * range.view / (range.view + range.max)))
+        let x = (track.width - width) * min(1, max(0, scrollOrigin.x / range.max))
+        return (CGRect(x: x, y: track.minY + 2, width: width, height: h - 4), track)
+    }
+
+    private func updateSidewaysThumb(_ scroll: Scroll) {
+        guard let (thumb, _) = sidewaysThumbRect() else {
+            sidewaysThumb.isHidden = true
+            return
+        }
+        sidewaysThumb.isHidden = false
+        let hot = sidewaysHot || draggingSideways != nil
+        let strong = prominentScrollbar
+        sidewaysThumb.backgroundColor = strong ? Self.strongThumb(theme.rulerThumb)
+            : theme.rulerThumb.copy(alpha: min(1, theme.rulerThumb.alpha * (hot ? 2.2 : 1.4)))
+        if strong, hot, let color = sidewaysThumb.backgroundColor {
+            sidewaysThumb.backgroundColor = color.copy(alpha: min(1, color.alpha * 1.4))
+        }
+        sidewaysThumb.cornerRadius = strong ? 2 : 3
+        place(sidewaysThumb, thumb)
+    }
+
+    /// Whether `point` is in the strip along the bottom the sideways thumb moves in.
+    private func inSidewaysBar(_ point: CGPoint, reach: CGFloat = 1) -> Bool {
+        guard let (_, track) = sidewaysThumbRect() else { return false }
+        return point.x >= track.minX && point.x < track.maxX && point.y >= bounds.height - track.height * reach
+            && point.y <= bounds.height
+    }
+
+    /// Scrolls sideways so the thumb's left edge is `grab` left of `x`.
+    private func dragSideways(to x: CGFloat, grab: CGFloat) {
+        guard let (thumb, track) = sidewaysThumbRect() else { return }
+        let span = max(1, track.width - thumb.width)
+        container?.scroll(toX: (x - grab) / span * sidewaysRange.max)
     }
 
     /// Overview of every change in the file, plus the viewport position.
@@ -2934,6 +3008,13 @@ final class CodeCanvasView: NSView {
         editor?.closeGroup()
         goalX = nil
         let point = convert(event.locationInWindow, from: nil)
+        if inSidewaysBar(point), let (thumb, _) = sidewaysThumbRect() {
+            // On the thumb it moves from where it was taken; beside it, it jumps there first.
+            let grab = thumb.contains(CGPoint(x: point.x, y: thumb.midY)) ? point.x - thumb.minX : thumb.width / 2
+            draggingSideways = grab
+            dragSideways(to: point.x, grab: grab)
+            return
+        }
         if point.x >= bounds.width - rulerWidth {
             draggingRuler = true
             scrollRuler(to: point)
@@ -3002,6 +3083,10 @@ final class CodeCanvasView: NSView {
 
     func handleMouseDragged(_ event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if let grab = draggingSideways {
+            dragSideways(to: point.x, grab: grab)
+            return
+        }
         if draggingRuler {
             scrollRuler(to: point)
             return
@@ -3024,6 +3109,11 @@ final class CodeCanvasView: NSView {
 
     func handleMouseUp(_ event: NSEvent) {
         draggingRuler = false
+        if draggingSideways != nil {
+            draggingSideways = nil
+            invalidate(.scroll)
+            return
+        }
         dragSelecting = false
         if draggingDivider != nil {
             draggingDivider = nil
@@ -3211,8 +3301,12 @@ final class CodeCanvasView: NSView {
     // MARK: Keyboard
 
     override func keyDown(with event: NSEvent) {
-        let back = definitionBackShortcut?() ?? KeyboardBinding(key: "\u{F702}", modifiers: [.command, .option])
-        if back.matches(event) {
+        let back: (key: String, modifiers: NSEvent.ModifierFlags)? = definitionBackShortcut != nil
+            ? definitionBackShortcut?()
+            : ("\u{F702}", [.command, .option])
+        if let back, !back.key.isEmpty,
+           let typed = KeyLabel.key(of: event), typed == back.key,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]) == back.modifiers {
             onDefinitionBack?()
             return
         }
@@ -3351,7 +3445,8 @@ final class CodeScrollContainer: NSView {
         scrollView.contentView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
+        // The canvas draws its own sideways thumb, there whenever lines run past the side (#56).
+        scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.scrollerStyle = .overlay
         scrollView.verticalScrollElasticity = .allowed
@@ -3413,8 +3508,6 @@ final class CodeScrollContainer: NSView {
         // The font or the document may have changed how much room a side keeps for itself.
         onDividerPlaced?(canvas.dividerRect?.minX)
         let size = canvas.documentSize(viewport: bounds.size)
-        // Wrapped lines never scroll sideways, so there is no scroller for it.
-        if scrollView.hasHorizontalScroller == canvas.wrapsLines { scrollView.hasHorizontalScroller = !canvas.wrapsLines }
         if spacer.frame.size != size {
             spacer.setFrameSize(size)
             // Shrinking the document can leave the clip view past the new end.
@@ -3465,6 +3558,13 @@ final class CodeScrollContainer: NSView {
     func setMode(_ mode: CodeCanvasView.Mode) {
         canvas.setMode(mode)
         updateDocumentSize()
+    }
+
+    /// Scrolls sideways to `x`, keeping the lines shown.
+    func scroll(toX x: CGFloat) {
+        animationTimer?.invalidate()
+        let origin = scrollView.contentView.bounds.origin
+        setOrigin(CGPoint(x: min(max(0, x), maxScrollX), y: origin.y))
     }
 
     func scrollBy(dx: CGFloat, dy: CGFloat) {

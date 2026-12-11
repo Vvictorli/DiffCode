@@ -252,24 +252,24 @@ private struct ViewerHeader: View {
                                isActive: mode == .source, size: 11.5) { viewer.setMarkdownMode(.source) }
                     IconButton(symbol: "rectangle.split.2x1.fill", help: L("Source and Rendered Side by Side", "源码与渲染并排"),
                                isActive: mode == .split, size: 12.5) { viewer.setMarkdownMode(.split) }
-                    IconButton(symbol: "doc.richtext", help: L("Rendered · edit as it reads (⇧⌘M switches)", "渲染视图 · 所见即所得地编辑（⇧⌘M 切换）"),
+                    IconButton(symbol: "doc.richtext", help: { let keys = store.shortcutLabel("view.markdown"); return keys.isEmpty ? L("Rendered · edit as it reads", "渲染视图 · 所见即所得地编辑") : L("Rendered · edit as it reads (\(keys) switches)", "渲染视图 · 所见即所得地编辑（\(keys) 切换）") }(),
                                isActive: mode == .rendered, size: 12.5) { viewer.setMarkdownMode(.rendered) }
-                    IconButton(symbol: "list.bullet.indent", help: L("Outline (⌘F12)", "大纲 (⌘F12)"), size: 12.5) { store.present(.outline) }
+                    IconButton(symbol: "list.bullet.indent", help: store.tip(L("Outline", "大纲"), "nav.outline"), size: 12.5) { store.present(.outline) }
                     Divider().frame(height: 14)
                 }
                 let showsCode = viewer.markdownMode != .rendered
                 if viewer.isTextDocument, viewer.document?.isPlainFile == false, shed < .buttons {
-                    IconButton(symbol: "arrow.up", help: L("Previous Difference (⇧F7)", "上一处差异 (⇧F7)")) { viewer.stepDifference(-1) }
-                    IconButton(symbol: "arrow.down", help: L("Next Difference (F7)", "下一处差异 (F7)")) { viewer.stepDifference(1) }
+                    IconButton(symbol: "arrow.up", help: store.tip(L("Previous Difference", "上一处差异"), "nav.prevDiff")) { viewer.stepDifference(-1) }
+                    IconButton(symbol: "arrow.down", help: store.tip(L("Next Difference", "下一处差异"), "nav.nextDiff")) { viewer.stepDifference(1) }
                     if shed < .toggles, showsCode {
                         Divider().frame(height: 14)
-                        IconButton(symbol: "rectangle.split.2x1", help: L("Side-by-Side (⌥⌘V)", "并排视图 (⌥⌘V)"), isActive: !store.settings.unified) {
+                        IconButton(symbol: "rectangle.split.2x1", help: store.tip(L("Side-by-Side", "并排视图"), "view.unified"), isActive: !store.settings.unified) {
                             if store.settings.unified { viewer.toggleUnified() }
                         }
-                        IconButton(symbol: "rectangle.grid.1x2", help: L("Unified (⌥⌘V)", "合并视图 (⌥⌘V)"), isActive: store.settings.unified) {
+                        IconButton(symbol: "rectangle.grid.1x2", help: store.tip(L("Unified", "合并视图"), "view.unified"), isActive: store.settings.unified) {
                             if !store.settings.unified { viewer.toggleUnified() }
                         }
-                        IconButton(symbol: "space", help: L("Ignore Whitespace (⌥⌘W)", "忽略空白差异 (⌥⌘W)"), isActive: store.settings.ignoreWhitespace) {
+                        IconButton(symbol: "space", help: store.tip(L("Ignore Whitespace", "忽略空白差异"), "view.whitespace"), isActive: store.settings.ignoreWhitespace) {
                             viewer.toggleWhitespace()
                         }
                     }
@@ -488,14 +488,16 @@ private struct ViewerEmptyState: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
+        // The keys as they are now, the user's own included (#74); one with none is left out.
+        let next = store.shortcutLabel("nav.nextDiff"), previous = store.shortcutLabel("nav.prevDiff")
         let hints: [(String, String)] = [
             (L("Search Everywhere", "随处搜索"), L("Double ⇧", "双击 ⇧")),
-            (L("Go to File", "查找文件"), "⇧⌘O"),
-            (L("Find in Files", "在文件中查找"), "⇧⌘F"),
-            (L("Recent Files", "最近的文件"), "⌘E"),
-            (L("Next / Previous Difference", "下一处 / 上一处差异"), "F7 / ⇧F7"),
-            (L("Git Log", "提交历史"), "⌘9"),
-        ]
+            (L("Go to File", "查找文件"), store.shortcutLabel("nav.file")),
+            (L("Find in Files", "在文件中查找"), store.shortcutLabel("nav.findInPath")),
+            (L("Recent Files", "最近的文件"), store.shortcutLabel("nav.recent")),
+            (L("Next / Previous Difference", "下一处 / 上一处差异"), next.isEmpty || previous.isEmpty ? "" : "\(next) / \(previous)"),
+            (L("Git Log", "提交历史"), store.shortcutLabel("view.log")),
+        ].filter { !$0.1.isEmpty }
         let clean = project.hasLoaded && project.changes.isEmpty && project.tab == .changes
         // A tall terminal can leave little room: the shortcuts go first, then the "clean" badge.
         ViewThatFits(in: .vertical) {

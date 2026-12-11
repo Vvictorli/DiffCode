@@ -97,7 +97,15 @@ struct DialogView: View {
                     .onAppear {
                         text = input.text
                         // After the dialog's own key catcher has taken the keyboard.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focusedField = .first }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                            focusedField = .first
+                            if let range = input.selection {
+                                // Once the field editor has the text: part of it picked, as a rename picks the name.
+                                DispatchQueue.main.async {
+                                    (NSApp.keyWindow?.firstResponder as? NSTextView)?.setSelectedRange(range)
+                                }
+                            }
+                        }
                     }
             }
 

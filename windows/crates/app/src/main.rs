@@ -50,6 +50,8 @@ mod mac;
 mod win;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod linux_update;
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -59,6 +61,10 @@ fn main() {
     use diffcode_ui::ui::{Ui, UiState};
 
     let args: Vec<String> = std::env::args().collect();
+    // ssh's ProxyCommand for the network proxy (#66), as the Linux app is.
+    if let Some(code) = diffcode_ui::core::proxy::relay_main(&args) {
+        std::process::exit(code);
+    }
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let dark = args.iter().any(|a| a == "--dark");
     let size = Size::new(1100.0, 700.0);
@@ -118,7 +124,7 @@ fn main() {
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
     eprintln!("       DiffCode --math out.png [--dark]");
     eprintln!("       DiffCode --mermaid out.png [--file diagram.mmd] [--only name-prefix] [--width points] [--dark]");
-    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|failure|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--altclick x,y] [--ctrlclick x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
+    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|failure|log|search|goto|terminal|terminals|terminal-tabs] [--type text] [--key name] [--mouse x,y] [--click x,y] [--altclick x,y] [--ctrlclick x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
     eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--fold context] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--click x,y] [--mouse x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
 }
 
@@ -695,9 +701,11 @@ fn render_app(args: &[String], out: &str, dark: bool) {
             self.0 = Some(text.to_string());
         }
     }
-    /// The clipboard, the reply a fake GitHub gives to the update check (`--update-json <file>`), and what the
-    /// file dialogs answer (`--pick-file <file>`, `--save-file <file>`).
-    struct Harness(Clip, Option<String>, Option<PathBuf>, Option<PathBuf>);
+    /// The clipboard, the reply a fake GitHub gives to the update check (`--update-json <file>`), what the
+    /// file dialogs answer (`--pick-file <file>`, `--save-file <file>`), and the update's package (`--update-package
+    /// <file>`: downloaded slowly, checked against its own checksum, "installed" as on Windows by an installer that
+    /// prints its arguments once the harness ends; HARNESS_UPDATE_FAIL=1 makes installing fail).
+    struct Harness(Clip, Option<String>, Option<PathBuf>, Option<PathBuf>, Option<PathBuf>);
     impl Platform for Harness {
         fn clipboard(&mut self) -> &mut dyn Clipboard {
             &mut self.0
@@ -734,9 +742,50 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         fn caption_buttons(&self) -> bool {
             true
         }
+        /// Pictures on the web (authors' pictures, #82) through curl, only when a test asks with DIFFCODE_HARNESS_WEB.
+        fn http_bytes(&self) -> Option<diffcode_ui::platform::HttpBytes> {
+            std::env::var_os("DIFFCODE_HARNESS_WEB")?;
+            Some(std::sync::Arc::new(|url: &str| {
+                let out = std::process::Command::new("curl").args(["-sfL", "--max-time", "15", url]).output().map_err(|e| e.to_string())?;
+                if out.status.success() {
+                    Ok(out.stdout)
+                } else {
+                    Err(format!("curl failed: {}", out.status))
+                }
+            }))
+        }
         fn http_get(&self) -> Option<diffcode_ui::platform::HttpGet> {
             let json = self.1.clone()?;
-            Some(std::sync::Arc::new(move |_: &str| Ok(json.clone())))
+            let package = self.4.clone();
+            Some(std::sync::Arc::new(move |url: &str| match &package {
+                Some(p) if url.ends_with(".txt") => {
+                    let hash = diffcode_ui::core::util::sha256_file(p).map_err(|e| e.to_string())?;
+                    Ok(format!("{hash}  DiffCode-Setup-x64.exe\n"))
+                }
+                _ => Ok(json.clone()),
+            }))
+        }
+        fn http_download(&self) -> Option<diffcode_ui::platform::HttpDownload> {
+            let package = self.4.clone()?;
+            Some(std::sync::Arc::new(move |url: &str, path: &Path, progress: &dyn Fn(u64, Option<u64>)| {
+                eprintln!("download {url}");
+                let data = std::fs::read(&package).map_err(|e| e.to_string())?;
+                let total = data.len() as u64;
+                for i in 1..=10u64 {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    progress(total * i / 10, Some(total));
+                }
+                std::fs::write(path, data).map_err(|e| e.to_string())
+            }))
+        }
+        fn update_installer(&self) -> Option<diffcode_ui::platform::UpdateInstall> {
+            self.4.as_ref()?;
+            Some(std::sync::Arc::new(|setup: &Path| {
+                if std::env::var_os("HARNESS_UPDATE_FAIL").is_some() {
+                    return Err("there is no room on the disk".into());
+                }
+                Ok(Some((PathBuf::from("/bin/echo"), vec!["installer".into(), setup.display().to_string(), "/SILENT".into()])))
+            }))
         }
         fn app_icon(&self, pixels: u32) -> Option<std::sync::Arc<Vec<u8>>> {
             let ico = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/res/DiffCode.ico")).ok()?;
@@ -782,6 +831,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         flag("--update-json").and_then(|p| std::fs::read_to_string(p).ok()),
         flag("--pick-file").map(PathBuf::from),
         flag("--save-file").map(PathBuf::from),
+        flag("--update-package").map(PathBuf::from),
     );
 
     let mut run = |app: &mut App, st: &mut UiState, event: Option<Event>, write: bool| {
@@ -845,6 +895,20 @@ fn render_app(args: &[String], out: &str, dark: bool) {
             app.toggle_terminal();
             app.open_terminal_in_current_project();
         }
+        // A tab in every project and one in the home folder, the first project current: the list shows them all.
+        Some("terminal-tabs") => {
+            let projects: Vec<_> = app.projects.iter().map(|p| p.id).collect();
+            for id in &projects {
+                app.open_terminal(*id, None);
+            }
+            app.open_terminal_home();
+            if let Some(first) = projects.first() {
+                app.select(*first);
+                if let Some(id) = app.shown_terminal() {
+                    app.focus_terminal_session(id);
+                }
+            }
+        }
         Some("dialog") => {
             let changes: Vec<_> = app.current_project().map(|p| p.status.changes.clone()).unwrap_or_default();
             let request = diffcode_ui::app::dialog::DialogRequest::new(
@@ -869,7 +933,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     // or put the keyboard where the keys go next; `--wait ms` lets work in the background (a fetch) finish.
     let steps: Vec<(String, String)> = args
         .windows(2)
-        .filter(|w| matches!(w[0].as_str(), "--type" | "--key" | "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" | "--drag" | "--wheel" | "--wheel-hold" | "--wait"))
+        .filter(|w| matches!(w[0].as_str(), "--type" | "--key" | "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" | "--drag" | "--drag-hold" | "--wheel" | "--wheel-hold" | "--wait"))
         .map(|w| (w[0].clone(), w[1].clone()))
         .collect();
     for (kind, value) in steps {
@@ -879,7 +943,12 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                 settle(&mut app, &mut st, &mut run, 1200);
             }
             "--key" => {
-                // A key by name, after the modifiers held with it: `ctrl-shift-m`, `shift-end`, `ctrl-b`.
+                // A key by name, after the modifiers held with it: `ctrl-shift-m`, `shift-end`, `ctrl-b`; `:ms` after it
+                // settles that long instead, to catch a move half way.
+                let (value, wait) = match value.rsplit_once(':') {
+                    Some((key, ms)) if !key.is_empty() && ms.parse::<u64>().is_ok() => (key.to_string(), ms.parse::<u64>().unwrap()),
+                    _ => (value.clone(), 400),
+                };
                 let mut mods = Modifiers::NONE;
                 let mut name = value.as_str();
                 loop {
@@ -913,7 +982,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                     },
                 };
                 run(&mut app, &mut st, Some(Event::Key { key, mods, repeat: false }), false);
-                settle(&mut app, &mut st, &mut run, 400);
+                settle(&mut app, &mut st, &mut run, wait);
             }
             "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" => {
                 let Some(pos) = point(value) else { continue };
@@ -932,7 +1001,8 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                 }
                 settle(&mut app, &mut st, &mut run, if kind == "--dclick" { 600 } else if kind == "--rclick" { 300 } else { 800 });
             }
-            "--drag" => {
+            // `--drag-hold a:b`: the same without letting go, to see what a drag shows on its way.
+            "--drag" | "--drag-hold" => {
                 let Some((a, b)) = value.split_once(':') else { continue };
                 let (Some(a), Some(b)) = (point(a.to_string()), point(b.to_string())) else { continue };
                 run(&mut app, &mut st, Some(Event::MouseMove(a)), false);
@@ -941,7 +1011,9 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                     let f = i as f32 / 8.0;
                     run(&mut app, &mut st, Some(Event::MouseMove(Point::new(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f))), false);
                 }
-                run(&mut app, &mut st, Some(Event::MouseUp { pos: b, button: MouseButton::Left, mods: Modifiers::NONE }), false);
+                if kind == "--drag" {
+                    run(&mut app, &mut st, Some(Event::MouseUp { pos: b, button: MouseButton::Left, mods: Modifiers::NONE }), false);
+                }
                 settle(&mut app, &mut st, &mut run, 300);
             }
             // `--wheel x,y:dy`: the wheel turned over x,y, by dy points (positive scrolls down).
@@ -982,6 +1054,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     if let Some(text) = &platform.0 .0 {
         eprintln!("clipboard: {text}");
     }
+    diffcode_ui::app::update::run_after_exit();
 }
 
 #[cfg(windows)]
@@ -1011,7 +1084,7 @@ fn main() {
         .collect();
     let launch = launch::decide(&args[1..], cwd.as_deref(), env_path("USERPROFILE").as_deref(), &inside);
     let (mut single, mut handed) = (None, None);
-    let _instance = match launch {
+    let instance = match launch {
         Launch::Single(repository) => {
             let Some(instance) = win::single_window(repository.key(), relaunch) else { return };
             single = Some(repository);
@@ -1039,6 +1112,9 @@ fn main() {
         app.open_folders(vec![folder]);
     }
     win::run(Box::new(app));
+    // An update's installer runs now that the window has gone, once the locks it looks for are let go (#67).
+    drop(instance);
+    diffcode_ui::app::update::run_after_exit();
 }
 
 #[cfg(target_os = "linux")]
@@ -1050,6 +1126,10 @@ fn main() {
     use linux::instance::{Instance, Message};
 
     let args: Vec<String> = std::env::args().collect();
+    // ssh's ProxyCommand for SSH remotes through the network proxy (#66): before anything else starts.
+    if let Some(code) = diffcode_ui::core::proxy::relay_main(&args) {
+        std::process::exit(code);
+    }
     if args.iter().any(|a| a == "--version") {
         println!("DiffCode {}", env!("CARGO_PKG_VERSION"));
         return;

@@ -1,5 +1,5 @@
 ﻿; The Windows installer, built with Inno Setup 6 by .github/workflows/windows.yml:
-;   ISCC /DAppVersion=0.19.0 /DAppBuild=55 windows\installer\DiffCode.iss
+;   ISCC /DAppVersion=0.32.1 /DAppBuild=77 windows\installer\DiffCode.iss
 ; after, in windows\, `cargo build -p diffcode --release` and `python installer\notices.py target\THIRD-PARTY-NOTICES.txt`.
 ;
 ; It installs for the current user (no administrator prompt) into %LOCALAPPDATA%\Programs\DiffCode, with a Start
@@ -42,8 +42,9 @@ MinVersion=10.0.17763
 ; The locks DiffCode holds while it runs: every window's (Local\DiffCode.Running), and the main window's, all
 ; that versions before 0.7.6 held (Local\DiffCode.Instance).
 AppMutex=DiffCode.Instance,DiffCode.Running
-; PATH changed: Explorer, and the terminals started from now on, see it.
-ChangesEnvironment=yes
+; PATH changed: Explorer, and the terminals started from now on, see it. Only when this run adds to it: telling every
+; window waits on each one slow to answer, half a minute on a busy desktop, which an update would spend for nothing.
+ChangesEnvironment=PathAdded
 CloseApplications=yes
 RestartApplications=no
 SetupIconFile=..\crates\app\res\DiffCode.ico
@@ -111,8 +112,20 @@ Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environmen
 
 [Run]
 Filename: "{app}\DiffCode.exe"; Description: "{cm:LaunchProgram,DiffCode}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+; DiffCode updating itself runs Setup quietly with /RELAUNCH=1 once it has closed, and comes back afterwards (#67);
+; as the user who started it, not as administrator.
+Filename: "{app}\DiffCode.exe"; WorkingDir: "{app}"; Flags: nowait postinstall skipifnotsilent runasoriginaluser; Check: RelaunchAfterUpdate
 
 [Code]
+var
+  PathWasMissing: Boolean;
+
+{ Setup was started by DiffCode updating itself, which asks to be opened again at the end. }
+function RelaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
 { The PATH this installation adds to: the user's, or everyone's when installed for everyone. }
 function EnvironmentRoot: Integer;
 begin
@@ -181,8 +194,16 @@ begin
   end;
 end;
 
+{ Whether this run adds DiffCode to PATH (ChangesEnvironment), as found before anything was installed. }
+function PathAdded: Boolean;
+begin
+  Result := PathWasMissing;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+    PathWasMissing := WizardIsTaskSelected('addtopath') and NeedsAddPath(ExpandConstant('{app}'));
   if CurStep = ssPostInstall then
     StartInNoFolder(ExpandConstant('{autodesktop}\DiffCode.lnk'));
 end;

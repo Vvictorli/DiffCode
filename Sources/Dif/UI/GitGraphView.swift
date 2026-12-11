@@ -6,9 +6,9 @@ struct GitGraphLayer: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let anchor = store.gitGraphAnchor ?? CGPoint(x: store.sidebarVisible ? 12 : 78, y: store.titlebarHeight + 4)
+            let anchor = store.gitGraphAnchor ?? CGPoint(x: store.sidebarVisible ? 12 : 78, y: store.tabsHeight + store.titlebarHeight + 4)
             let frame = Self.frame(in: proxy.size, anchor: anchor, maximized: store.settings.gitGraphMaximized,
-                                   titlebar: store.titlebarHeight)
+                                   titlebar: store.tabsHeight + store.titlebarHeight, details: store.settings.gitGraphDetails)
             ZStack(alignment: .topLeading) {
                 Color.black.opacity(0.06)
                     .contentShape(Rectangle())
@@ -21,14 +21,17 @@ struct GitGraphLayer: View {
         }
     }
 
-    /// Where the dropdown sits in a `window` this big: under the branch that opened it (`anchor`), at most 940 × 580;
-    /// maximized, over the whole window below the title bar (`titlebar` tall), with a margin.
-    static func frame(in window: CGSize, anchor: CGPoint, maximized: Bool, titlebar: CGFloat) -> CGRect {
+    /// Where the dropdown sits in a `window` this big: under the branch that opened it (`anchor`), at most 940 × 580,
+    /// and wider by the commit details when they show (`details`, #77); maximized, over the whole window below the
+    /// title bar (`titlebar` tall), with a margin.
+    static func frame(in window: CGSize, anchor: CGPoint, maximized: Bool, titlebar: CGFloat, details: Bool = false) -> CGRect {
         if maximized {
             let top = titlebar + 4
             return CGRect(x: 8, y: top, width: max(0, window.width - 16), height: max(0, window.height - top - 8))
         }
-        let width = min(UI.s(940), window.width - 16)
+        // The usual width of the details, whatever they are dragged to: a drag moves the line, not the dropdown's edge.
+        let extra = details ? CGFloat(GitGraphDropdown.usualDetails) + 1 : 0
+        let width = min(UI.s(940) + extra, window.width - 16)
         let top = min(anchor.y, window.height * 0.4)
         let height = min(UI.s(580), window.height - top - 12)
         let left = min(max(8, anchor.x), window.width - width - 8)
@@ -43,7 +46,10 @@ struct GitGraphDropdown: View {
 
     var body: some View {
         let model = store.gitGraph
-        let branches = Self.branchesWidth(chosen: store.settings.gitGraphBranchesWidth, panel: width)
+        let details = Self.detailsWidth(shown: store.settings.gitGraphDetails, chosen: store.settings.gitGraphDetailsWidth, panel: width)
+        // What the branches and the commits share.
+        let rest = width - (details.map { CGFloat($0) + 1 } ?? 0)
+        let branches = Self.branchesWidth(chosen: store.settings.gitGraphBranchesWidth, panel: rest)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 BranchList(model: model)
@@ -51,13 +57,28 @@ struct GitGraphDropdown: View {
                 // Dragged, the list shows more of long branch names. The width is kept; a double-click puts back the
                 // usual one.
                 ResizeHandle(width: Binding(get: { branches }, set: { store.settings.gitGraphBranchesWidth = $0 }),
-                             range: Self.leastBranches...Self.mostBranches(panel: width),
+                             range: Self.leastBranches...Self.mostBranches(panel: rest),
                              onEnd: { store.settings.save() }, color: .difHairline,
                              onDoubleClick: {
                                  store.settings.gitGraphBranchesWidth = nil
                                  store.settings.save()
                              })
-                CommitGraphList(model: model, width: max(0, width - 1 - CGFloat(branches)))
+                VStack(spacing: 0) {
+                    GraphSearchRow(model: model)
+                    CommitGraphList(model: model, width: max(0, rest - 1 - CGFloat(branches)))
+                }
+                if let details {
+                    // The details are on the right, so a drag to the left widens them.
+                    ResizeHandle(width: Binding(get: { -details }, set: { store.settings.gitGraphDetailsWidth = -$0 }),
+                                 range: -Self.mostDetails(panel: width)...(-Self.leastDetails),
+                                 onEnd: { store.settings.save() }, color: .difHairline,
+                                 onDoubleClick: {
+                                     store.settings.gitGraphDetailsWidth = nil
+                                     store.settings.save()
+                                 })
+                    CommitDetailsPane(model: model)
+                        .frame(width: details)
+                }
             }
             Rectangle().fill(Color.difHairline).frame(height: 1)
             HStack(spacing: 14) {
@@ -107,6 +128,24 @@ struct GitGraphDropdown: View {
         min(max(chosen ?? usualBranches, leastBranches), mostBranches(panel: panel))
     }
 
+    /// The commit details' width (#77): the least they are dragged to, and what they have until they are.
+    static var leastDetails: Double { Double(UI.s(220)) }
+    static var usualDetails: Double { Double(UI.s(300)) }
+    /// The least the commits keep beside the details.
+    private static var leastCommits: Double { Double(UI.s(400)) }
+
+    /// The most the details may take of a dropdown `panel` wide: what leaves the branches and the commits their least.
+    static func mostDetails(panel: CGFloat) -> Double {
+        max(Double(panel) - 2 - leastBranches - leastCommits, leastDetails)
+    }
+
+    /// How wide the details are in a dropdown `panel` wide: nil when they are hidden (`shown` off) or there is no room
+    /// for them; otherwise as dragged (`chosen`), or the usual width, within what the panel allows.
+    static func detailsWidth(shown: Bool, chosen: Double?, panel: CGFloat) -> Double? {
+        guard shown, Double(panel) - 2 - leastBranches - leastCommits >= leastDetails else { return nil }
+        return min(max(chosen ?? usualDetails, leastDetails), mostDetails(panel: panel))
+    }
+
     private func hint(_ keys: String, _ text: String) -> some View {
         HStack(spacing: 4) {
             KeyCaps(shortcut: keys, size: 10)
@@ -115,6 +154,17 @@ struct GitGraphDropdown: View {
     }
 
     private func summary(_ model: GitGraphModel) -> String {
+        if model.isFiltering {
+            // What the search found (#78): among how many, and whose.
+            var parts = [model.scopeTitle]
+            if let author = model.author { parts.append(author.label) }
+            parts.append(model.isCapped ? L("first \(model.rows.count) matches", "前 \(model.rows.count) 个匹配")
+                                        : L("\(model.rows.count) matches", "\(model.rows.count) 个匹配"))
+            if model.searchedPart {
+                parts.append(L("in the latest \(GitGraphModel.searchLimit) commits", "在最近 \(GitGraphModel.searchLimit) 个提交中"))
+            }
+            return parts.joined(separator: " · ")
+        }
         if model.isCapped {
             return L("\(model.scopeTitle) · latest \(model.rows.count) commits · older ones in the Log",
                      "\(model.scopeTitle) · 最近 \(model.rows.count) 个提交 · 更早的在「历史」里")
@@ -144,7 +194,7 @@ private struct RemoteButtons: View {
                 FooterButton(symbol: "arrow.down", title: project.status.behind > 0 ? L("Pull \(project.status.behind)", "拉取 \(project.status.behind)") : L("Pull", "拉取"),
                              help: L("Update the branch from its upstream", "从上游更新当前分支")) { store.pull(in: project) }
                 FooterButton(symbol: "arrow.up", title: project.status.ahead > 0 ? L("Push \(project.status.ahead)", "推送 \(project.status.ahead)") : L("Push", "推送"),
-                             help: L("Push the branch (⇧⌘K)", "推送当前分支 (⇧⌘K)")) {
+                             help: store.tip(L("Push the branch", "推送当前分支"), "git.push")) {
                     store.dismissPopup(restoreFocus: false)
                     store.push(in: project)
                 }
@@ -190,6 +240,8 @@ private struct BranchList: View {
             KeyboardList(rows: rows, selection: Binding(get: { model.selectedBranchID }, set: { id in
                              if let row = rows.first(where: { $0.id == id }) { model.pick(row) }
                          }),
+                         // ⌘-click picks several branches, which the graph then shows together (#73).
+                         multiSelection: Binding(get: { model.selectedBranchIDs }, set: { model.pick(rows: $0, in: rows) }),
                          focusToken: model.branchFocusToken, name: "branches", rowHeight: 26,
                          onKey: { event, _ in
                              switch event.keyCode {
@@ -204,7 +256,7 @@ private struct BranchList: View {
                          onDoubleClick: { row in if case .ref(let ref) = row.kind { model.checkout(ref) } },
                          canSelect: { $0.isSelectable },
                          menu: { row in model.branchMenu(for: row) }) { row, _, _ in
-                BranchRowView(row: row)
+                BranchRowView(row: row, neverPushed: model.isNeverPushed(row))
             }
         }
     }
@@ -212,6 +264,8 @@ private struct BranchList: View {
 
 private struct BranchRowView: View {
     var row: GitGraphModel.BranchRow
+    /// A local branch with no upstream whose commits no remote has (#82).
+    var neverPushed = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -252,6 +306,7 @@ private struct BranchRowView: View {
                 if ref.upstreamGone {
                     Image(systemName: "cloud.slash").font(.ui(size: 10)).foregroundStyle(Color.difText3)
                 }
+                if neverPushed { UnpushedMark() }
             }
         }
         .padding(.horizontal, 12)
@@ -273,7 +328,147 @@ private struct BranchRowView: View {
         if let upstream = ref.upstream {
             lines.append(ref.upstreamGone ? L("Upstream \(upstream) is gone", "上游 \(upstream) 已不存在") : L("Tracking \(upstream)", "跟踪 \(upstream)"))
         }
+        if neverPushed { lines.append(L("Not pushed: no remote has it yet", "未推送：还没有推送到任何远程")) }
         return lines.joined(separator: "\n")
+    }
+}
+
+// MARK: - Search (#78)
+
+/// Over the commits: the search box, the author menu, and the button that shows or hides the commit details (#77).
+private struct GraphSearchRow: View {
+    let model: GitGraphModel
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        HStack(spacing: 4) {
+            FilterField(text: Binding(get: { model.query }, set: { model.search($0) }),
+                        placeholder: L("Search message, author or hash", "搜索提交信息、作者或哈希"), trailingPadding: 0)
+            IconButton(symbol: model.author == nil ? "person" : "person.fill", help: L("Filter by author", "按作者筛选"),
+                       isActive: model.author != nil, size: 11.5) {
+                Task { @MainActor in
+                    await model.loadAuthors()
+                    popUpAtPointer(LogAuthorMenu.menu(authors: model.authors, me: model.me, picked: model.author) { model.filter(by: $0) })
+                }
+            }
+            .padding(.top, 6)
+            let shown = store.settings.gitGraphDetails
+            IconButton(symbol: "sidebar.right", help: shown ? L("Hide commit details", "隐藏提交详情") : L("Show commit details", "显示提交详情"),
+                       isActive: shown, size: 11.5) {
+                store.settings.gitGraphDetails.toggle()
+                store.settings.save()
+            }
+            .padding(.top, 6)
+            .padding(.trailing, 8)
+        }
+    }
+}
+
+// MARK: - Details (#77)
+
+/// On the right of the commits: the selected commit's whole message, who wrote it and when, its hash, and the files
+/// it changed. A click on a file shows its diff in the Log.
+private struct CommitDetailsPane: View {
+    let model: GitGraphModel
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let commit = model.selectedCommitID.flatMap { id in model.rows.first { $0.id == id }?.commit }
+        Group {
+            if let commit {
+                let details = model.details?.hash == commit.hash ? model.details : nil
+                GeometryReader { proxy in
+                    VStack(spacing: 0) {
+                        let info = info(commit, message: details?.message ?? commit.subject)
+                        ViewThatFits(in: .vertical) {
+                            info
+                            ScrollView { info }
+                        }
+                        // As tall as it needs, up to a little over half: the files have the rest.
+                        .frame(maxHeight: proxy.size.height * 0.55)
+                        .fixedSize(horizontal: false, vertical: true)
+                        Rectangle().fill(Color.difHairline).frame(height: 1)
+                        files(commit, details: details)
+                    }
+                }
+            } else {
+                EmptyListState(symbol: "text.alignleft", title: L("No commit selected", "未选中提交"), detail: "")
+            }
+        }
+        .onAppear { model.loadDetails() }
+        .onChange(of: model.selectedCommitID) { model.loadDetails() }
+    }
+
+    private func info(_ commit: Commit, message: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(message)
+                .font(.ui(size: 12.5))
+                .foregroundStyle(Color.difText)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    if model.avatars != .off {
+                        AuthorAvatar(name: commit.author, email: commit.email, github: model.avatars == .github && model.onGitHub, size: 16)
+                    }
+                    Text(commit.email.isEmpty ? commit.author : "\(commit.author) <\(commit.email)>")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                Text(commit.date.formatted(date: .abbreviated, time: .shortened))
+                HStack(spacing: 4) {
+                    Text(String(commit.hash.prefix(12))).font(.code(11)).textSelection(.enabled)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(commit.hash, forType: .string)
+                        store.showToast(L("Copied \(commit.shortHash)", "已复制 \(commit.shortHash)"))
+                    } label: {
+                        Image(systemName: "doc.on.doc").font(.ui(size: 9.5))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("Copy full hash", "复制完整哈希"))
+                }
+                if commit.isMerge {
+                    Text(L("Merge of \(commit.parents.map { String($0.prefix(7)) }.joined(separator: ", "))",
+                           "合并自 \(commit.parents.map { String($0.prefix(7)) }.joined(separator: "、"))"))
+                }
+                CommitBranchesLine(branches: model.details?.hash == commit.hash ? model.details?.branches : nil,
+                                   unpushed: model.unpushed.contains(commit.hash))
+            }
+            .font(.ui(size: 11))
+            .foregroundStyle(Color.difText3)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private func files(_ commit: Commit, details: GitGraphModel.Details?) -> some View {
+        HStack(spacing: 6) {
+            Text(L("Changed files", "改动的文件"))
+                .font(.ui(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color.difText3)
+            if let details { Text("\(details.files.count)").font(.ui(size: 10.5)).foregroundStyle(Color.difText3) }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: UI.s(26))
+        if let details {
+            let rows = ChangeTree.rows(changes: details.files, flat: true, collapsed: [], filter: "", splitUnversioned: false)
+            KeyboardList(rows: rows,
+                         selection: Binding(get: { nil }, set: { id in
+                             guard let file = rows.first(where: { $0.id == id })?.file else { return }
+                             store.showCommitInLog(commit.hash, file: file)
+                         }),
+                         focusToken: 4_000_000, name: "graphfiles") { row, _, _ in
+                ChangeRowView(row: row, showDirectory: true) {}
+                    .help(L("Show the diff in the Log", "在「历史」中查看差异"))
+            }
+        } else {
+            ProgressView().controlSize(.small).scaleEffect(0.6).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }
 
@@ -289,6 +484,12 @@ private struct CommitGraphList: View {
         if model.rows.isEmpty {
             if model.isLoading {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.isFiltering, model.errorText == nil {
+                EmptyListState(symbol: "magnifyingglass", title: L("No matching commits", "没有匹配的提交"),
+                               detail: model.searchedPart
+                                   ? L("Only the latest \(GitGraphModel.searchLimit) commits were searched; search older ones in the Log.",
+                                       "只搜索了最近 \(GitGraphModel.searchLimit) 个提交，更早的请在「历史」里搜索。")
+                                   : "")
             } else {
                 EmptyListState(symbol: "point.3.connected.trianglepath.dotted",
                                title: model.errorText == nil ? L("No commits yet", "还没有提交") : L("Could not read the history", "无法读取提交历史"),
@@ -342,19 +543,27 @@ private struct GraphRowView: View {
         let commit = row.commit
         HStack(spacing: 8) {
             Color.clear.frame(width: GraphLanes.width(lanes: lanes)) // the lanes are drawn by the overlay
-            LabelsAndSubject(spacing: 8) {
-                if !commit.refs.isEmpty { RefLabels(refs: commit.refs, spacing: 8) }
-                Text(commit.subject)
-                    .font(.ui(size: 12.5))
-                    .foregroundStyle(Color.difText)
-                    .lineLimit(1)
+            HStack(spacing: 6) {
+                LabelsAndSubject(spacing: 8) {
+                    if !commit.refs.isEmpty { RefLabels(refs: commit.refs, spacing: 8) }
+                    Text(commit.subject)
+                        .font(.ui(size: 12.5))
+                        .foregroundStyle(Color.difText)
+                        .lineLimit(1)
+                }
+                if model.unpushed.contains(commit.hash) { UnpushedMark() }
             }
             .padding(.trailing, 16) // with the spacing, 24 points to the author
-            Text(commit.author)
-                .font(.ui(size: 11.5))
-                .foregroundStyle(Color.difText3)
-                .lineLimit(1)
-                .frame(width: UI.s(104), alignment: .leading)
+            HStack(spacing: 5) {
+                if model.avatars != .off {
+                    AuthorAvatar(name: commit.author, email: commit.email, github: model.avatars == .github && model.onGitHub, size: 14)
+                }
+                Text(commit.author)
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .lineLimit(1)
+            }
+            .frame(width: UI.s(model.avatars == .off ? 104 : 120), alignment: .leading)
             Text(Self.relative.localizedString(for: commit.date, relativeTo: Date()))
                 .font(.ui(size: 11.5))
                 .foregroundStyle(Color.difText3)
@@ -378,7 +587,8 @@ private struct GraphRowView: View {
                 }
             }
         }
-        .help("\(commit.subject)\n\(commit.author) · \(commit.date.formatted(date: .abbreviated, time: .shortened)) · \(commit.shortHash)")
+        // The whole message, who and when, on a card (#55).
+        .onHover { CommitHoverCard.shared.hover(commit, in: model.repositoryURL, inside: $0, avatars: model.avatars, onGitHub: model.onGitHub) }
     }
 }
 

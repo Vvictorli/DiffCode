@@ -15,6 +15,24 @@ final class Settings {
     static let commitBoxRange: ClosedRange<Double> = 96...640
     static let foldContextRange: ClosedRange<Int> = 0...20
 
+    /// What stands for a commit's author in the Log and the Git graph (#82).
+    enum AuthorAvatars: String, CaseIterable {
+        /// Their name alone.
+        case off
+        /// A letter in a circle, coloured by the name.
+        case letters
+        /// GitHub's picture for the commit email, for a repository on github.com; else the letter.
+        case github
+
+        var title: String {
+            switch self {
+            case .off: return L("Off", "不显示")
+            case .letters: return L("Initials", "首字母")
+            case .github: return L("GitHub", "GitHub 头像")
+            }
+        }
+    }
+
     enum Appearance: String, CaseIterable {
         case system, light, dark
 
@@ -148,6 +166,10 @@ final class Settings {
     var logDetailsWidth: Double
     /// How tall the projects may grow above the file tree, as the user dragged it; nil is automatic.
     var projectsHeight: Double?
+    /// The projects as a row of tabs along the top of the window rather than the list in the sidebar (#64).
+    var projectTabs: Bool
+    /// What stands for a commit's author in the Log and the Git graph (#82).
+    var authorAvatars: AuthorAvatars
     /// How tall the selected commit's details are under the Log's commits, as the user dragged them; nil is the
     /// usual height.
     var logDetailsHeight: Double?
@@ -158,6 +180,10 @@ final class Settings {
     var gitGraphMaximized: Bool
     /// How wide the Git graph's branch list is, as the user dragged it; nil is the usual width.
     var gitGraphBranchesWidth: Double?
+    /// The Git graph shows the selected commit's message and files on its right (#77).
+    var gitGraphDetails: Bool
+    /// How wide those details are, as the user dragged them; nil is the usual width.
+    var gitGraphDetailsWidth: Double?
     /// How much of the side-by-side diff the left side takes, as the user dragged the line between them; nil is half.
     var diffSplit: Double?
     /// Keep the file tree's selection on whatever file the viewer is showing.
@@ -167,6 +193,8 @@ final class Settings {
     /// The Changes list is git's index, staged and unstaged, and Commit commits what is staged (#35); off, ticks
     /// pick what to commit and the index is left alone.
     var useStagingArea: Bool
+    /// Commit and Push shows the push dialog before pushing (#62); off, it pushes to the upstream at once.
+    var confirmCommitPush: Bool
     /// The code view's scroll bar drawn wide and strong, as VS Code draws it, so it is easy to find and to grab.
     var prominentScrollbars: Bool
     /// The editor F4 opens the file in, at the line; nil until one is chosen.
@@ -176,9 +204,14 @@ final class Settings {
     var aiCommand: String?
     /// API-based AI commit message configuration (provider, endpoint, API key, model, language, style).
     var aiCommit: AICommitConfig
+    /// The proxy git uses for remotes over HTTPS and SSH, such as http://127.0.0.1:7890 (#66); nil: git's own settings.
+    var networkProxy: String?
     /// How often, in minutes, the remotes of every project are fetched while a window shows (#51); 0 never.
     var autoFetchMinutes: Int
     static let autoFetchChoices = [0, 5, 10, 30, 60]
+    /// The user's own shortcuts (#74): a command and its keys as the keymap writes them ("⌥⌘J"), empty for none. Those
+    /// not here are the defaults.
+    var shortcuts: [String: String] = [:]
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -227,14 +260,19 @@ final class Settings {
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
         showIgnoredFiles = defaults.bool(forKey: "showIgnoredFiles")
         useStagingArea = defaults.bool(forKey: "useStagingArea")
+        confirmCommitPush = defaults.object(forKey: "confirmCommitPush") as? Bool ?? true
         prominentScrollbars = defaults.bool(forKey: "prominentScrollbars")
         let autoFetch = defaults.object(forKey: "autoFetchMinutes") as? Int ?? 10
         autoFetchMinutes = Self.autoFetchChoices.contains(autoFetch) ? autoFetch : 10
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
+        projectTabs = defaults.bool(forKey: "projectTabs")
+        authorAvatars = AuthorAvatars(rawValue: defaults.string(forKey: "authorAvatars") ?? "") ?? .github
         logDetailsHeight = (defaults.object(forKey: "logDetailsHeight") as? Double).map { max(0, $0) }
         logMessageHeight = (defaults.object(forKey: "logMessageHeight") as? Double).map { max(0, $0) }
         gitGraphMaximized = defaults.bool(forKey: "gitGraphMaximized")
         gitGraphBranchesWidth = (defaults.object(forKey: "gitGraphBranchesWidth") as? Double).map { max(0, $0) }
+        gitGraphDetails = defaults.object(forKey: "gitGraphDetails") as? Bool ?? true
+        gitGraphDetailsWidth = (defaults.object(forKey: "gitGraphDetailsWidth") as? Double).map { max(0, $0) }
         diffSplit = (defaults.object(forKey: "diffSplit") as? Double).map { min(0.95, max(0.05, $0)) }
         if let command = defaults.string(forKey: "editorCommand"), !command.isEmpty {
             editor = ExternalEditor(name: defaults.string(forKey: "editorName") ?? "", command: command)
@@ -246,6 +284,8 @@ final class Settings {
         } else {
             aiCommit = AICommitConfig()
         }
+        networkProxy = defaults.string(forKey: "networkProxy").flatMap { $0.isEmpty ? nil : $0 }
+        shortcuts = defaults.dictionary(forKey: "shortcuts") as? [String: String] ?? [:]
     }
 
     func save() {
@@ -274,6 +314,7 @@ final class Settings {
         defaults.set(sidebarHeight, forKey: "sidebarHeight")
         defaults.set(columnWidth, forKey: "columnWidth")
         defaults.set(layout.rawValue, forKey: "layout")
+        defaults.set(shortcuts, forKey: "shortcuts")
         // The keys before the floor plans, see init.
         defaults.removeObject(forKey: "terminalPlacement")
         defaults.removeObject(forKey: "terminalUnderDiff")
@@ -287,13 +328,18 @@ final class Settings {
         defaults.set(followFile, forKey: "followFile")
         defaults.set(showIgnoredFiles, forKey: "showIgnoredFiles")
         defaults.set(useStagingArea, forKey: "useStagingArea")
+        defaults.set(confirmCommitPush, forKey: "confirmCommitPush")
         defaults.set(prominentScrollbars, forKey: "prominentScrollbars")
         defaults.set(autoFetchMinutes, forKey: "autoFetchMinutes")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
+        defaults.set(projectTabs, forKey: "projectTabs")
+        defaults.set(authorAvatars.rawValue, forKey: "authorAvatars")
         defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
         defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key
         defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")
         defaults.set(gitGraphBranchesWidth, forKey: "gitGraphBranchesWidth")  // nil removes the key
+        defaults.set(gitGraphDetails, forKey: "gitGraphDetails")
+        defaults.set(gitGraphDetailsWidth, forKey: "gitGraphDetailsWidth")
         defaults.set(diffSplit, forKey: "diffSplit")  // nil removes the key
         defaults.set(editor?.name, forKey: "editorName")
         defaults.set(editor?.command, forKey: "editorCommand")
@@ -301,6 +347,7 @@ final class Settings {
         if let encoded = try? JSONEncoder().encode(aiCommit) {
             defaults.set(encoded, forKey: "aiCommitConfig")
         }
+        defaults.set(networkProxy, forKey: "networkProxy")
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a
         // choice made since in System Settings.
     }

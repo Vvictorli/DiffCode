@@ -55,23 +55,23 @@ AI 写的代码越来越多，同事也在不停地推提交，每天花在看 d
 - 回滚整个文件或单处改动、把新文件移到废纸篓，都能 `⌘Z` 撤销。
 
 **所有仓库在一个窗口里**
-- 侧边栏列出所有项目，带分支、领先 / 落后数和变更数；把文件夹拖进来，或者 `dif ~/work/app ~/work/lib`。包含多个仓库的文件夹会作为一个分组留在列表里，组里的改动数合在一起显示。点分组可以在一个列表里看到所有仓库的改动，按仓库分开：看 diff、回滚，写一条提交说明就能提交到各个仓库（每个仓库各一个提交）。点左边的箭头收起。
-- 另一台电脑上的仓库：右键项目列表上方的 **+**（或运行「通过 SSH 添加仓库…」），输入 `me@server:/srv/app`。DiffCode 用你自己的 `ssh`、密钥、agent 和 `~/.ssh/config` 登录（不保存密码），在那台电脑上运行 git：改动、diff、文件树、提交历史和分支都和本地仓库一样，提交、拉取、推送也照常；终端直接打开那个文件夹里的 shell。在 diff 里编辑、回滚文件和单处改动、删除新文件、「添加到 .gitignore」也都可以用，都能用 Ctrl+Z / ⌘Z 撤销；保存前会确认文件没被别人改过，不会覆盖那边刚改的内容。
+- 侧边栏列出所有项目，带分支、领先 / 落后数和变更数；把文件夹拖进来，或者 `dif ~/work/app ~/work/lib`。包含多个仓库的文件夹会作为一个分组留在列表里，组里的改动数合在一起显示。点分组可以在一个列表里看到所有仓库的改动，按仓库分开：看 diff、回滚，写一条提交说明就能提交到各个仓库（每个仓库各一个提交）。点左边的箭头收起。拖动项目可以调整顺序，不常打开的拖到「不常用」分隔线下面，可以整个收起来。也可以在设置里把「项目显示在」改成「顶部标签」：每个项目或分组是窗口顶部的一个标签，带改动数、领先 / 落后数和关闭按钮。
+- 另一台电脑上的仓库：右键项目列表上方的 **+**（或运行「通过 SSH 添加仓库…」），输入 `me@server:/srv/app`（Windows 电脑写成 `me@pc:D:/code/app`，那边装好 Git for Windows 即可；填一个装着几个仓库的文件夹会把它们都加进来）。DiffCode 用你自己的 `ssh`、密钥、agent 和 `~/.ssh/config` 登录（不保存密码），在那台电脑上运行 git：改动、diff、文件树、提交历史和分支都和本地仓库一样，提交、拉取、推送也照常；终端直接打开那个文件夹里的 shell。在 diff 里编辑、回滚文件和单处改动、删除新文件、「添加到 .gitignore」也都可以用，都能用 Ctrl+Z / ⌘Z 撤销；保存前会确认文件没被别人改过，不会覆盖那边刚改的内容。
 - 跨项目搜索：随处搜索（`⇧⇧`）、驼峰模糊匹配的查找文件（`⇧⌘O`，`cvm` → `CartViewModel.kt`）、基于 `git grep` 的在文件中查找（`⇧⌘F`，带预览）；「查找文件」与「在文件中查找」均支持按文件类型过滤（如 `*.java, *.xml`），并支持中文输入法组词实时更新。
-- 为窄栏设计的文件树（也能列出被 Git 忽略的文件，比如 `.env`，用单独的颜色显示，照样能改；未跟踪的文件或文件夹右键就能添加到 `.gitignore` 或 `.git/info/exclude`）、每个项目自己的终端（放在 diff 下方、横跨整个窗口底部，或在右边单独占一整栏）；`⌥⌘T` 把当前文件路径（连同选中的行号）输入终端，直接指给 agent 看。
+- 为窄栏设计的文件树（也能列出被 Git 忽略的文件，比如 `.env`，用单独的颜色显示，照样能改；未跟踪的文件或文件夹右键就能添加到 `.gitignore` 或 `.git/info/exclude`，已跟踪的也能一步停止跟踪并加进 `.gitignore`；文件和文件夹可以重命名、拖到别的文件夹里移动、删除，已提交的文件用 `git mv`，都能撤销）、每个项目自己的终端（放在 diff 下方、横跨整个窗口底部，或在右边单独占一整栏）；`⌥⌘T` 把当前文件路径（连同选中的行号）输入终端，直接指给 agent 看。
 - 窗口布局自己挑：六种布局——终端在 diff 下方、横跨底部或单独占右边一栏，变更列表在 diff 右边或上方，或者全部收进左边一栏。顶栏右端的布局按钮里，侧边栏、变更、diff、终端每块都有自己的开关；⌥ 单击只看那一块，`⇧⌘F12` 只看 diff。
 
 **分支和历史，需要时都在**
-- 点分支名打开 Git 树：左边分支、标签、远程，右边提交图。检出、新建、合并、变基、重命名、推送、删除分支，打开 GitHub、GitLab 或 Bitbucket 上创建拉取请求的网页；新建、推送、删除标签；获取、拉取、推送。双击分支就检出；提交上的分支、标签标签有自己的右键菜单，本地分支和远程上的同名分支在同一个提交时合成一个标签（`main │ origin`）。强制推送用 `--force-with-lease`，main / master 不提供。
+- 点分支名打开 Git 树：左边分支、标签、远程，中间提交图（可以按提交信息、作者、哈希筛选），右边是选中提交的说明、包含它的分支和改动的文件；还没推送的提交和分支带 ↑ 标记，托管在 github.com 的仓库显示作者的 GitHub 头像。检出、新建、合并、变基、重命名、推送、删除分支，打开 GitHub、GitLab 或 Bitbucket 上创建拉取请求的网页；新建、推送、删除标签；获取、拉取、推送。双击分支就检出；提交上的分支、标签标签有自己的右键菜单，本地分支和远程上的同名分支在同一个提交时合成一个标签（`main │ origin`）。强制推送用 `--force-with-lease`，main / master 不提供。
 - Git 菜单「管理远程仓库…」列出仓库从哪里获取、推送到哪里，可以添加、改名、修改地址或移除远程仓库；在分组上打开就一次列出组里的每个仓库，通过 SSH 添加的仓库也能用。每次修改都能用提示里的「撤销」恢复，撤销移除时，它的远程分支和原来跟踪它的分支的跟踪关系也一起回来。
 - 在任意提交上拣选（Cherry-pick）、还原（Revert）、重置（Reset）、合并、变基到这里或丢弃提交，做完都能撤销。「导出压缩包…」把某个提交、分支或标签的文件存成 .zip 或 .tar.gz。
 - 合并冲突有横幅（继续 / 跳过 / 中止），每处冲突上有「保留 HEAD」「采用传入」「两者都要」。
 - Stash 列表、逐行追溯（Blame，悬停看提交详情）、文件和选中几行的历史，以及「与分支比较」：一次看完 agent 自分叉以来的全部改动，已提交的和没提交的都在；两边各自独有的提交点一下就能列出来。
 
 **其他**
-- 深色 / 浅色 / 跟随系统，配色有 DiffCode 默认、Solarized、Dracula，也可以用[自己的主题](themes/README.zh-CN.md)：导出一份，改好颜色再导入；界面语言 跟随系统 / English / 简体中文；代码和终端的字体可以自选（比如提示符画图标用的 Nerd Font），代码、界面、终端字号分别可调；设置按左侧分组导航（通用、字体、代码视图、Git 与工具、AI、快捷键）。
+- 深色 / 浅色 / 跟随系统，配色有 DiffCode 默认、Solarized、Dracula，也可以用[自己的主题](themes/README.zh-CN.md)：导出一份，改好颜色再导入；界面语言 跟随系统 / English / 简体中文；代码和终端的字体可以自选（比如提示符画图标用的 Nerd Font），代码、界面、终端字号分别可调；设置按左侧分组导航（通用、字体、代码视图、Git 与工具、AI）。
 - **Java 定义跳转（macOS）**：在本地 Java 文件与工作区 Diff 中按 `⌘ + 左键` 跳转定义，按 `⌥⌘←` 返回上一位置；基于 [java-analyzer](https://github.com/l0ng-ai/java-analyzer) LSP，支持跨文件、Maven / Gradle 多模块及 JDK / 依赖源码只读查看（详见 [Java 定义跳转说明](docs/JAVA-NAVIGATION.zh-CN.md)）。
-- 所有操作都有快捷键，应用内按 `⌘/`（Windows 上是 `Ctrl+/`）查看全部；macOS 版可在「设置 → 快捷键」中搜索、录制、检测冲突并自定义快捷键，或一键恢复默认（详见 [搜索与快捷键说明](docs/SEARCH-AND-SHORTCUTS.zh-CN.md)）。
+- 所有操作都有快捷键，应用内按 `⌘/`（Windows 上是 `Ctrl+/`）查看全部，点一行就能改成自己的，也能导入导出。
 
 ## 截图
 
@@ -111,7 +111,7 @@ diffcode ~/work/app     # 同一个仓库再次打开，会切回它已有的窗
 
 ### Windows
 
-**[下载安装包](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Setup-x64.exe)** 并运行。安装到当前账户，不需要管理员权限；有新版本时应用会提示。不想用安装包，也可以解压 [`DiffCode-windows-x64.zip`](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-windows-x64.zip) 直接运行 `DiffCode.exe`。需要 64 位 Windows 10（1809）或 Windows 11，以及 [Git for Windows](https://git-scm.com/download/win)。
+**[下载安装包](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Setup-x64.exe)** 并运行。安装到当前账户，不需要管理员权限，并且会自己更新：有新版本时点「更新」，下载后按发布页的校验和核对，然后 DiffCode 关闭、安装、重新打开。不想用安装包，也可以解压 [`DiffCode-windows-x64.zip`](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-windows-x64.zip) 直接运行 `DiffCode.exe`（这样运行的只提示新版本，不会自己更新）。需要 64 位 Windows 10（1809）或 Windows 11，以及 [Git for Windows](https://git-scm.com/download/win)。
 
 安装包没有做代码签名（证书每年都要花钱），所以第一次运行时 SmartScreen 可能提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」即可。校验和在[发布页](https://github.com/ihou/DiffCode/releases/latest)的 `SHA256SUMS-windows.txt` 里，每个版本都由 GitHub Actions 从打了标签的源码构建。
 
@@ -128,7 +128,7 @@ tar -xzf DiffCode-linux-x86_64.tar.gz
 DiffCode/install.sh        # 装到当前用户，不需要 root：~/.local/bin 和应用菜单
 ```
 
-需要带 GTK 3、glibc 2.35 及以上的桌面（Ubuntu 22.04、Debian 12、Fedora 36 或更新），X11 和 Wayland 都可以，另外需要 Git。`install.sh --uninstall` 可以卸载。配置在 `~/.config/DiffCode`，内置终端运行你的登录 shell，快捷键里 Mac 的 `⌘` 换成 `Ctrl`。暂时没有自动更新：运行新下载的 `install.sh` 即可更新。校验和在 `SHA256SUMS-linux.txt` 里。
+需要带 GTK 3、glibc 2.35 及以上的桌面（Ubuntu 22.04、Debian 12、Fedora 36 或更新），X11 和 Wayland 都可以，另外需要 Git。`install.sh --uninstall` 可以卸载。配置在 `~/.config/DiffCode`，内置终端运行你的登录 shell，快捷键里 Mac 的 `⌘` 换成 `Ctrl`。有新版本时点「更新」，下载并核对后装到 DiffCode 所在的位置（装在 `~/.local/bin` 的通过新版的 `install.sh`），重启 DiffCode 后生效；装在你没有写权限的文件夹里时，改为提供下载。校验和在 `SHA256SUMS-linux.txt` 里。
 
 在终端里运行 `DiffCode [文件夹]`，或者在文件管理器里对文件夹选「打开方式 → DiffCode」，会把这个文件夹在单独的窗口里打开：只显示它里面的仓库，不动项目列表；同一个仓库再次打开，会切回它已有的窗口。不带文件夹时打开终端当前所在的文件夹（在用户主目录下则打开主窗口）。
 

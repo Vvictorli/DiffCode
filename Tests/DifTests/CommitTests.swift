@@ -71,6 +71,47 @@ final class CommitGraphTests: XCTestCase {
         XCTAssertEqual(refs[3].kind, .tag)
         XCTAssertEqual(refs[3].target, "ddd")
     }
+    // MARK: Search (#78)
+
+    func testASearchJoinsWhatItFindsThroughWhatItLeavesOut() {
+        //   m          merge of b2 into a2; the search finds m, a1 and b1
+        //   |\
+        //   a2 b2
+        //   a1 b1
+        //   | /
+        //   base
+        let commits = [commit("m", "a2", "b2"), commit("a2", "a1"), commit("b2", "b1"), commit("a1", "base"), commit("b1", "base"), commit("base")]
+        let found = CommitGraph.filtered(commits, limit: 100) { ["m", "a1", "b1"].contains($0.hash) }
+        XCTAssertFalse(found.truncated)
+        XCTAssertEqual(found.commits.map(\.hash), ["m", "a1", "b1"])
+        // The merge's lines lead to the nearest commits found on each side.
+        XCTAssertEqual(found.commits[0].parents, ["a1", "b1"])
+        // Nothing found below them: their lines end there.
+        XCTAssertEqual(found.commits[1].parents, [])
+        XCTAssertEqual(found.commits[2].parents, [])
+        let rows = CommitGraph.layout(found.commits)
+        XCTAssertEqual(rows.map(\.column), [0, 0, 1])
+    }
+
+    func testBothSidesOfAMergeLeadingToOneCommitJoinIntoOneLine() {
+        let commits = [commit("m", "a", "b"), commit("a", "base"), commit("b", "base"), commit("base")]
+        let found = CommitGraph.filtered(commits, limit: 100) { ["m", "base"].contains($0.hash) }
+        XCTAssertEqual(found.commits.map(\.parents), [["base"], []])
+    }
+
+    func testASearchStopsAtTheLimitAndSaysSo() {
+        let commits = [commit("d", "c"), commit("c", "b"), commit("b", "a"), commit("a")]
+        let found = CommitGraph.filtered(commits, limit: 2) { _ in true }
+        XCTAssertTrue(found.truncated)
+        XCTAssertEqual(found.commits.map(\.hash), ["d", "c"])
+        // The last one shown still leads on, past the limit, as the last page of the graph does.
+        XCTAssertEqual(found.commits[1].parents, ["b"])
+    }
+
+    func testAParentOlderThanWhatWasReadIsLeftOut() {
+        let found = CommitGraph.filtered([commit("b", "a"), commit("a", "older")], limit: 10) { $0.hash == "b" }
+        XCTAssertEqual(found.commits.map(\.parents), [[]])
+    }
 }
 
 final class CommitTests: XCTestCase {

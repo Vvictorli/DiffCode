@@ -135,6 +135,28 @@ pub fn lines(rows: &[Row], keys: &[String], groups: &[String], collapsed: &[Stri
     lines
 }
 
+/// The lines in two parts (#64): the blocks (a top-level project or a group, with all that is under it) that are not
+/// set aside, then those that are, each part in the list's order.
+pub fn sections(lines: Vec<Line>, set_aside: impl Fn(&Line) -> bool) -> (Vec<Line>, Vec<Line>) {
+    let (mut kept, mut aside) = (Vec::new(), Vec::new());
+    let mut into_aside = false;
+    for line in lines {
+        if top_level(&line) {
+            into_aside = set_aside(&line);
+        }
+        if into_aside { aside.push(line) } else { kept.push(line) }
+    }
+    (kept, aside)
+}
+
+/// Whether a line starts a block: a group, or a project at the top level.
+pub fn top_level(line: &Line) -> bool {
+    match line {
+        Line::Group { .. } => true,
+        Line::Project(r) => r.depth == 0,
+    }
+}
+
 /// The projects above one, nearest first.
 pub fn ancestors(index: usize, parents: &[Option<usize>]) -> Vec<usize> {
     let mut found = Vec::new();
@@ -205,6 +227,30 @@ mod tests {
         // The words may be in different names: the folder's, and the path under its parent.
         assert!(matches(&["core", "services/core"], "services core"));
         assert!(matches(&["any"], "  "));
+    }
+
+    /// Below the divider (#64) a block goes whole: a project with the repositories inside it, a group with its own.
+    #[test]
+    fn a_block_set_aside_goes_below_the_divider_whole() {
+        let keys = keys();
+        let groups = vec![key(Path::new("C:\\w"))];
+        let plain = lines(&rows(&keys, &[], &[]), &keys, &[], &[]);
+        let top = |line: &Line| match line {
+            Line::Project(r) => keys[r.index].clone(),
+            Line::Group { index, .. } => groups[*index].clone(),
+        };
+        let aside = [keys[0].clone()];
+        let (kept, below) = sections(plain.clone(), |l| aside.contains(&top(l)));
+        let index = |ls: &[Line]| ls.iter().map(|l| if let Line::Project(r) = l { r.index } else { 99 }).collect::<Vec<_>>();
+        assert_eq!(index(&kept), vec![1, 5]);
+        assert_eq!(index(&below), vec![0, 2, 4, 3]);
+        assert!(sections(plain.clone(), |_| false).1.is_empty());
+        // A group and everything in it.
+        let grouped = lines(&rows(&keys, &[], &[]), &keys, &groups, &[]);
+        let (kept, below) = sections(grouped.clone(), |l| matches!(l, Line::Group { .. }));
+        assert!(kept.is_empty());
+        assert_eq!(below.len(), grouped.len());
+        assert!(top_level(&below[0]) && below[1..].iter().all(|l| !top_level(l)));
     }
 
     /// A plain folder the user added groups the repositories in it, wherever they are in the list, one level in; a

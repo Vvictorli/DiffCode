@@ -19,10 +19,12 @@ pub mod group_changes;
 pub mod history_actions;
 pub mod history_edit_actions;
 pub mod jobs;
+pub mod keymap;
 pub mod launch;
 pub mod layout_actions;
 pub mod partial;
 pub mod project;
+pub mod project_tabs;
 pub mod project_tree;
 pub mod ref_actions;
 pub mod remote_actions;
@@ -168,11 +170,14 @@ pub struct Menu {
     pub reveal: Option<usize>,
     /// Opened from inside a dialog: it sits over the dialog, and goes when the dialog does (#45).
     pub over_dialog: bool,
+    /// Where its bottom goes when there is no room below: the top of the button it drops from, so that it does not
+    /// cover the button. None: `at`, as for a menu at the pointer.
+    pub above: Option<f32>,
 }
 
 impl Menu {
     pub fn new(at: Point, items: Vec<MenuItem>) -> Self {
-        Menu { at, items, hovered: None, scroll: Default::default(), reveal: None, over_dialog: false }
+        Menu { at, items, hovered: None, scroll: Default::default(), reveal: None, over_dialog: false, above: None }
     }
 }
 
@@ -273,6 +278,8 @@ pub struct App {
     pub is_group_committing: bool,
     /// The AI command writing a commit message (#35), while it runs.
     pub message_generation: Option<ai_actions::MessageGeneration>,
+    /// Commits' messages after their first paragraph, for their cards (#55); None while one is read.
+    pub commit_details: HashMap<String, Option<String>>,
     next_project_id: ProjectId,
     /// The work tree that was selected when DiffCode last quit, until git lists it again.
     awaited_selection: Option<PathBuf>,
@@ -300,6 +307,12 @@ pub struct App {
     pub requests: Vec<PlatformRequest>,
     /// Where the keyboard goes at the start of the next frame.
     pub focus_request: Option<Id>,
+    /// A file tree row being dragged inside the tree (#81).
+    pub tree_drag: Option<file_tree::TreeDrag>,
+    /// The projects as tabs along the top (#64): the row's state.
+    pub tabs: project_tabs::TabsState,
+    /// The height of that row this frame (0 without it).
+    pub tabs_height: f32,
     /// The widget with the keyboard, as of the start of this frame.
     pub focus: Option<Id>,
     /// Where the keyboard was before a popup opened, to give it back.
@@ -315,6 +328,8 @@ pub struct App {
     pub outline: OutlinePopup,
     /// What fetches pictures on the web for Markdown pages, asked of the platform the first time it is needed.
     picture_fetcher: Option<Option<crate::platform::HttpBytes>>,
+    /// What asks GitHub for authors' pictures (#82), and what to wake when one arrives; set at the first frame.
+    pub avatar_web: Option<Option<(crate::platform::HttpBytes, crate::platform::Waker)>>,
     pub settings_open_section: usize,
     pub quick_open: search::QuickOpen,
     pub find_in_path: search::FindInPath,
@@ -328,6 +343,10 @@ pub struct App {
     pub pending_clipboard: Option<ClipboardCommand>,
     /// The keymap reference's filter.
     pub keymap_filter: crate::text_field::TextField,
+    /// The command whose new shortcut the keymap is waiting for (#74).
+    pub keymap_recording: Option<&'static str>,
+    /// Each command's keys as tooltips show them, for the user's shortcuts they were worked out for.
+    pub keymap_labels: std::cell::RefCell<Option<keymap::Labels>>,
     /// The user agreed to quit and lose what could not be saved.
     pub quit_confirmed: bool,
     /// Quitting waits for the writes to other computers still on their way (#13), until then at the latest.
@@ -352,12 +371,16 @@ pub struct App {
     pub settings_section: settings::SettingsSection,
     /// The app's icon for the welcome screen, with the pixel size it was picked for.
     pub app_icon: Option<(u32, crate::paint::ImageSource)>,
+    /// What makes project icons small (`Platform::thumbnailer`), once asked for.
+    pub icon_thumbnailer: Option<Option<crate::platform::Thumbnailer>>,
     /// When to search the Log, once typing in its search field pauses.
     pub log_search_at: Option<(ProjectId, Instant)>,
     /// What the sidebar's projects are searched for; None while there is no search field.
     pub project_search: Option<crate::text_field::TextField>,
     /// Bring the selected project into sight in the sidebar's list (once a search ends).
     pub reveal_selected_project: bool,
+    /// A project or group being dragged in the sidebar's list (#64), once it has moved.
+    pub project_drag: Option<ProjectDrag>,
     /// The system's language is Chinese (for the Language setting's System choice).
     pub system_chinese: bool,
     /// The window has the keyboard (a bell elsewhere flashes the taskbar).
@@ -372,6 +395,7 @@ pub struct App {
 
 impl App {
     pub fn new(settings: Settings) -> Self {
+        crate::core::git::set_proxy(settings.network_proxy.as_deref());
         let mut viewer = Viewer::default();
         viewer.unified = settings.unified;
         viewer.markdown_views = (settings.markdown_file_view, settings.markdown_diff_view);
@@ -398,6 +422,7 @@ impl App {
             next_project_id: 1,
             awaited_selection: None,
             jobs: Jobs::default(),
+            commit_details: HashMap::new(),
             auto_fetch: Default::default(),
             popup: None,
             sidebar_visible,
@@ -415,6 +440,9 @@ impl App {
             is_applying_edit: false,
             requests: Vec::new(),
             focus_request: None,
+            tree_drag: None,
+            tabs: Default::default(),
+            tabs_height: 0.0,
             focus: None,
             focus_before_popup: None,
             panels_before_maximize: None,
@@ -425,6 +453,7 @@ impl App {
             go_to_line: Default::default(),
             outline: Default::default(),
             picture_fetcher: None,
+            avatar_web: None,
             settings_open_section: 0,
             quick_open: Default::default(),
             find_in_path: Default::default(),
@@ -434,6 +463,8 @@ impl App {
             last_shift: None,
             pending_clipboard: None,
             keymap_filter: Default::default(),
+            keymap_recording: None,
+            keymap_labels: Default::default(),
             quit_confirmed: false,
             quit_after_remote_writes: None,
             waited_for_remote_writes: false,
@@ -446,9 +477,11 @@ impl App {
             font_choices: None,
             settings_section: settings::SettingsSection::General,
             app_icon: None,
+            icon_thumbnailer: None,
             log_search_at: None,
             project_search: None,
             reveal_selected_project: false,
+            project_drag: None,
             system_chinese: false,
             single: None,
             pending_folders: Vec::new(),
@@ -528,7 +561,7 @@ impl App {
         }
         // The main window looks for updates; one per folder would ask as often as there are windows.
         if self.single.is_none() {
-            self.start_updates(platform.http_get());
+            self.start_updates(platform.http_get(), platform.http_download(), platform.update_installer());
         }
         // The repositories inside a window's own: looking for them takes git a while, so they come a moment later.
         if self.single.is_some() {
@@ -628,6 +661,7 @@ impl App {
         listed.extend(self.group_keys());
         // Only what is still listed, so the setting does not grow with every folder ever collapsed.
         self.settings.collapsed.retain(|c| listed.contains(&project_tree::key(c)));
+        self.settings.inactive.retain(|c| listed.contains(&project_tree::key(c)));
         self.settings.save();
     }
 
@@ -903,6 +937,7 @@ impl App {
     /// The sidebar's Refresh: the project's changes, and the repositories that appeared inside it since it was
     /// added, put right below it. Only this one looks for repositories; the other refreshes stay as light as they were.
     pub fn refresh_and_discover(&mut self, id: ProjectId) {
+        let thumbnailer = self.icon_thumbnailer.clone().flatten();
         let Some(p) = self.project_mut(id) else { return };
         if let Some(at) = crate::core::ssh::location(&p.url) {
             // On another computer (#13): asked for now, so a login that failed is tried again; nothing is looked for
@@ -912,6 +947,7 @@ impl App {
             return;
         }
         p.refresh();
+        p.look_for_icon(thumbnailer, true);
         let url = p.url.clone();
         self.sync_worktrees(id, true);
         self.jobs.spawn(
@@ -965,7 +1001,7 @@ impl App {
     /// an agent can leave dozens behind, and each would cost a watcher and a `git status` at every change.
     fn update_dormancy(&mut self) {
         let visible: Vec<ProjectId> = self
-            .project_lines()
+            .visible_project_lines()
             .iter()
             .filter_map(|line| match line {
                 project_tree::Line::Project(r) => Some(self.projects[r.index].id),
@@ -1150,6 +1186,102 @@ impl App {
         project_tree::lines(&self.project_rows_matching(found), &self.project_keys(), &self.group_keys(), &[])
     }
 
+    // Less used, below the divider (#64).
+
+    /// The key of the block a top-level line starts: its project's, or its group's folder's.
+    pub fn line_key(&self, line: &project_tree::Line) -> String {
+        match line {
+            project_tree::Line::Group { index, .. } => project_tree::key(&self.settings.groups[*index]),
+            project_tree::Line::Project(r) => project_tree::key(&self.projects[r.index].url),
+        }
+    }
+
+    /// The folder a top-level line stands for: what is kept in `settings.inactive`.
+    pub fn line_path(&self, line: &project_tree::Line) -> PathBuf {
+        match line {
+            project_tree::Line::Group { index, .. } => self.settings.groups[*index].clone(),
+            project_tree::Line::Project(r) => self.projects[r.index].url.clone(),
+        }
+    }
+
+    pub fn is_set_aside(&self, path: &Path) -> bool {
+        let key = project_tree::key(path);
+        self.settings.inactive.iter().any(|p| project_tree::key(p) == key)
+    }
+
+    /// The lines in the two parts of the list: above the divider, and below it (all of them, folded or not).
+    pub fn project_sections(&self, lines: Vec<project_tree::Line>) -> (Vec<project_tree::Line>, Vec<project_tree::Line>) {
+        let aside: Vec<String> = self.settings.inactive.iter().map(|p| project_tree::key(p)).collect();
+        project_tree::sections(lines, |line| aside.contains(&self.line_key(line)))
+    }
+
+    /// The lines on screen: those below the divider only while it is unfolded.
+    pub fn visible_project_lines(&self) -> Vec<project_tree::Line> {
+        let (mut kept, aside) = self.project_sections(self.project_lines());
+        if !self.settings.inactive_folded {
+            kept.extend(aside);
+        }
+        kept
+    }
+
+    /// Below the divider, or back above it, at the end of its part unless moved there by a drag.
+    pub fn set_aside(&mut self, path: PathBuf, aside: bool) {
+        let key = project_tree::key(&path);
+        self.settings.inactive.retain(|p| project_tree::key(p) != key);
+        if aside {
+            self.settings.inactive.push(path);
+        }
+        self.settings.save();
+        self.update_dormancy();
+    }
+
+    /// Everything below the divider back above it; the divider goes with the last.
+    pub fn bring_all_back(&mut self) {
+        self.settings.inactive.clear();
+        self.settings.save();
+        self.update_dormancy();
+    }
+
+    pub fn toggle_inactive_folded(&mut self) {
+        self.settings.inactive_folded = !self.settings.inactive_folded;
+        self.settings.save();
+        self.update_dormancy();
+    }
+
+    /// The changes in the projects below the divider, counted on it while they are folded away.
+    pub fn set_aside_changes(&self) -> usize {
+        let (_, aside) = self.project_sections(self.project_lines());
+        let mut ids: Vec<ProjectId> = Vec::new();
+        for line in &aside {
+            match line {
+                project_tree::Line::Project(r) => ids.push(self.projects[r.index].id),
+                project_tree::Line::Group { members, .. } => ids.extend(self.projects_in_group(members)),
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        ids.iter().filter_map(|id| self.project(*id)).map(|p| p.changed_files().len()).sum()
+    }
+
+    /// Moves top-level projects (one, or a group's) together before `before`, or to the end of the list; what is under
+    /// them follows, being shown under them wherever they are.
+    pub fn move_projects_before(&mut self, roots: &[ProjectId], before: Option<ProjectId>) {
+        if before.is_some_and(|b| roots.contains(&b)) {
+            return;
+        }
+        let mut moved = Vec::new();
+        for id in roots {
+            if let Some(i) = self.projects.iter().position(|p| p.id == *id) {
+                moved.push(self.projects.remove(i));
+            }
+        }
+        let at = before.and_then(|b| self.projects.iter().position(|p| p.id == b)).unwrap_or(self.projects.len());
+        for (k, p) in moved.into_iter().enumerate() {
+            self.projects.insert(at + k, p);
+        }
+        self.persist_projects();
+    }
+
     /// The group a top-level project is in (an index in `settings.groups`).
     pub fn group_of_project(&self, id: ProjectId) -> Option<usize> {
         let index = self.projects.iter().position(|p| p.id == id)?;
@@ -1320,7 +1452,12 @@ impl App {
         let Some(index) = self.projects.iter().position(|p| p.id == id) else { return Vec::new() };
         let group = |i: usize| if parents[i].is_none() { project_tree::group_of(&keys[i], &groups) } else { None };
         let own = group(index);
-        (0..self.projects.len()).filter(|i| parents[*i] == parents[index] && group(*i) == own).map(|i| self.projects[i].id).collect()
+        // At the top level, those on the same side of the divider (#64).
+        let aside = |i: usize| parents[i].is_none() && group(i).is_none() && self.is_set_aside(&self.projects[i].url);
+        (0..self.projects.len())
+            .filter(|i| parents[*i] == parents[index] && group(*i) == own && aside(*i) == aside(index))
+            .map(|i| self.projects[i].id)
+            .collect()
     }
 
     pub fn can_move_project(&self, id: ProjectId, delta: isize) -> bool {
@@ -1385,6 +1522,11 @@ impl App {
                 above.push(groups[g].clone());
             }
             self.settings.collapsed.retain(|c| !above.contains(&project_tree::key(c)));
+            // Below a folded divider (#64): it unfolds.
+            let top_key = project_tree::group_of(&keys[top], &groups).map(|g| groups[g].clone()).unwrap_or_else(|| keys[top].clone());
+            if self.settings.inactive_folded && self.settings.inactive.iter().any(|p| project_tree::key(p) == top_key) {
+                self.settings.inactive_folded = false;
+            }
         }
         self.selected_group = None;
         if self.selected != Some(id) {
@@ -1893,6 +2035,33 @@ impl App {
     }
 
     /// Whether turning the wheel on past the end of a diff moves to the next or previous file (PR #50).
+    /// The card for `commit` of the repository at `root` (#55). The message's body is read in the background the first
+    /// time; until then the card shows the rest.
+    pub fn commit_card(&mut self, root: &Path, commit: &git::Commit, on_github: bool) -> crate::widgets::CommitCard {
+        let details = match self.commit_details.get(&commit.hash) {
+            Some(known) => known.clone().unwrap_or_default(),
+            None => {
+                if self.commit_details.len() > 500 {
+                    self.commit_details.clear();
+                }
+                self.commit_details.insert(commit.hash.clone(), None);
+                let (root, hash) = (root.to_path_buf(), commit.hash.clone());
+                let key = hash.clone();
+                self.jobs.spawn(
+                    move || git::message_details(&git::commit_body(&hash, &root)),
+                    move |app: &mut App, details| {
+                        app.commit_details.insert(key, Some(details));
+                    },
+                );
+                String::new()
+            }
+        };
+        let author = if commit.email.is_empty() { commit.author.clone() } else { format!("{} <{}>", commit.author, commit.email) };
+        let when = format!("{} ({})", crate::core::util::date_time_text(commit.date), crate::core::util::relative_text(commit.date));
+        let avatar = (self.settings.author_avatars != crate::app::settings::AuthorAvatars::Off).then(|| self.author_picture(&commit.email, on_github));
+        crate::widgets::CommitCard { subject: commit.subject.clone(), details, author, when, hash: commit.hash.clone(), name: commit.author.clone(), avatar }
+    }
+
     pub fn set_scroll_into_next_file(&mut self, on: bool) {
         self.settings.scroll_into_next_file = on;
         self.settings.save();
@@ -2086,6 +2255,7 @@ impl App {
         }
         let unanswered = if self.popup == Some(Popup::Dialog) { self.dialog.take() } else { None };
         self.dialog = None;
+        self.keymap_recording = None;
         self.popup = None;
         if restore_focus {
             match self.focus_before_popup {
@@ -2123,6 +2293,15 @@ impl App {
         self.go_to_line.set_text(&line.to_string());
         self.go_to_line.select_all();
         self.present(Popup::GoToLine);
+    }
+
+    /// An author's picture from GitHub (#82), where Settings and the repository allow it, once it has arrived.
+    pub fn author_picture(&self, email: &str, on_github: bool) -> Option<crate::paint::ImageSource> {
+        if !self.settings.author_avatars.github(on_github) {
+            return None;
+        }
+        let (fetch, wake) = self.avatar_web.as_ref()?.as_ref()?;
+        crate::avatars::picture(email, fetch, wake)
     }
 
     /// What fetches pictures on the web for Markdown pages, when Settings says they are fetched.
@@ -2539,6 +2718,10 @@ impl Program for App {
         self.update_commit_ticks();
         self.drain_terminal_events();
         self.poll_terminals(platform);
+        if self.step_terminal_motion() {
+            // The terminals are growing to fill the window, or shrinking back.
+            ui.request_repaint();
+        }
         commands::handle_shortcuts(self, ui);
         crate::views::root(self, ui, platform);
         self.drain_events();
@@ -2661,6 +2844,12 @@ impl App {
 
     /// Starts DiffCode again (to show another language), once what is unsaved is saved.
     pub fn restart(&mut self) {
+        // Not to finish an update, unless that is what it is for (`restart_to_update`).
+        self.update.restart_into = None;
+        self.restart_now();
+    }
+
+    pub(crate) fn restart_now(&mut self) {
         self.restarting = true;
         if self.quit_requested() {
             self.quit_agreed();
@@ -2670,7 +2859,10 @@ impl App {
     /// The quit (or restart) was agreed to: close without asking twice, and open again for a restart.
     pub fn quit_agreed(&mut self) {
         if std::mem::take(&mut self.restarting) {
-            if let Ok(exe) = std::env::current_exe() {
+            if let Some((program, arguments)) = self.update.restart_into.take() {
+                // The update's installer, once this copy has closed: it opens DiffCode again (#67).
+                update::run_once_closed(program, arguments);
+            } else if let Some(exe) = update::own_program() {
                 // Tells the new copy to wait for this one to close rather than hand over to it; a window of one
                 // folder comes back as one.
                 let mut command = std::process::Command::new(exe);
@@ -2756,3 +2948,18 @@ impl App {
 }
 
 use crate::input::Event;
+
+/// A top-level project or group dragged in the sidebar's list (#64): up or down among the others, and across the
+/// divider into the less used ones or back.
+#[derive(Clone, Debug)]
+pub struct ProjectDrag {
+    /// The row's widget, which holds the press.
+    pub row: crate::ui::Id,
+    /// What a drop moves: the project, or the group's top-level projects, in order.
+    pub roots: Vec<ProjectId>,
+    /// What `settings.inactive` keeps for it.
+    pub path: PathBuf,
+    /// Where it would go now: before this project (None: the end of its part), and whether below the divider.
+    pub before: Option<ProjectId>,
+    pub aside: bool,
+}

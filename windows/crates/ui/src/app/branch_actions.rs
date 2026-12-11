@@ -564,6 +564,12 @@ impl App {
 
     /// Ctrl+Shift+K: lists the commits a push would send, and pushes them on Enter.
     pub fn push_project(&mut self, id: ProjectId) {
+        self.push_project_asking(id, true);
+    }
+
+    /// A push, asking first with the list of commits unless `ask` is false (Commit and Push with its dialog switched
+    /// off, #62). A branch with no upstream yet, or one that has to pull first, is always asked about.
+    pub fn push_project_asking(&mut self, id: ProjectId, ask: bool) {
         let Some(p) = self.project(id) else { return };
         let Some(branch) = p.status.branch.clone() else {
             self.show_toast(l("No branch is checked out (detached HEAD) · nothing to push", "当前不在任何分支上（游离 HEAD）· 无法推送"));
@@ -636,6 +642,10 @@ impl App {
                     return;
                 }
                 let n = plan.commits.len();
+                if !ask && upstream.is_some() {
+                    app.perform_push(branch, remote, target, n, id);
+                    return;
+                }
                 let title = if upstream.is_none() {
                     let r = remote.as_deref().unwrap_or("origin");
                     lf!("Push {branch} to {r}?", "把 {branch} 推送到 {r}？")

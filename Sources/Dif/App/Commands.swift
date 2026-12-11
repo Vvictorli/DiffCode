@@ -51,6 +51,13 @@ struct AppCommand: Identifiable {
     var shortcut: String {
         shortcutLabel ?? KeyLabel.describe(key: key, modifiers: modifiers)
     }
+
+    /// Its keys are handled outside the menu (double Shift, ⌫ in a list), so they can't be changed (#74).
+    var isFixed: Bool { shortcutLabel != nil }
+
+    func matches(key: String, modifiers: NSEvent.ModifierFlags) -> Bool {
+        !key.isEmpty && self.key == key && self.modifiers == modifiers
+    }
 }
 
 enum KeyLabel {
@@ -68,27 +75,64 @@ enum KeyLabel {
         let value = Int(scalar.value)
         if value >= NSF1FunctionKey, value <= NSF35FunctionKey {
             label += "F\(value - NSF1FunctionKey + 1)"
+        } else if let name = names.first(where: { $0.key == key })?.label {
+            label += name
         } else {
-            switch key {
-            case "\u{F702}": label += "←"
-            case "\u{F703}": label += "→"
-            case "\u{F700}": label += "↑"
-            case "\u{F701}": label += "↓"
-            case "\u{7F}": label += "⌫"
-            case "\t": label += "⇥"
-            case "\r": label += "↩"
-            case " ": label += "Space"
-            default: label += key.uppercased()
-            }
+            label += key.uppercased()
         }
         return label
+    }
+
+    /// Keys with a sign of their own, as menus show them.
+    private static let names: [(key: String, label: String)] = [
+        ("\r", "↩"), (" ", "Space"), ("\t", "⇥"), ("\u{1b}", "⎋"), ("\u{7f}", "⌫"),
+        (String(UnicodeScalar(UInt32(NSUpArrowFunctionKey))!), "↑"), (String(UnicodeScalar(UInt32(NSDownArrowFunctionKey))!), "↓"),
+        (String(UnicodeScalar(UInt32(NSLeftArrowFunctionKey))!), "←"), (String(UnicodeScalar(UInt32(NSRightArrowFunctionKey))!), "→"),
+        (String(UnicodeScalar(UInt32(NSHomeFunctionKey))!), "↖"), (String(UnicodeScalar(UInt32(NSEndFunctionKey))!), "↘"),
+        (String(UnicodeScalar(UInt32(NSPageUpFunctionKey))!), "⇞"), (String(UnicodeScalar(UInt32(NSPageDownFunctionKey))!), "⇟"),
+        (String(UnicodeScalar(UInt32(NSDeleteFunctionKey))!), "⌦"),
+    ]
+
+    /// The key and modifiers a label names, as `describe` writes it: "⌥⌘J", "F4", "⇧⌘]" (#74).
+    static func parse(_ label: String) -> (key: String, modifiers: NSEvent.ModifierFlags)? {
+        var modifiers: NSEvent.ModifierFlags = []
+        var rest = Substring(label.trimmingCharacters(in: .whitespaces))
+        let signs: [(Character, NSEvent.ModifierFlags)] = [("⌃", .control), ("⌥", .option), ("⇧", .shift), ("⌘", .command)]
+        while rest.count > 1, let first = rest.first, let flag = signs.first(where: { $0.0 == first })?.1 {
+            modifiers.insert(flag)
+            rest = rest.dropFirst()
+        }
+        let name = String(rest)
+        if let key = names.first(where: { $0.label == name })?.key { return (key, modifiers) }
+        if name.count > 1, name.first == "F", let n = Int(name.dropFirst()), (1...35).contains(n) { return (function(n), modifiers) }
+        guard name.count == 1 else { return nil }
+        return (name.lowercased(), modifiers)
+    }
+
+    /// The key a key press is, as the commands name keys: the character the key types with no modifier held
+    /// (so ⇧⌘] is "]" with ⇧), or the function key's own.
+    static func key(of event: NSEvent) -> String? {
+        if let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first, (0xF700...0xF8FF).contains(scalar.value) {
+            return String(scalar)
+        }
+        switch event.keyCode {
+        case 36, 76: return "\r"
+        case 48: return "\t"
+        case 49: return " "
+        case 51: return "\u{7f}"
+        case 53: return "\u{1b}"
+        default: break
+        }
+        guard let typed = event.characters(byApplyingModifiers: []), typed.count == 1 else { return nil }
+        return typed.lowercased()
     }
 }
 
 extension AppStore {
-    /// Shortcuts mirror Android Studio's default macOS keymap wherever an equivalent action exists.
-    var commands: [AppCommand] { defaultCommands.map { shortcuts.apply($0) } }
+    /// Every command, with the user's own shortcuts (#74) in place of the defaults.
+    var commands: [AppCommand] { Keymap.apply(settings.shortcuts, to: defaultCommands) }
 
+    /// Shortcuts mirror Android Studio's default macOS keymap wherever an equivalent action exists.
     var defaultCommands: [AppCommand] {
         let viewer = self.viewer
         return [
@@ -190,12 +234,6 @@ extension AppStore {
             // Navigate
             AppCommand(id: "nav.definitionBack", title: L("Back from Definition", "返回定义跳转前的位置"), symbol: "arrow.backward", group: .navigate,
                        key: "\u{F702}", modifiers: [.command, .option], isEnabled: { !viewer.definitionNavigation.history.isEmpty }) { viewer.goBackFromDefinition() },
-            AppCommand(id: "edit.find", title: L("Find in File", "在当前文件中查找"), symbol: "magnifyingglass", group: .navigate,
-                       key: "f", modifiers: .command) { viewer.showFind() },
-            AppCommand(id: "edit.findNext", title: L("Find Next", "查找下一个"), symbol: "arrow.down", group: .navigate,
-                       key: "g", modifiers: .command) { viewer.stepFind(1) },
-            AppCommand(id: "edit.findPrevious", title: L("Find Previous", "查找上一个"), symbol: "arrow.up", group: .navigate,
-                       key: "g", modifiers: [.command, .shift]) { viewer.stepFind(-1) },
             AppCommand(id: "nav.everywhere", title: L("Search Everywhere", "随处搜索"), symbol: "magnifyingglass", group: .navigate,
                        shortcutLabel: "⇧⇧") { [weak self] in self?.showQuickOpen(.all) },
             AppCommand(id: "nav.file", title: L("Go to File…", "查找文件…"), symbol: "doc.text.magnifyingglass", group: .navigate,
@@ -220,10 +258,6 @@ extension AppStore {
                        key: KeyLabel.function(7), separatorBefore: true) { viewer.stepDifference(1) },
             AppCommand(id: "nav.prevDiff", title: L("Previous Difference", "上一处差异"), symbol: "arrow.up", group: .navigate,
                        key: KeyLabel.function(7), modifiers: .shift) { viewer.stepDifference(-1) },
-            AppCommand(id: "nav.nextChange", title: L("Next Change (Alternate)", "下一处变更（备用）"), symbol: "arrow.down", group: .navigate,
-                       key: "\u{F701}", modifiers: [.control, .option, .shift]) { viewer.stepDifference(1) },
-            AppCommand(id: "nav.prevChange", title: L("Previous Change (Alternate)", "上一处变更（备用）"), symbol: "arrow.up", group: .navigate,
-                       key: "\u{F700}", modifiers: [.control, .option, .shift]) { viewer.stepDifference(-1) },
             // In the IDE these keys mean "next tab" wherever you are; with a terminal focused they walk the terminals.
             AppCommand(id: "nav.nextFile", title: L("Compare Next File", "下一个文件"), symbol: "arrow.right.doc.on.clipboard", group: .navigate,
                        key: "]", modifiers: [.command, .shift]) { [weak self] in
@@ -245,7 +279,7 @@ extension AppStore {
                        key: "]", modifiers: [.command, .option]) { [weak self] in self?.selectProject(offset: 1) },
             AppCommand(id: "nav.prevProject", title: L("Previous Project", "上一个项目"), symbol: "chevron.up.square", group: .navigate,
                        key: "[", modifiers: [.command, .option]) { [weak self] in self?.selectProject(offset: -1) },
-            AppCommand(id: "help.keymap", title: L("Keymap Reference", "快捷键一览"), symbol: "keyboard", group: .navigate,
+            AppCommand(id: "help.keymap", title: L("Keymap…", "快捷键…"), symbol: "keyboard", group: .navigate,
                        key: "/", modifiers: .command, separatorBefore: true) { [weak self] in self?.present(.keymap) },
 
             // Git. Dif reads the repository and otherwise leaves it alone; these are the exceptions.
@@ -318,8 +352,18 @@ extension AppStore {
                        shortcutLabel: "⌘Z", separatorBefore: true) { [weak self] in self?.undoEdit() },
 
             // Terminal
-            AppCommand(id: "term.new", title: L("New Terminal", "新建终端"), symbol: "plus.rectangle", group: .terminal,
-                       key: "t", modifiers: .command) { [weak self] in self?.terminals.openInCurrentProject() },
+            AppCommand(id: "term.new", title: L("New Terminal Tab", "新建终端标签"), symbol: "plus.rectangle", group: .terminal,
+                       key: "t", modifiers: .command) { [weak self] in self?.terminals.newTab() },
+            AppCommand(id: "term.newHome", title: L("New Terminal Tab in Home Folder", "在主目录新建终端标签"), symbol: "house",
+                       group: .terminal) { [weak self] in self?.terminals.openHome() },
+            // As in the IDE (Maximize Tool Window): the terminals fill the window, and go back.
+            AppCommand(id: "term.maximize", title: L("Maximize Terminal", "最大化终端"), symbol: "arrow.up.left.and.arrow.down.right",
+                       group: .terminal, key: "'", modifiers: [.command, .shift]) { [weak self] in self?.terminals.toggleMaximized() },
+            // As in Terminal; ⌘1–⌘9 pick a tab by its place while a terminal has the keyboard.
+            AppCommand(id: "term.nextTab", title: L("Next Terminal Tab", "下一个终端标签"), symbol: "chevron.down", group: .terminal,
+                       shortcutLabel: "⌃⇥") { [weak self] in _ = self?.terminals.cycle(1) },
+            AppCommand(id: "term.prevTab", title: L("Previous Terminal Tab", "上一个终端标签"), symbol: "chevron.up", group: .terminal,
+                       shortcutLabel: "⌃⇧⇥") { [weak self] in _ = self?.terminals.cycle(-1) },
             AppCommand(id: "term.focus", title: L("Focus Terminal", "聚焦终端"), symbol: "terminal", group: .terminal) { [weak self] in
                 self?.terminals.focusActive()
             },
@@ -327,9 +371,8 @@ extension AppStore {
                        key: "t", modifiers: [.command, .option]) { [weak self] in self?.insertReferenceInTerminal() },
             // ⌘K belongs to Commit; with a terminal focused, Commit hands it to the terminal.
             AppCommand(id: "term.clear", title: L("Clear Terminal", "清空终端"), symbol: "clear", group: .terminal,
-                       key: "k", modifiers: .command, separatorBefore: true,
-                       isEnabled: { [weak self] in self?.terminals.focusedID != nil }) { [weak self] in self?.terminals.clearFocused() },
-            AppCommand(id: "term.close", title: L("Close Terminal", "关闭终端"), symbol: "xmark.rectangle", group: .terminal) { [weak self] in
+                       shortcutLabel: "⌘K", separatorBefore: true) { [weak self] in self?.terminals.clearFocused() },
+            AppCommand(id: "term.close", title: L("Close Terminal Tab", "关闭终端标签"), symbol: "xmark.rectangle", group: .terminal) { [weak self] in
                 _ = self?.terminals.closeFocused()
             },
         ]

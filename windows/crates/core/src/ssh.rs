@@ -7,6 +7,10 @@
 //! Such a repository's folder is kept as `ssh://me@server:2222/srv/app` in a `PathBuf`: the code that joins paths
 //! keeps working, and `location` tells it apart from a folder on this computer (`Path::join` on Windows puts a
 //! backslash in; it is read as a slash).
+//!
+//! A computer that runs Windows has no `/bin/sh`. Its ssh hands the command to `cmd.exe`, which runs the Git Bash
+//! the machine has instead (see `shell_command`), so the conversation after that is the same as with a Unix one.
+//! Git's paths there come back as `E:/work/app` rather than `/srv/app`; `is_absolute_there` takes both.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -97,7 +101,7 @@ pub struct Location {
 impl Location {
     /// The folder as a path of DiffCode's: `ssh://me@server:2222/srv/app`.
     pub fn to_path(&self) -> PathBuf {
-        PathBuf::from(format!("ssh://{}{}", self.target.label(), self.path))
+        PathBuf::from(format!("ssh://{}{}", self.target.label(), slash_path(&self.path)))
     }
 
     /// `path` (absolute, from git there) on the same computer.
@@ -131,11 +135,51 @@ pub fn location(path: &Path) -> Option<Location> {
     if inside.is_empty() {
         inside.push('/');
     }
-    Some(Location { target, path: inside })
+    Some(Location { target, path: unslashed(inside) })
+}
+
+/// The leading slash `to_path` puts in front of a Windows path taken off again, so `E:/work/app` reads back as
+/// itself: `/E:/work/app` is no folder on a computer that runs Windows.
+///
+/// Only a drive letter is taken off, and a drive letter is a single `A`-`Z` followed by `:` and a separator — the
+/// shape `to_path` gives nothing else, since it adds the slash only to a path that had none. A Unix folder that
+/// happens to be named `a:` (`/a:/b`) is left alone: no path there is written that way, and taking its slash off
+/// would make it a different folder.
+fn unslashed(inside: String) -> String {
+    let bytes = inside.as_bytes();
+    // A drive letter is written in capitals: git prints `E:/work/app` whatever case the folder was typed in, and a
+    // Unix folder named `a:` is a name, not a drive. Taking the slash off that one would change the folder.
+    let drive = bytes.len() >= 4
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_uppercase()
+        && bytes[2] == b':'
+        && matches!(bytes[3], b'/' | b'\\');
+    if drive { inside[1..].to_string() } else { inside }
 }
 
 pub fn is_remote(path: &Path) -> bool {
     location(path).is_some()
+}
+
+/// Whether a path git printed there is absolute, in either of the two forms a computer gives: `/srv/app` on a Unix
+/// one, `E:/work/app` (or `E:\\work\\app`) on Windows. Both are stored as they came, so a path keeps being one the
+/// shell there takes.
+pub fn is_absolute_there(p: &str) -> bool {
+    let p = p.trim();
+    p.starts_with('/') || is_drive_path(p)
+}
+
+/// `D:/code`, `d:\\code`: a path on a Windows drive.
+fn is_drive_path(p: &str) -> bool {
+    let bytes = p.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\')
+}
+
+/// A path as DiffCode keeps it in a remote folder's own path: after the computer's name, which is followed by the
+/// folder's path with a leading slash. A Unix path already has one; a Windows one (`E:/work/app`) is given one, so
+/// `ssh://home/E:/work/app` reads back as the same folder rather than running into the computer's name.
+fn slash_path(p: &str) -> String {
+    if p.starts_with('/') { p.to_string() } else { format!("/{p}") }
 }
 
 /// "me@server:/srv/app" for a folder on another computer, the path itself for one here.
@@ -163,8 +207,8 @@ impl Typed {
             let rest = &line[6..];
             let slash = rest.find('/').unwrap_or(rest.len());
             let mut path = rest[slash..].to_string();
-            // `ssh://server/~/app` names a folder in the home folder.
-            if path.starts_with("/~") {
+            // `ssh://server/~/app` names a folder in the home folder, `ssh://pc/D:/code` one on a Windows drive.
+            if path.starts_with("/~") || is_drive_path(&path[path.len().min(1)..]) {
                 path.remove(0);
             }
             (rest[..slash].to_string(), path)
@@ -176,6 +220,16 @@ impl Typed {
         let target = Target::parse(&host_part)?;
         if path_part.contains('\0') {
             return None;
+        }
+        // `me@pc:D:/work/app`: a folder named by a Windows drive letter, absolute as much as `/srv/app` is. Kept as git
+        // there writes it, `D:/work/app`, with the drive in capitals: Windows does not tell them apart, and a kept
+        // folder's path reads back a drive only in capitals (`unslashed`), so `d:/work` would come back as `/d:/work`.
+        if is_drive_path(&path_part) {
+            let mut drive = path_part[..1].to_ascii_uppercase() + &path_part[1..].replace('\\', "/");
+            while drive.len() > 3 && drive.ends_with('/') {
+                drive.pop();
+            }
+            return Some(Typed { target, path: drive, from_home: false });
         }
         while path_part.len() > 1 && path_part.ends_with('/') {
             path_part.pop();
@@ -358,20 +412,154 @@ pub fn config_arguments() -> Vec<String> {
     }
 }
 
-fn launch(target: &Target) -> (PathBuf, Vec<String>) {
-    let custom = launcher_slot().lock().unwrap().clone();
-    if let Some(started) = custom.and_then(|launcher| launcher(target)) {
-        return started;
-    }
-    let mut args = config_arguments();
+/// ssh's arguments for `target`, up to the command to run there: no terminal, no questions asked, and a connection
+/// that is given up when the computer stops answering.
+fn ssh_arguments(target: &Target) -> Vec<String> {
+    let mut args = vec!["-T".to_string()];
+    args.extend(config_arguments());
     for option in ["BatchMode=yes", "ConnectTimeout=15", "ServerAliveInterval=10", "ServerAliveCountMax=3"] {
         args.push("-o".into());
         args.push(option.into());
     }
-    args.insert(0, "-T".into());
     args.extend(target.arguments());
-    args.push("exec /bin/sh".into());
+    args
+}
+
+fn launch(target: &Target, shell: &Shell) -> (PathBuf, Vec<String>) {
+    let custom = launcher_slot().lock().unwrap().clone();
+    if let Some(started) = custom.and_then(|launcher| launcher(target)) {
+        return started;
+    }
+    let mut args = ssh_arguments(target);
+    args.push(shell_command(shell));
     (program(), args)
+}
+
+/// What ssh is told to run there, for the shell an earlier connection found.
+///
+/// On a Unix computer that is `exec /bin/sh`. A computer that runs Windows has no such file: its ssh hands the
+/// command to `cmd.exe`, so it is a command that shell takes, and what it starts is the Git Bash the machine has —
+/// which speaks the same shell language as `/bin/sh` for everything sent after this (see `PRELUDE`). `-s` reads
+/// the conversation from standard input, exactly as the commands are sent.
+fn shell_command(shell: &Shell) -> String {
+    match shell {
+        Shell::Windows(command) => command.clone(),
+        Shell::Posix => "exec /bin/sh".to_string(),
+    }
+}
+
+/// The command that starts the Git Bash at `path`, reading the conversation from standard input (`-s`).
+///
+/// `-s` is what the conversation needs: a shell that reads the script as it arrives, one line at a time, so a
+/// command runs while the connection stays open.
+///
+/// Written for `cmd.exe`, which is what a Windows `sshd` hands a command to unless DefaultShell was changed. A
+/// `sshd` set to PowerShell is not served: it reads `"…\bash.exe" -s` as a string rather than a command, and would
+/// need `&` in front, which `cmd.exe` does not take; the connection then fails with PowerShell's own words.
+///
+/// The catch is a Windows quirk: the first line of each piece of input loses its first two characters before bash
+/// sees it — `echo AAA` arrives as `u` and `cho` — however exactly ssh carried the bytes (checked with `od -c` on
+/// the other side). Every line after it arrives whole. `PAD` therefore opens each piece, so what is lost is a
+/// comment nobody needs.
+fn windows_shell(path: &str) -> String {
+    format!("\"{path}\" -s")
+}
+
+/// Opens each piece of input sent there: the line whose first two characters the shell loses. A comment, so that
+/// losing them costs nothing.
+const PAD: &str = "# padding: the first two characters of this line are lost on the way in\n";
+
+/// How a computer there starts the shell the conversation goes through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Shell {
+    /// `exec /bin/sh`: every Unix computer, and what is tried first everywhere.
+    Posix,
+    /// Windows: the command that starts its Git Bash (see `windows_shell`).
+    Windows(String),
+}
+
+fn shells() -> &'static Mutex<HashMap<Target, Shell>> {
+    static SHELLS: OnceLock<Mutex<HashMap<Target, Shell>>> = OnceLock::new();
+    SHELLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The shell to start there, from what an earlier connection found. A computer not tried yet is taken for Unix,
+/// which is what almost all of them are.
+fn shell_for(target: &Target) -> Shell {
+    shells().lock().unwrap().get(target).cloned().unwrap_or(Shell::Posix)
+}
+
+fn remember_shell(target: &Target, shell: Shell) {
+    shells().lock().unwrap().insert(target.clone(), shell);
+}
+
+/// Asked of a computer that refused `exec /bin/sh`: whether it runs Windows, and where its Git Bash is.
+///
+/// Asked only after that failure, so a Unix computer never sees this command: it costs no second connection and
+/// leaves nothing behind. The wording of the failure is no help here — `cmd.exe` translates its complaints, and a
+/// Chinese Windows says `'exec' 不是内部或外部命令`, which no match on English could catch. What is asked instead
+/// is something only `cmd.exe` can answer: `%OS%` is expanded by it and by nothing else, so `PROBE_%OS%` comes back
+/// as `PROBE_Windows_NT` there alone. The same line goes on to print where the Git Bash is, so one connection
+/// answers both: the usual installs, then the one worked out from where `git` is on the PATH (a Git on another
+/// drive), whose `…\cmd\git.exe` sits two folders below the same install's `bin\bash.exe`.
+///
+/// Each `if` is in its own brackets: joined with `&`, an `if` that is false swallows what follows it. Nothing is
+/// redirected: `2>nul` would leave a file called `nul` in a Unix home folder. (A PowerShell `sshd` cannot parse the
+/// line at all, and prints nothing.)
+const ASK_WINDOWS: &str = concat!(
+    "echo PROBE_%OS%",
+    " & (if exist \"%ProgramFiles%\\Git\\bin\\bash.exe\" echo BASH=%ProgramFiles%\\Git\\bin\\bash.exe)",
+    " & (if exist \"%LOCALAPPDATA%\\Programs\\Git\\bin\\bash.exe\" echo BASH=%LOCALAPPDATA%\\Programs\\Git\\bin\\bash.exe)",
+    " & for /f \"delims=\" %G in ('where git') do @if exist \"%~dpG..\\bin\\bash.exe\" echo BASH=%~dpG..\\bin\\bash.exe",
+);
+
+/// What a computer that refused `exec /bin/sh` answered to `ASK_WINDOWS`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Answer {
+    /// Not a Windows computer whose `sshd` runs `cmd.exe`: the failure stands as it was.
+    NotWindows,
+    /// Windows, with the first Git Bash found there, if any.
+    Windows(Option<String>),
+}
+
+fn read_answer(said: &str) -> Answer {
+    if !said.contains("PROBE_Windows_NT") {
+        return Answer::NotWindows;
+    }
+    Answer::Windows(said.lines().filter_map(|line| line.strip_prefix("BASH=")).map(str::trim).find(|p| !p.is_empty()).map(without_dot_dot))
+}
+
+/// A path with its `..` taken out: `D:\Git\cmd\..\bin\bash.exe` is `D:\Git\bin\bash.exe`.
+///
+/// The PATH route finds the shell as `…\cmd\..\bin\bash.exe`, which `cmd.exe` and `if exist` both take, but which
+/// is worth tidying before it is handed to ssh as a command: what ssh passes on is read once more by `cmd.exe`, and
+/// the shortest path is the one least likely to be misread there.
+fn without_dot_dot(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split(['\\', '/']) {
+        match part {
+            // `..` undoes the folder before it; at the start there is nothing to undo.
+            ".." => {
+                parts.pop();
+            }
+            "" if parts.is_empty() => parts.push(part),
+            "" => {}
+            other => parts.push(other),
+        }
+    }
+    parts.join("\\")
+}
+
+/// Runs `command` there with no shell named, and returns what it printed. None when ssh could not be started.
+fn ask(target: &Target, command: &str) -> Option<String> {
+    let mut args = ssh_arguments(target);
+    args.push(command.to_string());
+    let mut process = Command::new(program());
+    process.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    crate::git::hide_console(&mut process);
+    let child = process.spawn().ok()?;
+    let output = child.wait_with_output().ok()?;
+    Some(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 /// The most connections one computer gets: commands run side by side up to this many.
@@ -396,7 +584,10 @@ printf '\n@@DC-READY\n'
 
 /// One request: `command` (a shell command line) with `input` on its standard input, both outputs kept apart.
 pub fn request(command: &str, input: Option<&[u8]>) -> String {
-    let mut text = String::new();
+    // `PAD` opens every request, not just the first, and before its input: on Windows the shell there loses the first
+    // two characters of each piece of input it is handed, so what is lost is a comment rather than the start of a
+    // command. A Unix shell runs the comment and loses nothing.
+    let mut text = PAD.to_string();
     let mut source = "/dev/null";
     if let Some(input) = input {
         text.push_str("$__dc_b >\"$__dc_d/i\" <<'@@DC-INPUT'\n");
@@ -404,6 +595,9 @@ pub fn request(command: &str, input: Option<&[u8]>) -> String {
         text.push_str("@@DC-INPUT\n");
         source = "\"$__dc_d/i\"";
     }
+    // A subshell, not braces: several commands end in `exit` (adding a repository, the undo folder), which in a
+    // subshell only sets the status but in braces would end the shell and with it the connection. A bracket left
+    // open at the end of a line is read on into the next, so the two lines need not arrive together.
     text.push_str(&format!("( {command}\n) <{source} >\"$__dc_d/o\" 2>\"$__dc_d/e\"; __dc_end\n"));
     text
 }
@@ -444,8 +638,46 @@ struct Session {
 
 impl Session {
     /// Starts ssh and waits until the shell there is ready, up to `timeout`.
+    ///
+    /// The shell an earlier connection found is used. A computer not tried yet is asked for `exec /bin/sh` first,
+    /// which every Unix computer answers; when that fails and what ssh printed says the computer runs Windows, the
+    /// Git Bash it has is looked for and the connection made again. Unix computers therefore pay nothing for this:
+    /// one connection, and no command of ours run in their shell.
     fn connect(target: &Target, timeout: Duration) -> Result<Session, Error> {
-        let (program, args) = launch(target);
+        let shell = shell_for(target);
+        let tried = shell.clone();
+        let result = Self::start(target, &shell, timeout);
+        // Only the first attempt on a computer is worth a second look, and only when it failed for the Windows
+        // reason: a refused login or an unreachable host says nothing about the shell there.
+        let Err(error) = result else { return result };
+        if tried != Shell::Posix || error.kind != Kind::Remote {
+            return Err(error);
+        }
+        // What refused it: a Windows computer, and where its Git Bash is — or none, which is worth saying plainly.
+        // Neither answer is kept, so Git installed there afterwards is found at the next try.
+        let bash = match ask(target, ASK_WINDOWS).map(|said| read_answer(&said)) {
+            Some(Answer::Windows(Some(bash))) => bash,
+            Some(Answer::Windows(None)) => {
+                let detail = l(
+                    "This computer runs Windows, but no Git Bash was found there. Install Git for Windows first.",
+                    "这台电脑是 Windows，但没有找到 Git Bash，请先安装 Git for Windows。",
+                )
+                .to_string();
+                return Err(Error { kind: Kind::Remote, target: target.clone(), detail });
+            }
+            Some(Answer::NotWindows) | None => return Err(error),
+        };
+        let shell = Shell::Windows(windows_shell(&bash));
+        let result = Self::start(target, &shell, timeout);
+        if result.is_ok() {
+            remember_shell(target, shell);
+        }
+        result
+    }
+
+    /// One attempt: starts ssh with `shell`, and waits until that shell is ready.
+    fn start(target: &Target, shell: &Shell, timeout: Duration) -> Result<Session, Error> {
+        let (program, args) = launch(target, shell);
         let mut command = Command::new(&program);
         command.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         crate::git::hide_console(&mut command);
@@ -494,7 +726,9 @@ impl Session {
                 crate::git::terminate(pid);
             }
         });
-        let ready = session.send(PRELUDE).and_then(|_| loop {
+        // `PAD` first: on Windows the shell there loses the first two characters of the first line it reads.
+        // A Unix shell runs the comment and loses nothing, so both take the same opening.
+        let ready = session.send(PAD).and_then(|_| session.send(PRELUDE)).and_then(|_| loop {
             if session.read_line()? == "@@DC-READY" {
                 break Ok(());
             }
@@ -804,6 +1038,45 @@ fn wait_for_writes(target: &Target) {
     }
 }
 
+/// The repositories in a plain folder there, `max_depth` levels down — what `git::nested_repositories` does on this
+/// computer, asked of the shell there because the disk is not here.
+///
+/// One command walks the folders and prints the ones holding a `.git`, as the local walk does: a `.git` folder, or a
+/// file naming one elsewhere. Folders whose name starts with `.` are skipped, as there, so nothing is looked for
+/// inside `.cache` and the like.
+pub fn nested_repositories(at: &Location, max_depth: usize) -> Vec<PathBuf> {
+    let script = format!(
+        concat!(
+            "cd -- {} || exit 1\n",
+            "find . -maxdepth {} -name .git -prune -print 2>/dev/null",
+        ),
+        quote(&at.path),
+        max_depth + 1,
+    );
+    let Ok(reply) = run(&at.target, &script, None) else { return Vec::new() };
+    if reply.status != 0 {
+        return Vec::new();
+    }
+    repositories_found(at, &reply.output_text())
+}
+
+/// The repositories `find` printed in `at` (`./business/.git` names `business`), as folders there.
+fn repositories_found(at: &Location, said: &str) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = said
+        .lines()
+        // `./business/.git` names the repository `./business`.
+        .filter_map(|line| line.trim().strip_suffix("/.git"))
+        .map(|folder| folder.trim_start_matches("./"))
+        // A folder whose name starts with `.` is skipped, as the walk here skips it.
+        .filter(|folder| !folder.is_empty() && !folder.split('/').any(|part| part.starts_with('.')))
+        .map(|folder| format!("{}/{}", at.path.trim_end_matches('/'), folder))
+        .map(|path| at.sibling(&path))
+        .collect();
+    found.sort();
+    found.truncate(crate::git::DISCOVERY_LIMIT);
+    found
+}
+
 /// `git <args>` in `directory` there, with `env` added to git's own. Blocks.
 pub fn git(target: &Target, directory: &str, args: &[String], env: &[(String, String)], input: Option<&[u8]>) -> Result<Reply, Error> {
     let mut line = format!("cd -- {} && ", quote(directory));
@@ -921,6 +1194,126 @@ pub(crate) mod tests {
         assert_eq!((at.target.label(), at.path.as_str()), ("me@server".into(), "/srv/node_modules/@types"));
         assert_eq!(Typed::parse("server"), None);
         assert_eq!(Typed::parse("server:~other/app"), None);
+    }
+
+    #[test]
+    fn a_windows_computer_names_its_folders_with_a_drive_letter() {
+        // `me@server:E:/work/app` is absolute there, not a folder in the home one.
+        let drive = Typed::parse("home:E:/work/app").unwrap();
+        assert_eq!((drive.target.label(), drive.path.as_str(), drive.from_home), ("home".into(), "E:/work/app", false));
+        assert_eq!(drive.shell_word(), "'E:/work/app'");
+        // The folder is kept and read back as the same one, so a project added now is found again at the next start.
+        let at = Location { target: Target::parse("home").unwrap(), path: "E:/work/app".into() };
+        assert_eq!(at.to_path(), PathBuf::from("ssh://home/E:/work/app"));
+        assert_eq!(location(&at.to_path()), Some(at.clone()));
+        assert_eq!(at.display(), "home:E:/work/app");
+        // Its files are named under it, as for a Unix folder.
+        assert_eq!(location(&at.to_path().join("src").join("a.txt")).unwrap().path, "E:/work/app/src/a.txt");
+        // A Unix path is untouched by any of it.
+        let srv = Location { target: Target::parse("home").unwrap(), path: "/srv/app".into() };
+        assert_eq!(srv.to_path(), PathBuf::from("ssh://home/srv/app"));
+        assert_eq!(location(&srv.to_path()), Some(srv.clone()));
+        // A Unix folder whose name starts like a drive letter keeps its slash: `a:` is a name there, not a drive.
+        let named = Location { target: Target::parse("home").unwrap(), path: "/a:/b".into() };
+        assert_eq!(named.to_path(), PathBuf::from("ssh://home/a:/b"));
+        assert_eq!(location(&named.to_path()), Some(named.clone()));
+        // The other ways to type one give the same folder, as git there writes it.
+        for typed in ["home:e:\\work\\app\\", "home:E:\\work\\app", "ssh://home/E:/work/app", "ssh://home/e:/work/app/"] {
+            let same = Typed::parse(typed).unwrap();
+            assert_eq!((same.path.as_str(), same.from_home), ("E:/work/app", false), "{typed}");
+        }
+        // A lowercase drive is kept in capitals, so it reads back as the folder it was.
+        let lower = Location { target: Target::parse("home").unwrap(), path: Typed::parse("home:d:/code").unwrap().path };
+        assert_eq!(location(&lower.to_path()).unwrap().path, "D:/code");
+        // A bare drive still is one.
+        assert_eq!(Typed::parse("home:E:/").unwrap().path.as_str(), "E:/");
+        // Not a drive: a single letter and no slash is a folder in the home one.
+        assert!(Typed::parse("home:E").unwrap().from_home);
+        // What `git rev-parse --show-toplevel` prints there is absolute too.
+        assert!(is_absolute_there("E:/work/app"));
+        assert!(is_absolute_there("E:\\work\\app"));
+        assert!(is_absolute_there("/srv/app"));
+        assert!(!is_absolute_there("E:"));
+        assert!(!is_absolute_there("src/app"));
+        assert!(!is_absolute_there(""));
+    }
+
+    /// Projects saved before Windows remotes worked are `ssh://host/srv/app`; they must read back unchanged.
+    #[test]
+    fn a_folder_saved_before_windows_remotes_still_reads_back_the_same() {
+        for (saved, path, shown) in [
+            ("ssh://me@server:2222/srv/app", "/srv/app", "ssh://me@server:2222/srv/app"),
+            ("ssh://me@server:2222/home/me/code", "/home/me/code", "ssh://me@server:2222/home/me/code"),
+            // Without a port the address is shown as scp writes it, as it always was.
+            ("ssh://home/srv/my app", "/srv/my app", "home:/srv/my app"),
+            // The root itself, and a folder whose name merely starts like a drive: a drive letter is a capital, so
+            // a lowercase name is a folder and keeps its slash.
+            ("ssh://home/srv", "/srv", "home:/srv"),
+            ("ssh://home/a:/b", "/a:/b", "home:/a:/b"),
+        ] {
+            let at = location(Path::new(saved)).unwrap_or_else(|| panic!("{saved}"));
+            assert_eq!(at.path, path, "{saved}");
+            assert_eq!(at.to_path(), PathBuf::from(saved), "{saved}");
+            assert_eq!(at.display(), shown, "{saved}");
+        }
+    }
+
+    #[test]
+    fn repositories_in_a_plain_folder_there_are_named_from_what_the_shell_prints() {
+        // What `find . -maxdepth 2 -name .git -prune -print` prints in `E:/work`.
+        let said = "./business/.git\n./business-infra/.git\n./business-server-java/.git\n";
+        let at = Location { target: Target::parse("home").unwrap(), path: "E:/work".into() };
+        // A folder whose name starts with `.` is not looked in, as on this computer.
+        let said = format!("{said}./.cache/old/.git\n./sub/.hidden/.git\n");
+        let found: Vec<String> = repositories_found(&at, &said).iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(found, [
+            "ssh://home/E:/work/business".to_string(),
+            "ssh://home/E:/work/business-infra".to_string(),
+            "ssh://home/E:/work/business-server-java".to_string(),
+        ]);
+        // Each reads back as the folder git there would name.
+        for path in &found {
+            let at = location(Path::new(path)).unwrap();
+            assert!(at.path.starts_with("E:/work/"), "{path}");
+        }
+    }
+
+
+    /// What `cmd.exe` prints for `ASK_WINDOWS` (with the space `echo` leaves before `&`, and Windows line ends), and
+    /// what a computer that is not one prints.
+    #[test]
+    fn a_windows_computer_is_told_by_what_cmd_prints() {
+        let usual = "PROBE_Windows_NT \r\nBASH=C:\\Program Files\\Git\\bin\\bash.exe\r\nBASH=C:\\Program Files\\Git\\cmd\\..\\bin\\bash.exe\r\n";
+        assert_eq!(read_answer(usual), Answer::Windows(Some("C:\\Program Files\\Git\\bin\\bash.exe".into())));
+        // A Git on another drive, found from the PATH.
+        let elsewhere = "PROBE_Windows_NT \r\nBASH=E:\\Tools\\Git\\cmd\\..\\bin\\bash.exe\r\n";
+        assert_eq!(read_answer(elsewhere), Answer::Windows(Some("E:\\Tools\\Git\\bin\\bash.exe".into())));
+        assert_eq!(read_answer("PROBE_Windows_NT \r\n"), Answer::Windows(None));
+        // A Unix shell leaves `%OS%` alone, and a PowerShell `sshd` prints nothing.
+        for other in ["PROBE_%OS%\n", ""] {
+            assert_eq!(read_answer(other), Answer::NotWindows, "{other:?}");
+        }
+        // Nothing in the question is redirected: `2>nul` makes a file called `nul` in a Unix home folder.
+        assert!(!ASK_WINDOWS.contains('>'), "{ASK_WINDOWS}");
+    }
+
+    #[test]
+    fn the_shell_there_is_started_the_way_that_shell_wants_it() {
+        // A quoted path on its own is what `cmd.exe` takes, and `-s` is what reads the conversation from standard
+        // input. No `&` in front: that is PowerShell's way of calling one, and `cmd.exe` would not take it.
+        assert_eq!(windows_shell("C:\\Program Files\\Git\\bin\\bash.exe"), "\"C:\\Program Files\\Git\\bin\\bash.exe\" -s");
+    }
+
+    /// The subshell keeps a command's `exit` from ending the shell the whole conversation goes through.
+    #[test]
+    fn a_request_leaves_its_command_in_a_subshell() {
+        let sent = request("cd -- '/srv/app' || exit 4", None);
+        assert!(sent.starts_with(PAD), "{sent}");
+        assert!(request("cat", Some(b"x")).starts_with(PAD), "the pad comes before the input too");
+        // Opened with `( ` and closed by `)`, on its own line: what `exit` ends is that subshell.
+        assert!(sent.contains("( cd -- '/srv/app' || exit 4\n)"), "{sent}");
+        // Not braces, which would end the shell itself.
+        assert!(!sent.contains("{ "), "{sent}");
     }
 
     #[test]
@@ -1082,7 +1475,7 @@ pub(crate) mod tests {
         let target = Target::parse(&host).unwrap();
         let make = "d=$(mktemp -d \"${TMPDIR:-/tmp}/diffcode-test.XXXXXX\") && cd \"$d\" && git init -q -b main \
                     && git config user.email test@example.com && git config user.name 'Test Author' \
-                    && git config commit.gpgsign false && printf 'one\\n' >a.txt && pwd -P";
+                    && git config commit.gpgsign false && git config core.autocrlf false && printf 'one\\n' >a.txt && pwd -P";
         let made = run(&target, make, None).unwrap();
         assert_eq!(made.status, 0, "{}", made.error_text());
         let path = made.output_text().trim().to_string();

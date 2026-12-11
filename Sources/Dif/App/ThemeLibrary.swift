@@ -80,7 +80,10 @@ final class ThemeLibrary {
     }
 
     func refreshCustomThemes() {
-        let themes = Self.customThemes(in: folder)
+        applyCustomThemes(Self.customThemes(in: folder))
+    }
+
+    func applyCustomThemes(_ themes: [CustomTheme]) {
         if themes != customThemes { customThemes = themes }
     }
 

@@ -46,6 +46,46 @@ impl Appearance {
     }
 }
 
+/// What stands for a commit's author in the Log and the Git graph (#82).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthorAvatars {
+    /// Their name alone.
+    Off,
+    /// A letter in a circle, coloured by the name.
+    Letters,
+    /// GitHub's picture for the commit email, for a repository on github.com; else the letter.
+    GitHub,
+}
+
+impl AuthorAvatars {
+    pub const ALL: [AuthorAvatars; 3] = [AuthorAvatars::Off, AuthorAvatars::Letters, AuthorAvatars::GitHub];
+
+    pub fn title(self) -> String {
+        match self {
+            AuthorAvatars::Off => l("Off", "不显示"),
+            AuthorAvatars::Letters => l("Initials", "首字母"),
+            AuthorAvatars::GitHub => l("GitHub", "GitHub 头像"),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            AuthorAvatars::Off => "off",
+            AuthorAvatars::Letters => "letters",
+            AuthorAvatars::GitHub => "github",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<AuthorAvatars> {
+        AuthorAvatars::ALL.into_iter().find(|a| a.key() == key)
+    }
+
+    /// Whether GitHub's picture may be asked for in a repository: the setting says so and GitHub hosts it.
+    pub fn github(self, on_github: bool) -> bool {
+        self == AuthorAvatars::GitHub && on_github
+    }
+}
+
 /// The interface language; read once at launch, so a change shows after a restart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -161,6 +201,10 @@ pub struct Settings {
     pub git_graph_maximized: bool,
     /// How wide the Git graph's branch list is, as the user dragged it (unscaled); None is the usual width.
     pub git_graph_branches_width: Option<f32>,
+    /// The Git graph shows the selected commit's message and files on its right (#77).
+    pub git_graph_details: bool,
+    /// How wide those details are, as the user dragged them (unscaled); None is the usual width.
+    pub git_graph_details_width: Option<f32>,
     /// How much of the side-by-side diff the left side takes, as the user dragged the line between them; None is half.
     pub diff_split: Option<f32>,
     /// Keep the file tree's selection on whatever file the viewer shows.
@@ -170,6 +214,10 @@ pub struct Settings {
     /// The Changes list is git's index, staged and unstaged, and Commit commits what is staged (#35); off, ticks pick
     /// what to commit and the index is left alone.
     pub use_staging_area: bool,
+    /// Commit and Push shows the push dialog before pushing (#62); off, it pushes to the upstream at once.
+    pub confirm_commit_push: bool,
+    /// The proxy git uses for remotes over HTTPS and SSH, such as http://127.0.0.1:7890 (#66); None: git's own settings.
+    pub network_proxy: Option<String>,
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     pub terminal_visible: bool,
     /// Projects in the sidebar, in order, and the one selected.
@@ -180,9 +228,19 @@ pub struct Settings {
     /// Plain folders the user added (not repositories themselves): the repositories in each are listed under it as
     /// a group (#32).
     pub groups: Vec<PathBuf>,
+    /// Projects and groups set aside below the sidebar's divider, as less used (#64), and whether they are folded away.
+    pub inactive: Vec<PathBuf>,
+    pub inactive_folded: bool,
+    /// The projects as a row of tabs along the top of the window rather than the list in the sidebar (#64).
+    pub project_tabs: bool,
+    /// What stands for a commit's author in the Log and the Git graph (#82).
+    pub author_avatars: AuthorAvatars,
     /// The window's place: x, y, width, height in pixels, and whether maximised.
     pub window: Option<(i32, i32, i32, i32, bool)>,
     pub recent_actions: Vec<String>,
+    /// The user's own shortcuts (#74): a command and its keys ("Ctrl+Shift+K"), empty for none. Those not here are the
+    /// defaults.
+    pub shortcuts: Vec<(String, String)>,
     /// Look for a newer release at launch and daily (Windows).
     pub check_updates: bool,
     /// A release the user chose to skip: not offered again until a newer one.
@@ -236,7 +294,7 @@ fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
 }
 
 /// What a window of one folder's repositories never writes.
-const MAIN_WINDOW_KEYS: [&str; 5] = ["project", "selectedProject", "collapsed", "group", "window"];
+const MAIN_WINDOW_KEYS: [&str; 7] = ["project", "selectedProject", "collapsed", "group", "inactive", "inactiveFolded", "window"];
 
 fn clamp(v: f32, (lo, hi): (f32, f32)) -> f32 {
     v.clamp(lo, hi)
@@ -276,17 +334,26 @@ impl Default for Settings {
             log_message_height: None,
             git_graph_maximized: false,
             git_graph_branches_width: None,
+            git_graph_details: true,
+            git_graph_details_width: None,
             diff_split: None,
             follow_file: false,
             show_ignored_files: false,
             use_staging_area: false,
+            confirm_commit_push: true,
+            network_proxy: None,
             terminal_visible: false,
+            inactive: Vec::new(),
+            inactive_folded: false,
+            project_tabs: false,
+            author_avatars: AuthorAvatars::GitHub,
             projects: Vec::new(),
             selected_project: None,
             collapsed: Vec::new(),
             groups: Vec::new(),
             window: None,
             recent_actions: Vec::new(),
+            shortcuts: Vec::new(),
             check_updates: true,
             skipped_update: None,
             editor: None,
@@ -317,7 +384,12 @@ impl Settings {
                 "project" => s.projects.push(PathBuf::from(v)),
                 "collapsed" => s.collapsed.push(PathBuf::from(v)),
                 "group" => s.groups.push(PathBuf::from(v)),
+                "inactive" => s.inactive.push(PathBuf::from(v)),
                 "recentAction" => s.recent_actions.push(v.to_string()),
+                "shortcut" => {
+                    let (id, keys) = v.split_once(' ').unwrap_or((v, ""));
+                    s.shortcuts.push((id.to_string(), keys.trim().to_string()));
+                }
                 _ => {
                     map.insert(k, v);
                 }
@@ -386,13 +458,20 @@ impl Settings {
         s.log_message_height = f("logMessageHeight").map(|v| v.max(0.0));
         s.git_graph_maximized = b("gitGraphMaximized").unwrap_or(false);
         s.git_graph_branches_width = f("gitGraphBranchesWidth").map(|v| v.max(0.0));
+        s.git_graph_details = b("gitGraphDetails").unwrap_or(true);
+        s.git_graph_details_width = f("gitGraphDetailsWidth").map(|v| v.max(0.0));
         s.diff_split = f("diffSplit").map(|v| v.clamp(0.05, 0.95));
         s.follow_file = b("followFile").unwrap_or(false);
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
+        s.confirm_commit_push = b("confirmCommitPush").unwrap_or(true);
+        s.network_proxy = name("networkProxy");
         s.prominent_scrollbars = b("prominentScrollbars").unwrap_or(false);
         s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
+        s.inactive_folded = b("inactiveFolded").unwrap_or(false);
+        s.project_tabs = b("projectTabs").unwrap_or(false);
+        s.author_avatars = map.get("authorAvatars").and_then(|v| AuthorAvatars::from_key(v)).unwrap_or(AuthorAvatars::GitHub);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
         if let Some(command) = name("editorCommand") {
@@ -473,12 +552,20 @@ impl Settings {
         if let Some(v) = self.git_graph_branches_width {
             put("gitGraphBranchesWidth", v.to_string());
         }
+        put("gitGraphDetails", self.git_graph_details.to_string());
+        if let Some(v) = self.git_graph_details_width {
+            put("gitGraphDetailsWidth", v.to_string());
+        }
         if let Some(v) = self.diff_split {
             put("diffSplit", v.to_string());
         }
         put("followFile", self.follow_file.to_string());
         put("showIgnoredFiles", self.show_ignored_files.to_string());
         put("useStagingArea", self.use_staging_area.to_string());
+        put("confirmCommitPush", self.confirm_commit_push.to_string());
+        if let Some(p) = &self.network_proxy {
+            put("networkProxy", p.clone());
+        }
         put("prominentScrollbars", self.prominent_scrollbars.to_string());
         put("scrollIntoNextFile", self.scroll_into_next_file.to_string());
         put("terminalVisible", self.terminal_visible.to_string());
@@ -512,8 +599,17 @@ impl Settings {
         for p in &self.groups {
             put("group", p.display().to_string());
         }
+        for p in &self.inactive {
+            put("inactive", p.display().to_string());
+        }
+        put("inactiveFolded", self.inactive_folded.to_string());
+        put("projectTabs", self.project_tabs.to_string());
+        put("authorAvatars", self.author_avatars.key().into());
         for a in &self.recent_actions {
             put("recentAction", a.clone());
+        }
+        for (id, keys) in &self.shortcuts {
+            put("shortcut", if keys.is_empty() { id.clone() } else { format!("{id} {keys}") });
         }
         out
     }
@@ -588,6 +684,8 @@ mod tests {
         let mut s = Settings::load(&file);
         assert_eq!(s.appearance, Appearance::Dark);
         assert_eq!(s.scheme, "default");
+        assert_eq!(s.author_avatars, AuthorAvatars::GitHub);
+        s.author_avatars = AuthorAvatars::Letters;
         s.scheme = "custom:My Theme".into();
         s.unified = true;
         s.wrap_lines = true;
@@ -602,6 +700,8 @@ mod tests {
         s.log_message_height = Some(96.0);
         s.git_graph_maximized = true;
         s.git_graph_branches_width = Some(312.0);
+        s.git_graph_details = false;
+        s.git_graph_details_width = Some(280.0);
         s.diff_split = Some(0.375);
         s.groups = vec![PathBuf::from("C:\\work"), PathBuf::from("D:\\x y")];
         s.skipped_update = Some("0.3.1".into());
@@ -615,6 +715,21 @@ mod tests {
         s.save();
         let t = Settings::load(&file);
         assert_eq!(t, s);
+    }
+
+    /// GitHub is asked for authors' pictures only when the setting says so and the repository is there (#82).
+    #[test]
+    fn github_pictures_need_the_setting_and_a_github_remote() {
+        assert!(AuthorAvatars::GitHub.github(true));
+        assert!(!AuthorAvatars::GitHub.github(false));
+        assert!(!AuthorAvatars::Letters.github(true));
+        assert!(!AuthorAvatars::Off.github(true));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        std::fs::write(&file, "authorAvatars=off\n").unwrap();
+        assert_eq!(Settings::load(&file).author_avatars, AuthorAvatars::Off);
+        std::fs::write(&file, "authorAvatars=someday\n").unwrap();
+        assert_eq!(Settings::load(&file).author_avatars, AuthorAvatars::GitHub);
     }
 
     /// Two windows share the file: each writes only what it changed, over what the other wrote (#27).

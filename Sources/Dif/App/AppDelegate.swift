@@ -56,8 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         mainStore.settings.applyAppearance()
         buildMenu()
-        NotificationCenter.default.addObserver(self, selector: #selector(shortcutsChanged), name: .difShortcutsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
+        // The user's own shortcuts (#74) go on the menu bar's items as they change.
+        NotificationCenter.default.addObserver(forName: .difShortcutsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.buildMenu() }
+        }
         window = makeWindow(for: mainStore)
         window.center()
         window.setFrameAutosaveName("DifMainWindow")
@@ -200,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.unhide(nil)
         bringForward(store)
         let items = busy.map { owner, session in
-            DialogRequest.Item(title: session.processName, detail: owner.project(session.projectID)?.name ?? session.directory.lastPathComponent,
+            DialogRequest.Item(title: session.processName, detail: session.projectID.flatMap(owner.project)?.name ?? session.directory.lastPathComponent,
                                symbol: "terminal")
         }
         let title: String
@@ -353,10 +356,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.colorSpace = .sRGB
 
         // An empty compact toolbar gives the title bar enough height to centre the traffic lights on our headers.
-        let toolbar = NSToolbar(identifier: "main")
-        toolbar.showsBaselineSeparator = false
-        window.toolbar = toolbar
-        window.toolbarStyle = .unifiedCompact
+        if !Self.toolbarTakesClicks {
+            let toolbar = NSToolbar(identifier: "main")
+            toolbar.showsBaselineSeparator = false
+            window.toolbar = toolbar
+            window.toolbarStyle = .unifiedCompact
+        }
 
         let host = NSHostingView(rootView: RootView().environment(store))
         host.sizingOptions = []
@@ -367,6 +372,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let titlebar = window.frame.height - window.contentLayoutRect.height
         if titlebar > 20 { store.titlebarHeight = titlebar }
         return window
+    }
+
+    /// Whether a toolbar would take the clicks meant for our headers under it. macOS 26.0 puts a glass layer in the
+    /// toolbar that does (#79; Apple's FB18201935, gone in later versions): there the window has no toolbar, and the
+    /// headers follow the plain title bar's height.
+    private static var toolbarTakesClicks: Bool {
+        #if DEBUG || DIF_HOOKS
+        if ProcessInfo.processInfo.environment["DIF_NO_TOOLBAR"] != nil { return true }
+        #endif
+        return toolbarTakesClicks(on: ProcessInfo.processInfo.operatingSystemVersion)
+    }
+
+    nonisolated static func toolbarTakesClicks(on version: OperatingSystemVersion) -> Bool {
+        version.majorVersion == 26 && version.minorVersion == 0
     }
 
     /// Opens a folder's repositories in a window of their own, or brings forward the window that has them (#27). A
@@ -447,7 +466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !busy.isEmpty else { return true }
         busy.forEach { $0.pollForeground() }
         let items = busy.map { session in
-            DialogRequest.Item(title: session.processName, detail: store.project(session.projectID)?.name ?? session.directory.lastPathComponent,
+            DialogRequest.Item(title: session.processName, detail: session.projectID.flatMap(store.project)?.name ?? session.directory.lastPathComponent,
                                symbol: "terminal")
         }
         store.ask(DialogRequest(style: .caution, symbol: "xmark.square",
@@ -494,7 +513,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func installEventMonitor() {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown]) { [weak self] event in
             guard let self else { return event }
-            if ShortcutRecorder.isRecording { return event }
             let store = self.store(for: event.window) ?? self.store
             switch event.type {
             case .flagsChanged:
@@ -507,9 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.shiftDownAt = nil
                     if let last = self.lastShiftTap, event.timestamp - last < 0.45 {
                         self.lastShiftTap = nil
-                        if let command = store.commands.first(where: { store.shortcuts.binding(for: $0) == .doubleShift }) {
-                            command.action()
-                        }
+                        store.showQuickOpen(.all)
                     } else {
                         self.lastShiftTap = event.timestamp
                     }
@@ -535,8 +551,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     // MARK: Menu
-
-    @objc private func shortcutsChanged() { buildMenu() }
 
     private func buildMenu() {
         let main = NSMenu()
@@ -575,16 +589,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         edit.addItem(withTitle: L("Paste", "粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: L("Select All", "全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(.separator())
-        for command in commands where command.id.hasPrefix("edit.") {
-            edit.addItem(commandMenuItem(command))
-        }
+        edit.addItem(ClosureMenuItem(L("Find…", "查找…"), key: "f", modifiers: .command) { [weak self] in self?.store.viewer.showFind() })
+        edit.addItem(ClosureMenuItem(L("Find Next", "查找下一个"), key: "g", modifiers: .command) { [weak self] in self?.store.viewer.stepFind(1) })
+        edit.addItem(ClosureMenuItem(L("Find Previous", "查找上一个"), key: "g", modifiers: [.command, .shift]) { [weak self] in self?.store.viewer.stepFind(-1) })
         add(edit, title: L("Edit", "编辑"), to: main)
 
         add(menu(for: .view, commands), title: AppCommand.Group.view.title, to: main)
         let navigate = menu(for: .navigate, commands)
         // F7 needs Fn on most Mac keyboards, so the IDE's "Next/Previous Change" chord works too.
-        for command in commands where ["nav.nextChange", "nav.prevChange"].contains(command.id) {
-            let item = commandMenuItem(command)
+        for (title, key, delta) in [("Next Change", "\u{F701}", 1), ("Previous Change", "\u{F700}", -1)] {
+            let item = ClosureMenuItem(title, key: key, modifiers: [.control, .option, .shift]) { [weak self] in self?.store.viewer.stepDifference(delta) }
             item.isHidden = true
             item.allowsKeyEquivalentWhenHidden = true
             navigate.addItem(item)
@@ -622,29 +636,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// Shifted punctuation must be given as the shifted character for AppKit to match it reliably.
+    private static let shifted: [String: String] = ["]": "}", "[": "{", ".": ">", ",": "<", "/": "?"]
+
     private func menu(for group: AppCommand.Group, _ commands: [AppCommand]) -> NSMenu {
         let menu = NSMenu()
-        for command in commands where command.group == group && !command.id.hasPrefix("edit.") && !["nav.nextChange", "nav.prevChange"].contains(command.id) {
+        for command in commands where command.group == group {
             if command.separatorBefore { menu.addItem(.separator()) }
-            menu.addItem(commandMenuItem(command))
+            var key = command.key
+            var modifiers = command.modifiers
+            if modifiers.contains(.shift), let replacement = Self.shifted[key] {
+                key = replacement
+                modifiers.remove(.shift)
+            }
+            let title = command.shortcutLabel.map { "\(command.title)    \($0)" } ?? command.title
+            // The command of the window in front, whichever window that is when it runs.
+            let id = command.id
+            let item = ClosureMenuItem(title, key: key, modifiers: modifiers) { [weak self] in self?.command(id)?.action() }
+            if command.isEnabled != nil {
+                item.enabledWhen = { [weak self] in self?.command(id)?.isEnabled?() ?? false }
+            }
+            menu.addItem(item)
         }
         return menu
-    }
-
-    private func commandMenuItem(_ command: AppCommand) -> NSMenuItem {
-        var key = command.key
-        var modifiers = command.modifiers
-        if modifiers.contains(.shift), let replacement = KeyboardBinding.shifted[key] {
-            key = replacement
-            modifiers.remove(.shift)
-        }
-        let title = command.shortcutLabel.map { "\(command.title)    \($0)" } ?? command.title
-        let id = command.id
-        let item = ClosureMenuItem(title, key: key, modifiers: modifiers) { [weak self] in self?.command(id)?.action() }
-        if command.isEnabled != nil {
-            item.enabledWhen = { [weak self] in self?.command(id)?.isEnabled?() ?? false }
-        }
-        return item
     }
 
     /// The window in front's command `id`.

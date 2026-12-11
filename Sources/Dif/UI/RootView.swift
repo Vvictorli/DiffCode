@@ -12,13 +12,23 @@ struct RootView: View {
     var body: some View {
         ZStack(alignment: .top) {
             GeometryReader { proxy in
-                let bounds = CGRect(origin: .zero, size: proxy.size)
+                // The projects as tabs (#64): the title bar's row, over every part.
+                let tabs = store.tabsHeight
+                let bounds = CGRect(x: 0, y: 0, width: proxy.size.width, height: max(0, proxy.size.height - tabs))
                 let layout = WindowLayout.solve(store.settings.layout, shown: store.shownRegions, in: bounds,
                                                 sizes: store.settings.layoutSizes)
-                parts(layout, bounds: bounds)
-                    .onChange(of: layout.rect(.viewer)) { _, rect in
-                        if let rect { viewerFrame = rect }
+                ZStack(alignment: .topLeading) {
+                    parts(layout, bounds: bounds)
+                        .onChange(of: layout.rect(.viewer)) { _, rect in
+                            if let rect { viewerFrame = rect }
+                        }
+                        .offset(y: tabs)
+                    // Over the parts, not above them in a stack: what they hold can reach past their top, and would
+                    // take the tabs' clicks.
+                    if tabs > 0 {
+                        ProjectTabRow().frame(height: store.titlebarHeight)
                     }
+                }
             }
 
             if let popup = store.popup {
@@ -70,16 +80,7 @@ struct RootView: View {
         }
         .background(Color.difWindow)
         .ignoresSafeArea()
-        .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
-            Task { @MainActor in
-                var urls: [URL] = []
-                for provider in providers {
-                    if let url = await Self.fileURL(from: provider) { urls.append(url) }
-                }
-                store.addProjects(urls)
-            }
-            return true
-        }
+        .onDrop(of: [UTType.fileURL], delegate: FolderDropDelegate(targeted: $dropTargeted) { urls in store.addProjects(urls) })
     }
 
     /// Every part where the floor plan puts it (#43), all in one layer: a part that moves or comes and goes changes
@@ -112,17 +113,34 @@ struct RootView: View {
                         .placed(in: shown ? viewerRect : viewerFrame.offsetBy(dx: bounds.width - viewerFrame.minX + 100, dy: 0))
                         .allowsHitTesting(shown)
                         .accessibilityHidden(!shown)
-                    if let rect = layout.rect(.terminal) {
+                    // Maximized, the terminals cover the whole window; back, they are where the plan puts them. While
+                    // they move, a picture of the panel does the moving and the panel waits, out of sight, where it ends.
+                    let maximized = store.terminals.isMaximized
+                    let still = store.terminals.still
+                    if let rect = maximized ? bounds : layout.rect(.terminal) {
                         TerminalPanel(project: project, column: store.settings.layout.terminalColumn,
-                                      atTop: layout.atTop(.terminal))
+                                      atTop: layout.atTop(.terminal), maximized: maximized)
                             .placed(in: rect)
+                            .opacity(still == nil ? 1 : 0)
+                            .allowsHitTesting(still == nil)
+                            .zIndex(maximized ? 5 : 0)
+                    }
+                    if let still, let docked = layout.rect(.terminal) {
+                        TerminalPanel(project: project, column: store.settings.layout.terminalColumn,
+                                      atTop: layout.atTop(.terminal), maximized: still.maximized,
+                                      still: still.image ?? NSImage(size: NSSize(width: 1, height: 1)))
+                            .placed(in: still.grown ? bounds : docked)
+                            .allowsHitTesting(false)
+                            .zIndex(6)
                     }
                 }
             } else {
                 WelcomeView().placed(in: viewerRect)
             }
-            ForEach(layout.dividers, id: \.key) { divider in
-                LayoutDivider(divider: divider)
+            if !store.terminals.isMaximized {
+                ForEach(layout.dividers, id: \.key) { divider in
+                    LayoutDivider(divider: divider)
+                }
             }
         }
         .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
@@ -168,5 +186,33 @@ extension RootView {
         await withCheckedContinuation { continuation in
             _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
         }
+    }
+}
+
+/// Folders dropped on the window open as projects. Rows dragged out of one of the window's own lists (the file tree's,
+/// #81) are not folders to open, wherever they are let go.
+private struct FolderDropDelegate: DropDelegate {
+    @Binding var targeted: Bool
+    var open: ([URL]) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        RowDrag.current == nil && info.hasItemsConforming(to: [UTType.fileURL])
+    }
+
+    func dropEntered(info: DropInfo) { targeted = true }
+
+    func dropExited(info: DropInfo) { targeted = false }
+
+    func performDrop(info: DropInfo) -> Bool {
+        targeted = false
+        let providers = info.itemProviders(for: [UTType.fileURL])
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in providers {
+                if let url = await RootView.fileURL(from: provider) { urls.append(url) }
+            }
+            open(urls)
+        }
+        return true
     }
 }

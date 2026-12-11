@@ -108,7 +108,8 @@ impl App {
     }
 
     /// Commits the ticked files with the message typed below the list.
-    /// `then_push`: Commit and Push: the push dialog follows a commit that went through.
+    /// `then_push`: Commit and Push: a commit that went through is pushed, after the push dialog unless that is switched
+    /// off in Settings (#62).
     pub fn commit_current(&mut self, then_push: bool) {
         if self.group_in_view().is_some() {
             self.commit_group();
@@ -219,7 +220,7 @@ impl App {
                     );
                 }
                 if then_push {
-                    app.push_project(id);
+                    app.push_project_asking(id, app.settings.confirm_commit_push);
                 }
             },
         );
@@ -263,7 +264,7 @@ impl App {
                         let hash = result.short_hash().to_string();
                         app.show_toast(lf!("Merge committed · {hash}", "合并已提交 · {hash}"));
                         if then_push {
-                            app.push_project(id);
+                            app.push_project_asking(id, app.settings.confirm_commit_push);
                         }
                     }
                     Err(e) => {

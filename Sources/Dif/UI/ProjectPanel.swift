@@ -43,16 +43,16 @@ struct ProjectPanel: View {
     private func tabRow(buttons: RowButtons) -> some View {
         HStack(spacing: 4) {
             TabButton(title: L("Changes", "变更"), count: project.comparison != nil ? project.compareChanges.count : project.changedFiles.count,
-                      shortcut: "⌘0", isSelected: project.tab == .changes) {
+                      shortcut: store.shortcutLabel("view.changes"), isSelected: project.tab == .changes) {
                 store.setTab(.changes)
             }
-            TabButton(title: L("Log", "历史"), count: nil, shortcut: "⌘9", isSelected: project.tab == .log) {
+            TabButton(title: L("Log", "历史"), count: nil, shortcut: store.shortcutLabel("view.log"), isSelected: project.tab == .log) {
                 store.setTab(.log)
             }
             Spacer(minLength: 0)
             if buttons == .all, project.tab == .changes, project.comparison == nil {
                 let targets = store.selectedChanges(in: project).filter(AppStore.canRollback)
-                IconButton(symbol: "arrow.uturn.backward", help: L("Rollback… (⌥⌘Z)", "回滚… (⌥⌘Z)"), size: 11.5) {
+                IconButton(symbol: "arrow.uturn.backward", help: store.tip(L("Rollback…", "回滚…"), "git.rollback"), size: 11.5) {
                     store.rollback(targets, in: project)
                 }
                 .disabled(targets.isEmpty)
@@ -61,7 +61,7 @@ struct ProjectPanel: View {
             if buttons != .none {
                 // The spinner takes the button's place, so nothing shifts while a refresh runs.
                 ZStack {
-                    IconButton(symbol: "arrow.clockwise", help: L("Refresh (⌘R)", "刷新 (⌘R)"), size: 11.5) { store.refreshCurrent() }
+                    IconButton(symbol: "arrow.clockwise", help: store.tip(L("Refresh", "刷新"), "git.refresh"), size: 11.5) { store.refreshCurrent() }
                         .opacity(project.isRefreshing ? 0 : 1)
                     if project.isRefreshing {
                         ProgressView().controlSize(.small).scaleEffect(0.6).allowsHitTesting(false)
@@ -117,7 +117,7 @@ struct TabButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("\(title) (\(shortcut))")
+        .help(shortcut.isEmpty ? title : "\(title) (\(shortcut))")
     }
 }
 
@@ -151,7 +151,7 @@ struct ChangesList: View {
             } else if project.changes.isEmpty {
                 if project.hasLoaded {
                     EmptyListState(symbol: "checkmark.seal", title: L("Working tree clean", "工作区很干净"),
-                                   detail: L("Nothing to compare. Press ⌘9 to browse history.", "没有改动。按 ⌘9 查看提交历史。"))
+                                   detail: { let keys = store.shortcutLabel("view.log"); return keys.isEmpty ? L("Nothing to compare.", "没有改动。") : L("Nothing to compare. Press \(keys) to browse history.", "没有改动。按 \(keys) 查看提交历史。") }())
                 } else {
                     Spacer()
                 }
@@ -316,10 +316,8 @@ struct ChangesList: View {
     }
 }
 
-/// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
-/// the way out either side (Continue, or Abort back to the start).
-/// How far the branch is from its upstream, at the top of the Changes list (#35): commits to push, commits to pull
-/// (as of the last fetch), and the buttons for each. Shown only while there is something to do.
+/// How far the branch is from its upstream, at the top of the Changes list (#35) and of the Log (#61): commits to push,
+/// commits to pull (as of the last fetch), and the buttons for each. Shown only while there is something to do.
 private struct SyncBar: View {
     let project: Project
     @Environment(AppStore.self) private var store
@@ -370,6 +368,8 @@ private struct SyncBar: View {
 
 }
 
+/// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
+/// the way out either side (Continue, or Abort back to the start).
 private struct OperationBanner: View {
     let project: Project
     let operation: RepoOperation
@@ -859,6 +859,10 @@ struct ChangeRowView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .layoutPriority(1)
+                // Ticking files to commit: what `git add` put in the index already shows beside the name (#57).
+                if inclusion != nil, !staging, let share = change.indexShare {
+                    IndexShareDot(share: share)
+                }
                 if showDirectory, !change.directory.isEmpty {
                     Text(change.directory).font(.ui(size: 11)).foregroundStyle(Color.difText3).lineLimit(1).truncationMode(.head)
                 }
@@ -876,8 +880,9 @@ struct ChangeRowView: View {
 
     private var helpText: String {
         guard let change = row.file else { return "" }
-        if let old = change.oldPath { return "\(old) → \(change.path)" }
-        return change.path
+        let path = change.oldPath.map { "\($0) → \(change.path)" } ?? change.path
+        guard inclusion != nil, !staging, let share = change.indexShare else { return path }
+        return path + "\n" + IndexShareDot.help(share)
     }
 
     @ViewBuilder
@@ -895,6 +900,122 @@ struct ChangeRowView: View {
             .frame(width: UI.s(12), height: UI.s(16))
             .contentShape(Rectangle())
             .onTapGesture(perform: onToggle)
+    }
+}
+
+/// The Log's author menu (#58): everyone, me, then those who wrote the most of what it lists.
+/// The Log's branch menu (#73): the current branch, every branch, or the branches ticked, one more at each pick.
+enum LogBranchMenu {
+    /// How many branches of each kind it names, the most recently changed first.
+    static let shown = 30
+
+    @MainActor static func menu(for project: Project, refs: [GitRef]) -> NSMenu {
+        let menu = NSMenu()
+        let current = ClosureMenuItem(L("Current Branch", "当前分支")) { project.showLogBranches(all: false) }
+        current.state = !project.logAllBranches && project.logRefs.isEmpty && project.logRange == nil ? .on : .off
+        menu.addItem(current)
+        let all = ClosureMenuItem(L("All Branches", "所有分支")) { project.showLogBranches(all: true) }
+        all.state = project.logAllBranches ? .on : .off
+        menu.addItem(all)
+        for (kind, title) in [(GitRef.Kind.local, L("Local Branches", "本地分支")), (.remote, L("Remote Branches", "远程分支"))] {
+            let list = refs.filter { $0.kind == kind }
+            guard !list.isEmpty else { continue }
+            menu.addItem(.separator())
+            menu.addItem(.sectionHeader(title: title))
+            for ref in list.prefix(shown) {
+                let item = ClosureMenuItem(ref.shortName) { project.toggleLogRef(ref.name) }
+                item.state = project.logRefs.contains(ref.name) ? .on : .off
+                menu.addItem(item)
+            }
+            if list.count > shown {
+                let rest = list.count - shown
+                let more = NSMenuItem(title: L("\(rest) more: ⌘-click branches in the Git graph", "还有 \(rest) 个：在 Git 树的分支列表里按 ⌘ 点选"), action: nil, keyEquivalent: "")
+                more.isEnabled = false
+                menu.addItem(more)
+            }
+        }
+        return menu
+    }
+}
+
+enum LogAuthorMenu {
+    /// How many authors the menu names; the search field finds the rest.
+    static let shown = 30
+
+    @MainActor static func menu(for project: Project) -> NSMenu {
+        menu(authors: project.logAuthors, me: project.me, picked: project.logAuthor) { project.filterLog(by: $0) }
+    }
+
+    /// The menu for `authors` (Me first when known), with `picked` ticked; `pick` gets the one chosen, nil for All
+    /// Authors. The Git graph's too (#78).
+    @MainActor static func menu(authors: [LogAuthor], me: LogAuthor?, picked current: LogAuthor?, pick: @escaping (LogAuthor?) -> Void) -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ author: LogAuthor?) {
+            let item = ClosureMenuItem(title) { pick(author) }
+            let picked = switch (author, current) {
+            case (nil, nil): true
+            case let (a?, b?): a.isSame(as: b)
+            default: false
+            }
+            item.state = picked ? .on : .off
+            menu.addItem(item)
+        }
+        add(L("All Authors", "所有作者"), nil)
+        if let me {
+            menu.addItem(.separator())
+            add(L("Me (\(me.label))", "我（\(me.label)）"), me)
+        }
+        if !authors.isEmpty {
+            menu.addItem(.separator())
+            for author in authors.prefix(shown) {
+                add("\(author.label)  ·  \(author.commits)", author)
+            }
+            if authors.count > shown {
+                let rest = authors.count - shown
+                let more = NSMenuItem(title: L("\(rest) more: type a name in the search field", "还有 \(rest) 位：在搜索框里输入名字"), action: nil, keyEquivalent: "")
+                more.isEnabled = false
+                menu.addItem(more)
+            }
+        } else {
+            let wait = NSMenuItem(title: L("Reading the authors…", "正在读取作者…"), action: nil, keyEquivalent: "")
+            wait.isEnabled = false
+            menu.addItem(.separator())
+            menu.addItem(wait)
+        }
+        return menu
+    }
+}
+
+/// Opens `menu` at the pointer, for a button that offers a choice.
+@MainActor func popUpAtPointer(_ menu: NSMenu) {
+    guard let window = NSApp.keyWindow ?? NSApp.mainWindow, let view = window.contentView else { return }
+    let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+    menu.popUp(positioning: nil, at: point, in: view)
+}
+
+/// Beside a file's name in the commit list: filled when the index holds all of its change, a ring when only some (#57).
+struct IndexShareDot: View {
+    var share: FileChange.IndexShare
+
+    static func help(_ share: FileChange.IndexShare) -> String {
+        switch share {
+        case .all: L("Staged", "已暂存（Staged）")
+        case .part: L("Partly staged: the working tree has changed since", "部分已暂存（工作区仍有未暂存的新修改）")
+        }
+    }
+
+    var body: some View {
+        let size = UI.s(7)
+        Group {
+            switch share {
+            case .all: Circle().fill(Color.difAdded)
+            case .part: Circle().strokeBorder(Color.difAdded, lineWidth: 1.5 * UI.scale)
+            }
+        }
+        .frame(width: size, height: size)
+        .padding(.leading, 1)
+        .help(Self.help(share))
+        .accessibilityLabel(Self.help(share))
     }
 }
 
@@ -927,16 +1048,30 @@ struct LogPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Commits to pull can be pulled from here, without going to the Changes list and back (#61).
+            if project.status.operation == nil, project.status.upstream != nil, project.status.ahead > 0 || project.status.behind > 0 {
+                SyncBar(project: project)
+            }
             HStack(spacing: 4) {
                 FilterField(text: Binding(get: { project.logQuery }, set: { value in
                     project.logQuery = value
                     scheduleSearch()
                 }), placeholder: L("Search message, author or hash", "搜索提交信息、作者或哈希"))
-                IconButton(symbol: "arrow.triangle.branch", help: L("Show all branches", "显示所有分支"),
-                           isActive: project.logAllBranches, size: 11.5) {
-                    project.logAllBranches.toggle()
-                    if project.logAllBranches { project.logRef = nil; project.logRange = nil }
-                    project.loadLog(reset: true)
+                IconButton(symbol: project.logAuthor == nil ? "person" : "person.fill", help: L("Filter by author", "按作者筛选"),
+                           isActive: project.logAuthor != nil, size: 11.5) {
+                    popUpAtPointer(LogAuthorMenu.menu(for: project))
+                }
+                .padding(.top, 6)
+                .onAppear { project.loadLogAuthors() }
+                .onChange(of: project.logScope) { project.loadLogAuthors() }
+                .onChange(of: project.status.headOID) { project.loadLogAuthors() }
+                // Which branches the Log lists: the current one, all, or those ticked (#73).
+                IconButton(symbol: "arrow.triangle.branch", help: L("Branches to show", "要显示的分支"),
+                           isActive: project.logAllBranches || !project.logRefs.isEmpty, size: 11.5) {
+                    Task { @MainActor in
+                        let refs = (try? await Git.refs(in: project.url)) ?? []
+                        popUpAtPointer(LogBranchMenu.menu(for: project, refs: refs))
+                    }
                 }
                 .padding(.top, 6)
                 .padding(.trailing, 6)
@@ -951,12 +1086,18 @@ struct LogPanel: View {
             if let range = project.logRange {
                 ComparisonCommitsBar(range: range, project: project)
             }
-            if let label = project.logRefLabel {
-                // The Log lists a branch picked in the Git graph; ✕ goes back to the current branch.
-                FilterChip(symbol: "arrow.triangle.branch", text: label, help: label,
+            if let author = project.logAuthor {
+                // The Log lists one author's commits (#58); ✕ lists everyone's again.
+                let isMe = project.me.map(author.isSame) ?? false
+                FilterChip(symbol: "person", text: isMe ? L("Author: me", "作者：我") : L("Author: \(author.label)", "作者：\(author.label)"),
+                           help: author.email.isEmpty ? author.name : "\(author.name) <\(author.email)>",
+                           clearHelp: L("All authors", "所有作者")) { project.filterLog(by: nil) }
+            }
+            if let label = project.logRefsLabel {
+                // The Log lists the branches ticked (#73) or picked in the Git graph; ✕ goes back to the current branch.
+                FilterChip(symbol: "arrow.triangle.branch", text: label, help: project.logRefs.map(Project.shortRefName).joined(separator: "\n"),
                            clearHelp: L("Back to the current branch", "回到当前分支")) {
-                    project.logRef = nil
-                    project.loadLog(reset: true)
+                    project.showLogBranches(all: false)
                 }
             }
             if project.commits.isEmpty {
@@ -1019,6 +1160,10 @@ struct LogPanel: View {
             }
         }
         .onChange(of: project.selectedCommitID) { _, _ in store.commitSelectionChanged(project) }
+        // Several commits picked, or one more or fewer of them: what they changed together comes next (#72).
+        .onChange(of: project.selectedCommitIDs) { old, new in
+            if old.count > 1 || new.count > 1 { store.commitSelectionChanged(project) }
+        }
         .onChange(of: project.selectedCommitFileID) { _, _ in store.commitFileSelectionChanged(project) }
         .onAppear {
             // A load already running (one asked for by the Git graph) is not replaced by a plain one.
@@ -1091,7 +1236,12 @@ struct LogPanel: View {
                      onDoubleClick: { _ in filesFocusToken += 1 },
                      onLastRowAppear: { if project.hasMoreCommits { project.loadLog(reset: false) } },
                      menu: { commit in store.logCommitMenu(commit, in: project) }) { commit, _, _ in
-            CommitRowView(commit: commit)
+            CommitRowView(commit: commit, unpushed: project.unpushed.contains(commit.hash),
+                          avatars: store.settings.authorAvatars, onGitHub: project.onGitHub)
+                .onHover {
+                    CommitHoverCard.shared.hover(commit, in: project.url, inside: $0,
+                                                 avatars: store.settings.authorAvatars, onGitHub: project.onGitHub)
+                }
         }
     }
 
@@ -1105,6 +1255,10 @@ struct LogPanel: View {
 
 private struct CommitRowView: View {
     var commit: Commit
+    /// On no remote yet (#82).
+    var unpushed = false
+    var avatars = Settings.AuthorAvatars.off
+    var onGitHub = false
 
     private static let relative: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
@@ -1122,6 +1276,10 @@ private struct CommitRowView: View {
                     .lineLimit(1)
             }
             HStack(spacing: 6) {
+                if avatars != .off {
+                    AuthorAvatar(name: commit.author, email: commit.email, github: avatars == .github && onGitHub, size: 14)
+                        .padding(.trailing, -1)
+                }
                 Text(commit.author).lineLimit(1)
                 Text("·")
                 Text(Self.relative.localizedString(for: commit.date, relativeTo: Date()))
@@ -1129,6 +1287,7 @@ private struct CommitRowView: View {
                 if commit.isMerge {
                     Image(systemName: "arrow.triangle.merge").font(.ui(size: 9))
                 }
+                if unpushed { UnpushedMark() }
                 Text(commit.shortHash).font(.code(10.5))
             }
             .font(.ui(size: 11))
@@ -1270,24 +1429,39 @@ private struct CommitDetail: View {
                                       wholeMessage: $wholeMessage, shownMessage: $shownMessage)
                         .id(commit.hash) // another commit's message starts at its top
                     HStack(spacing: 6) {
-                        Text(commit.author)
-                        Text(commit.date.formatted(date: .abbreviated, time: .shortened))
-                        Spacer()
-                        Button {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(commit.hash, forType: .string)
-                            store.showToast(L("Copied \(commit.shortHash)", "已复制 \(commit.shortHash)"))
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(commit.shortHash).font(.code(10.5))
-                                Image(systemName: "doc.on.doc").font(.ui(size: 9))
+                        if project.selectedCommitIDs.count > 1 {
+                            // Several commits picked together (#72): how many, and their subjects above.
+                            let picked = project.selectedCommitIDs.count
+                            Text(L("\(picked) commits picked: what they changed together", "选中了 \(picked) 个提交：合在一起的改动"))
+                            Spacer()
+                        } else {
+                            if store.settings.authorAvatars != .off {
+                                AuthorAvatar(name: commit.author, email: commit.email,
+                                             github: store.settings.authorAvatars == .github && project.onGitHub, size: 14)
                             }
+                            Text(commit.author).lineLimit(1)
+                            Text(commit.date.formatted(date: .abbreviated, time: .shortened)).lineLimit(1).layoutPriority(1)
+                            Spacer(minLength: 4)
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(commit.hash, forType: .string)
+                                store.showToast(L("Copied \(commit.shortHash)", "已复制 \(commit.shortHash)"))
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(commit.shortHash).font(.code(10.5))
+                                    Image(systemName: "doc.on.doc").font(.ui(size: 9))
+                                }
+                                .fixedSize()
+                            }
+                            .buttonStyle(.plain)
+                            .help(L("Copy full hash", "复制完整哈希"))
                         }
-                        .buttonStyle(.plain)
-                        .help(L("Copy full hash", "复制完整哈希"))
                     }
                     .font(.ui(size: 11))
                     .foregroundStyle(Color.difText3)
+                    if project.selectedCommitIDs.count <= 1 {
+                        CommitBranchesLine(branches: project.commitBranches, unpushed: project.unpushed.contains(commit.hash))
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)

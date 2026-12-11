@@ -367,13 +367,35 @@ pub fn file_stem(name: &str) -> String {
 
 /// A JSON value. Objects keep their keys in order.
 #[derive(Clone, Debug, PartialEq)]
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     Number(f64),
     String(String),
     Array(Vec<Json>),
     Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    /// A JSON document's value, or None when it is not JSON.
+    pub(crate) fn parse(text: &str) -> Option<Json> {
+        Parser::new(text.strip_prefix('\u{feff}').unwrap_or(text)).document().ok()
+    }
+
+    /// An object's value for `key`.
+    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::String(s) => Some(s),
+            _ => None,
+        }
+    }
 }
 
 /// A small JSON reader that also takes `//` and `/* */` comments and trailing commas, as hand-edited files have them.

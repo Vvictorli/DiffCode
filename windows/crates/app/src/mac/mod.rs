@@ -706,6 +706,19 @@ impl Painter for MacPainter<'_> {
         }
     }
 
+    fn image_round(&mut self, image: &ImageSource, rect: Rect, radius: f32) {
+        let radius = radius.min(rect.w / 2.0).min(rect.h / 2.0) as f64;
+        unsafe {
+            CGContextSaveGState(self.ctx.ptr());
+            let p = Cf(CGPathCreateWithRoundedRect(cgr(rect), radius, radius, std::ptr::null()));
+            CGContextBeginPath(self.ctx.ptr());
+            CGContextAddPath(self.ctx.ptr(), p.ptr());
+            CGContextClip(self.ctx.ptr());
+        }
+        self.image(image, rect);
+        unsafe { CGContextRestoreGState(self.ctx.ptr()) }
+    }
+
     fn shadow(&mut self, r: Rect, radius: f32, blur: f32, color: Color) {
         unsafe {
             CGContextSaveGState(self.ctx.ptr());

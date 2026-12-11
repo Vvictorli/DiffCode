@@ -195,7 +195,9 @@ pub fn parse_file_history(data: &[u8]) -> (Vec<Commit>, HashMap<String, String>)
 }
 
 /// Commits that changed some lines of a file (`git log -L`), newest first.
-/// `lines` are 1-based, inclusive, in the file as `rev` has it; `path` is its path there.
+/// `lines` are 1-based, inclusive, in the file as `rev` has it; `path` is its path there. `author` lists only their
+/// commits (#58).
+#[allow(clippy::too_many_arguments)]
 pub fn line_history(
     path: &str,
     lines: (usize, usize),
@@ -204,6 +206,7 @@ pub fn line_history(
     skip: usize,
     limit: usize,
     query: &str,
+    author: Option<&git::LogAuthor>,
 ) -> git::Result<Vec<Commit>> {
     let mut args: Vec<String> = vec![
         "log".into(),
@@ -215,6 +218,7 @@ pub fn line_history(
         format!("-L{},{}:{}", lines.0, lines.1, path),
     ];
     args.extend(grep_arguments(query));
+    args.extend(author.map(git::LogAuthor::log_arguments).unwrap_or_default());
     // A hash or HEAD, never something that reads as an option.
     args.push(rev.to_string());
     Ok(parse_log(&git::cmd(dir, args).ok(&[0, 128]).run()?))
@@ -389,6 +393,65 @@ pub struct GraphRow {
     pub segments: Vec<GraphSegment>,
     /// Lanes this row touches, so the graph column can be sized to the widest row.
     pub width: u16,
+}
+
+/// The commits `keep` picks out of `commits` (listed children before parents), each with its parents replaced by its
+/// nearest picked ancestors, so the graph of what a search finds still joins up (#78). Git does not do this for
+/// `--grep` or `--author`. An ancestor older than `commits` reach is left out.
+///
+/// At most `limit` commits are returned; the flag says more were picked. Their parents may be picked commits past the
+/// limit, whose lines then run off the bottom as they do past the last page.
+pub fn graph_filtered(commits: &[Commit], limit: usize, keep: impl Fn(&Commit) -> bool) -> (Vec<Commit>, bool) {
+    let picked: HashSet<&str> = commits.iter().filter(|c| keep(c)).map(|c| c.hash.as_str()).collect();
+    // For each commit not picked, the picked ones nearest above it. Parents come after their children, so going from
+    // the oldest up, a commit's parents are done before it.
+    let mut nearest: HashMap<&str, Vec<String>> = HashMap::new();
+    let ancestors = |parents: &[String], nearest: &HashMap<&str, Vec<String>>| {
+        let mut found: Vec<String> = Vec::new();
+        for parent in parents {
+            let via: &[String] = if picked.contains(parent.as_str()) { std::slice::from_ref(parent) } else { nearest.get(parent.as_str()).map_or(&[], Vec::as_slice) };
+            for hash in via {
+                if !found.contains(hash) {
+                    found.push(hash.clone());
+                    // A merge of many lines would otherwise fan out without end.
+                    if found.len() == 8 {
+                        return found;
+                    }
+                }
+            }
+        }
+        found
+    };
+    for commit in commits.iter().rev().filter(|c| !picked.contains(c.hash.as_str())) {
+        let found = ancestors(&commit.parents, &nearest);
+        if !found.is_empty() {
+            nearest.insert(commit.hash.as_str(), found);
+        }
+    }
+    let mut shown = Vec::new();
+    for commit in commits.iter().filter(|c| picked.contains(c.hash.as_str())) {
+        if shown.len() == limit {
+            return (shown, true);
+        }
+        shown.push(Commit { parents: ancestors(&commit.parents, &nearest), ..commit.clone() });
+    }
+    (shown, false)
+}
+
+/// What the Git graph's search looks in for `commit` (#78): its message, author and address, lower-cased once.
+pub fn search_text(commit: &Commit) -> String {
+    format!("{}\n{}\n{}\n{}", commit.subject, commit.body, commit.author, commit.email).to_lowercase()
+}
+
+/// Whether the Git graph's search shows `commit` (#78): one `author` wrote (any, when None) whose `text`
+/// (`search_text`) holds `needle` (lower-case), or whose hash starts with it.
+pub fn graph_matches(commit: &Commit, text: &str, needle: &str, author: Option<&git::LogAuthor>) -> bool {
+    if author.is_some_and(|a| !a.wrote(commit)) {
+        return false;
+    }
+    needle.is_empty()
+        || (needle.len() >= 4 && needle.chars().all(|c| c.is_ascii_hexdigit()) && commit.hash.starts_with(needle))
+        || text.contains(needle)
 }
 
 /// Assigns lanes to commits listed children-before-parents (`git log --date-order` or `--topo-order`).
@@ -657,6 +720,102 @@ pub fn parse_refs(data: &[u8]) -> Vec<GitRef> {
     refs
 }
 
+/// One file of several commits picked together in the Log (#72), and the two revisions its diff is between.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CombinedFile {
+    pub change: FileChange,
+    /// After the newest of the picked commits that changed it.
+    pub after: String,
+    /// Before the oldest of them that changed it: that commit's first parent (None for the first commit of all).
+    pub before: Option<String>,
+}
+
+/// What several commits picked in the Log changed together (#72); `picked` newest first, as the Log lists them.
+///
+/// Commits that follow one another, each the first parent of the one above it, are one stretch of history: their
+/// changes are what differs across it, as `git diff <oldest>^ <newest>` has them. Commits picked here and there are
+/// put together file by file, as the JetBrains IDEs put them: only the files they changed, each from before the first
+/// of them that changed it to after the last.
+pub fn combined_files(picked: &[Commit], dir: &Path) -> git::Result<Vec<CombinedFile>> {
+    let (Some(newest), Some(oldest)) = (picked.first(), picked.last()) else { return Ok(Vec::new()) };
+    if picked.windows(2).all(|w| w[0].parents.first() == Some(&w[1].hash)) {
+        let before = oldest.parents.first().cloned();
+        let changes = compare_files(before.as_deref().unwrap_or(git::EMPTY_TREE), Some(&newest.hash), dir)?;
+        return Ok(changes.into_iter().map(|change| CombinedFile { change, after: newest.hash.clone(), before: before.clone() }).collect());
+    }
+    // Each file they changed, oldest commit first, followed through its renames: the name it had before the first of
+    // them and the one after the last, and the two revisions.
+    struct Span {
+        first: String,
+        last: String,
+        before: Option<String>,
+        after: String,
+    }
+    let mut spans: Vec<Span> = Vec::new();
+    for commit in picked.iter().rev() {
+        for change in git::commit_files(commit, dir)? {
+            let was = change.old_path.clone().unwrap_or_else(|| change.path.clone());
+            match spans.iter_mut().find(|s| s.last == was) {
+                Some(span) => {
+                    span.last = change.path;
+                    span.after = commit.hash.clone();
+                }
+                None => spans.push(Span { first: was, last: change.path, before: commit.parents.first().cloned(), after: commit.hash.clone() }),
+            }
+        }
+    }
+    // Then what git sees between the two revisions of each, one command for the files that share them. A file changed
+    // and changed back is not listed, as git sees no difference.
+    struct Pair {
+        before: Option<String>,
+        after: String,
+        names: Vec<Vec<String>>,
+    }
+    let mut pairs: Vec<Pair> = Vec::new();
+    for span in spans {
+        let names = if span.first == span.last { vec![span.first] } else { vec![span.first, span.last] };
+        match pairs.iter_mut().find(|p| p.before == span.before && p.after == span.after) {
+            Some(pair) => pair.names.push(names),
+            None => pairs.push(Pair { before: span.before, after: span.after, names: vec![names] }),
+        }
+    }
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    for Pair { before, after, names } in pairs {
+        for change in files_between(before.as_deref().unwrap_or(git::EMPTY_TREE), &after, &names, dir)? {
+            if seen.insert(change.path.clone()) {
+                files.push(CombinedFile { change, after: after.clone(), before: before.clone() });
+            }
+        }
+    }
+    files.sort_by(|a, b| a.change.path.cmp(&b.change.path));
+    Ok(files)
+}
+
+/// What differs between `base` and `head` in the files named (each by its names on the two sides) and no others.
+fn files_between(base: &str, head: &str, files: &[Vec<String>], dir: &Path) -> git::Result<Vec<FileChange>> {
+    let mut found = Vec::new();
+    // A few hundred names to a command, so that a command line stays short enough for Windows; a renamed file's two
+    // names go in the same one, for git to see the rename.
+    for batch in files.chunks(200) {
+        let args = |what: &str| -> Vec<String> {
+            let mut a: Vec<String> = ["--literal-pathspecs", "diff", what, "-z", "-M", base, head, "--"].iter().map(|s| s.to_string()).collect();
+            a.extend(batch.iter().flatten().cloned());
+            a
+        };
+        let mut changes = parse_name_status(&git::run(dir, args("--name-status"))?);
+        let stats = parse_numstat(&git::run(dir, args("--numstat")).unwrap_or_default());
+        for change in &mut changes {
+            if let Some(&(a, d)) = stats.get(&change.path) {
+                change.additions = Some(a);
+                change.deletions = Some(d);
+            }
+        }
+        found.extend(changes);
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,5 +925,135 @@ refs/tags/v1\x1fv1\x1ftagobj\x1fpeeled\x1f\x1f\x1f \x1f50\x1f\x1e";
         assert_eq!(labels[2].r#ref, "refs/remotes/origin/fix");
         // A tag of the same name is not a branch: the remote branch stays apart.
         assert_eq!(describe(&RefLabel::labels(&strings(&["tag: refs/tags/fix", "refs/remotes/origin/fix"]))), ["fix (Tag)", "origin/fix (Remote)"]);
+    }
+
+    /// Several commits picked together (#72): a stretch of history as one difference, commits picked here and there
+    /// file by file and without the commits between them.
+    #[test]
+    fn commits_picked_together_show_what_they_changed_between_them() {
+        let root = std::env::temp_dir().join(format!("diffcode-combined-{}", crate::diff::unique_name()));
+        std::fs::create_dir_all(&root).unwrap();
+        let sh = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "Test Author"],
+            &["config", "user.email", "test@example.com"],
+            &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
+        ] {
+            sh(args);
+        }
+        let mut hashes = Vec::new();
+        let mut save = |message: &str| {
+            sh(&["add", "-A"]);
+            sh(&["commit", "-q", "-m", message]);
+            hashes.push(commit("HEAD", &root).unwrap());
+        };
+        write("a.txt", "1\n");
+        write("b.txt", "one\ntwo\nthree\nfour\nfive\n");
+        save("c1");
+        write("a.txt", "1\n2\n");
+        save("c2");
+        write("b.txt", "one\ntwo\nthree\nfour\nfive\nsix\n");
+        save("c3");
+        write("a.txt", "1\n2\n3\n");
+        std::fs::rename(root.join("b.txt"), root.join("c.txt")).unwrap();
+        save("c4");
+        write("d.txt", "d\n");
+        save("c5");
+        std::fs::remove_file(root.join("d.txt")).unwrap();
+        save("c6");
+        let [c1, c2, c3, c4, c5, c6] = <[Commit; 6]>::try_from(hashes).unwrap();
+        type Row = (String, Option<String>, ChangeKind, Option<usize>, String, Option<String>);
+        let show = |picked: &[&Commit]| -> Vec<Row> {
+            let picked: Vec<Commit> = picked.iter().map(|c| (*c).clone()).collect();
+            combined_files(&picked, &root)
+                .unwrap()
+                .into_iter()
+                .map(|f| (f.change.path, f.change.old_path, f.change.kind, f.change.additions, f.after, f.before))
+                .collect()
+        };
+        // c4 and c3 follow one another: what differs from c2 to c4, c3's line in b.txt included.
+        assert_eq!(
+            show(&[&c4, &c3]),
+            vec![
+                ("a.txt".into(), None, ChangeKind::Modified, Some(1), c4.hash.clone(), Some(c2.hash.clone())),
+                ("c.txt".into(), Some("b.txt".into()), ChangeKind::Renamed, Some(1), c4.hash.clone(), Some(c2.hash.clone())),
+            ]
+        );
+        // c4 and c2 do not: a.txt from before c2 to after c4, b.txt only as c4 renamed it, without c3's line.
+        assert_eq!(
+            show(&[&c4, &c2]),
+            vec![
+                ("a.txt".into(), None, ChangeKind::Modified, Some(2), c4.hash.clone(), Some(c1.hash.clone())),
+                ("c.txt".into(), Some("b.txt".into()), ChangeKind::Renamed, Some(0), c4.hash.clone(), Some(c3.hash.clone())),
+            ]
+        );
+        // A file added and removed again by the commits picked is no change at all.
+        assert_eq!(show(&[&c6, &c5]), vec![]);
+        // Picked apart from the one that added it, its removal is one.
+        assert_eq!(
+            show(&[&c6, &c2]),
+            vec![
+                ("a.txt".into(), None, ChangeKind::Modified, Some(1), c2.hash.clone(), Some(c1.hash.clone())),
+                ("d.txt".into(), None, ChangeKind::Deleted, Some(0), c6.hash.clone(), Some(c5.hash.clone())),
+            ]
+        );
+        // The first commit of all has nothing before it.
+        assert_eq!(show(&[&c2, &c1])[0].5, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_search_joins_what_it_finds_through_what_it_leaves_out() {
+        // m is a merge of b2 into a2; the search finds m, a1 and b1.
+        let commits = [c("m", &["a2", "b2"]), c("a2", &["a1"]), c("b2", &["b1"]), c("a1", &["base"]), c("b1", &["base"]), c("base", &[])];
+        let keep = ["m", "a1", "b1"];
+        let (found, truncated) = graph_filtered(&commits, 100, |c| keep.contains(&c.hash.as_str()));
+        assert!(!truncated);
+        assert_eq!(found.iter().map(|c| c.hash.as_str()).collect::<Vec<_>>(), ["m", "a1", "b1"]);
+        // The merge's lines lead to the nearest commits found on each side; nothing found below them.
+        assert_eq!(found[0].parents, ["a1", "b1"]);
+        assert!(found[1].parents.is_empty() && found[2].parents.is_empty());
+        assert_eq!(graph_layout(found).iter().map(|r| r.column).collect::<Vec<_>>(), [0, 0, 1]);
+        // Both sides of a merge leading to one commit join into one line.
+        let commits = [c("m", &["a", "b"]), c("a", &["base"]), c("b", &["base"]), c("base", &[])];
+        let (found, _) = graph_filtered(&commits, 100, |c| c.hash == "m" || c.hash == "base");
+        assert_eq!(found[0].parents, ["base"]);
+    }
+
+    #[test]
+    fn a_search_stops_at_the_limit_and_leaves_out_what_is_older_than_it_read() {
+        let commits = [c("d", &["c"]), c("c", &["b"]), c("b", &["a"]), c("a", &[])];
+        let (found, truncated) = graph_filtered(&commits, 2, |_| true);
+        assert!(truncated);
+        assert_eq!(found.iter().map(|c| c.hash.as_str()).collect::<Vec<_>>(), ["d", "c"]);
+        // The last one shown still leads on, past the limit, as the last page of the graph does.
+        assert_eq!(found[1].parents, ["b"]);
+        let (found, _) = graph_filtered(&[c("b", &["a"]), c("a", &["older"])], 10, |c| c.hash == "b");
+        assert!(found[0].parents.is_empty());
+    }
+
+    #[test]
+    fn the_graph_search_looks_in_messages_authors_and_hashes() {
+        let fix = Commit {
+            subject: "Fix rounding".into(),
+            body: "The total was off by a cent in the checkout.".into(),
+            author: "Ada Lovelace".into(),
+            email: "ada@example.com".into(),
+            ..c("0123abcd", &[])
+        };
+        let text = search_text(&fix);
+        let found = |needle: &str, author: Option<&git::LogAuthor>| graph_matches(&fix, &text, &needle.to_lowercase(), author);
+        assert!(found("CHECKOUT", None) && found("lovelace", None) && found("ada@example", None) && found("0123a", None));
+        assert!(!found("cart", None) && !found("123a", None));
+        let ada = git::LogAuthor { name: "Ada Lovelace".into(), email: "ADA@example.com".into(), commits: 0 };
+        let test = git::LogAuthor { name: "Test Author".into(), email: String::new(), commits: 0 };
+        assert!(found("", Some(&ada)) && found("cent", Some(&ada)));
+        assert!(!found("", Some(&test)));
     }
 }

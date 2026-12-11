@@ -60,6 +60,9 @@ struct Hit {
     id: Id,
     rect: Rect,
     layer: u8,
+    /// A scroll bar: on its layer it is over whatever else is there, whichever was drawn first (#80). A list draws
+    /// its bar before its rows, which would otherwise take every press on the thumb.
+    bar: bool,
 }
 
 struct CachedLayout {
@@ -104,6 +107,8 @@ pub struct UiState {
     clip: Vec<Rect>,
     layer: u8,
     tooltip: Option<(String, Rect)>,
+    /// A commit's card (#55), and the row it is for.
+    card: Option<(crate::widgets::CommitCard, Rect)>,
     // Output for the shell.
     pub cursor: CursorIcon,
     pub ime_area: Option<Rect>,
@@ -139,6 +144,7 @@ impl Default for UiState {
             clip: Vec::new(),
             layer: layer::BASE,
             tooltip: None,
+            card: None,
             cursor: CursorIcon::Arrow,
             ime_area: None,
             ime_reset: false,
@@ -245,6 +251,7 @@ impl<'a> Ui<'a> {
         st.repaint_after = None;
         st.repaint_now = false;
         st.tooltip = None;
+        st.card = None;
         st.clip.clear();
         st.layer = layer::BASE;
         st.text_input_prev = st.text_input.take();
@@ -253,7 +260,9 @@ impl<'a> Ui<'a> {
 
     /// Ends the frame: tooltips on top, and the bookkeeping for the next one.
     pub fn finish(mut self) {
-        if let Some((text, anchor)) = self.st.tooltip.take() {
+        if let Some((card, anchor)) = self.st.card.take() {
+            crate::widgets::draw_commit_card(&mut self, &card, anchor);
+        } else if let Some((text, anchor)) = self.st.tooltip.take() {
             crate::widgets::draw_tooltip(&mut self, &text, anchor);
         }
         if matches!(self.event, Some(Event::MouseUp { button: MouseButton::Left, .. })) || !self.st.buttons[0] {
@@ -371,9 +380,18 @@ impl<'a> Ui<'a> {
 
     /// Registers an area that reacts to the mouse and reports what happened to it this frame.
     pub fn interact(&mut self, id: Id, rect: Rect) -> Response {
+        self.interact_hit(id, rect, false)
+    }
+
+    /// `interact` for a scroll bar, which takes the pointer from what else is on its layer under it (#80).
+    pub fn interact_bar(&mut self, id: Id, rect: Rect) -> Response {
+        self.interact_hit(id, rect, true)
+    }
+
+    fn interact_hit(&mut self, id: Id, rect: Rect, bar: bool) -> Response {
         let visible = rect.intersect(&self.clip_rect());
         if !visible.is_empty() {
-            self.st.hits.push(Hit { id, rect: visible, layer: self.st.layer });
+            self.st.hits.push(Hit { id, rect: visible, layer: self.st.layer, bar });
         }
         let hovered = self.st.hovered == Some(id) && visible.contains(self.st.mouse);
         let mut r = Response { id, rect, hovered, ..Default::default() };
@@ -428,7 +446,7 @@ impl<'a> Ui<'a> {
     pub fn scroll_target(&mut self, id: Id, rect: Rect) -> Option<Point> {
         let visible = rect.intersect(&self.clip_rect());
         if !visible.is_empty() {
-            self.st.scrolls.push(Hit { id, rect: visible, layer: self.st.layer });
+            self.st.scrolls.push(Hit { id, rect: visible, layer: self.st.layer, bar: false });
         }
         if self.consumed {
             return None;
@@ -465,6 +483,27 @@ impl<'a> Ui<'a> {
             Some(t) if t >= DELAY => self.st.tooltip = Some((text.to_string(), response.rect)),
             Some(t) => self.repaint_after(DELAY - t),
             None => {}
+        }
+    }
+
+    /// Shows a commit's card (#55) for a row the mouse has rested on, below the row at the pointer. True once it shows,
+    /// so the caller knows to read what the card needs.
+    pub fn commit_card(&mut self, response: &Response, card: impl FnOnce() -> crate::widgets::CommitCard) -> bool {
+        const DELAY: Duration = Duration::from_millis(500);
+        if !response.hovered || self.st.buttons[0] {
+            return false;
+        }
+        match self.hover_time(response.id) {
+            Some(t) if t >= DELAY => {
+                let at = Rect::new(self.mouse().x, response.rect.y, 0.0, response.rect.h);
+                self.st.card = Some((card(), at));
+                true
+            }
+            Some(t) => {
+                self.repaint_after(DELAY - t);
+                false
+            }
+            None => false,
         }
     }
 
@@ -582,12 +621,34 @@ impl UiState {
     }
 }
 
+/// What is under `p`: of what is on the highest layer there, a scroll bar before anything else, then whatever was
+/// drawn last.
 fn topmost(hits: &[Hit], p: Point) -> Option<Id> {
     let mut best: Option<&Hit> = None;
     for h in hits {
-        if h.rect.contains(p) && best.is_none_or(|b| h.layer >= b.layer) {
+        if h.rect.contains(p) && best.is_none_or(|b| (h.layer, h.bar) >= (b.layer, b.bar)) {
             best = Some(h);
         }
     }
     best.map(|h| h.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scroll_bar_takes_the_pointer_from_the_rows_drawn_after_it() {
+        let (bar, row, popup) = (Id::new("bar"), Id::new("row"), Id::new("popup"));
+        let on_bar = Point::new(95.0, 10.0);
+        let mut hits = vec![
+            Hit { id: bar, rect: Rect::new(90.0, 0.0, 10.0, 100.0), layer: 0, bar: true },
+            Hit { id: row, rect: Rect::new(0.0, 0.0, 100.0, 20.0), layer: 0, bar: false },
+        ];
+        assert_eq!(topmost(&hits, on_bar), Some(bar));
+        assert_eq!(topmost(&hits, Point::new(50.0, 10.0)), Some(row));
+        // Something on a higher layer is still over the bar.
+        hits.push(Hit { id: popup, rect: Rect::new(80.0, 0.0, 20.0, 20.0), layer: 1, bar: false });
+        assert_eq!(topmost(&hits, on_bar), Some(popup));
+    }
 }

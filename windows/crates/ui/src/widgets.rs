@@ -223,7 +223,7 @@ pub fn vscrollbar(ui: &mut Ui, id: Id, rect: Rect, content: f32, scroll: &mut Sc
     let t = ui.theme;
     let width = t.s(10.0);
     let track = Rect::new(rect.right() - width, rect.y, width, rect.h);
-    let r = ui.interact(id, track);
+    let r = ui.interact_bar(id, track);
     let thumb_h = (rect.h * rect.h / content).max(t.s(24.0)).min(rect.h);
     let max_offset = content - rect.h;
     let travel = rect.h - thumb_h;
@@ -293,6 +293,93 @@ pub fn splitter_clicks(ui: &mut Ui, id: Id, rect: Rect, vertical_bar: bool, valu
 }
 
 // MARK: Tooltips
+
+/// What a commit's card says (#55): its whole message, who wrote it and when, and the hash.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CommitCard {
+    pub subject: String,
+    /// The message after its first paragraph; empty while it is read, or when there is none.
+    pub details: String,
+    pub author: String,
+    pub when: String,
+    pub hash: String,
+    /// The author's name, for the letter in their circle (#82).
+    pub name: String,
+    /// The author's picture before their name, or None for the letter, when Settings shows one (#82).
+    pub avatar: Option<Option<crate::paint::ImageSource>>,
+}
+
+/// Below the row at the pointer (`anchor` is the row's height at the pointer's x), or above it without room.
+pub(crate) fn draw_commit_card(ui: &mut Ui, card: &CommitCard, anchor: Rect) {
+    let t = ui.theme;
+    ui.with_layer(layer::TOOLTIP, |ui| {
+        let pad = Size::new(t.s(12.0), t.s(10.0));
+        let w = t.s(420.0).min(ui.size.w - 8.0).max(t.s(160.0));
+        let inner = w - pad.w * 2.0;
+        let gap = t.s(6.0);
+        let wrapped = |ui: &mut Ui, text: &str, font: Font| {
+            let mut style = TextStyle::new(font);
+            style.max_width = Some(inner);
+            style.overflow = Overflow::Wrap;
+            ui.text_layout(text, style)
+        };
+        let title = wrapped(ui, if card.subject.is_empty() { &card.hash } else { &card.subject }, t.font_w(12.5, Weight::Semibold));
+        // At most 24 lines of the rest, as the Mac's card.
+        let details: String = card.details.lines().take(24).collect::<Vec<_>>().join("\n");
+        let details = (!details.is_empty()).then(|| wrapped(ui, &details, t.font(12.0)));
+        let line = |ui: &mut Ui, text: &str, font: Font| {
+            let mut style = TextStyle::new(font);
+            style.max_width = Some(inner);
+            style.overflow = Overflow::EllipsisMiddle;
+            ui.text_layout(text, style)
+        };
+        let face = card.avatar.is_some().then(|| t.s(16.0));
+        let author = {
+            let mut style = TextStyle::new(t.font(11.0));
+            style.max_width = Some(inner - face.map_or(0.0, |s| s + t.s(6.0)));
+            style.overflow = Overflow::EllipsisMiddle;
+            ui.text_layout(&card.author, style)
+        };
+        let when = line(ui, &card.when, t.font(11.0));
+        let hash = line(ui, &card.hash, t.mono(10.5));
+        let details_h = details.as_ref().map_or(0.0, |d| d.size().h.min(t.s(400.0)) + gap);
+        let rule = t.s(3.0);
+        let h = pad.h * 2.0 + title.size().h + details_h + gap + rule + author.size().h + when.size().h + hash.size().h + gap * 2.0;
+        let mut rect = Rect::new(anchor.x - t.s(8.0), anchor.bottom() + t.s(4.0), w, h);
+        if rect.bottom() > ui.size.h - 4.0 {
+            rect.y = anchor.y - h - t.s(4.0);
+        }
+        let rect = rect.clamped_into(&ui.bounds().inset(4.0)).snapped(ui.painter.scale());
+        let radius = t.s(9.0);
+        ui.painter.shadow(rect, radius, t.s(10.0), t.shadow);
+        ui.round(rect, radius, t.elevated);
+        ui.painter.stroke_round_rect(rect.inset(0.5), radius, 1.0, t.hairline);
+        let x = rect.x + pad.w;
+        let mut y = rect.y + pad.h;
+        ui.painter.text(title.as_ref(), Point::new(x, y), t.text);
+        y += title.size().h + gap;
+        if let Some(d) = &details {
+            let shown = d.size().h.min(t.s(400.0));
+            ui.push_clip(Rect::new(x, y, inner, shown));
+            ui.painter.text(d.as_ref(), Point::new(x, y), t.text2);
+            ui.pop_clip();
+            y += shown + gap;
+        }
+        ui.hline(x, y + rule / 2.0, inner, t.hairline);
+        y += rule + gap;
+        let mut ax = x;
+        if let (Some(s), Some(picture)) = (face, &card.avatar) {
+            let mid = y + author.size().h / 2.0;
+            crate::views::components::author_avatar(ui, Rect::new(x, mid - s / 2.0, s, s), &card.name, picture.as_ref());
+            ax += s + t.s(6.0);
+        }
+        ui.painter.text(author.as_ref(), Point::new(ax, y), t.text2);
+        y += author.size().h + gap / 2.0;
+        ui.painter.text(when.as_ref(), Point::new(x, y), t.text3);
+        y += when.size().h + gap / 2.0;
+        ui.painter.text(hash.as_ref(), Point::new(x, y), t.accent);
+    });
+}
 
 pub(crate) fn draw_tooltip(ui: &mut Ui, text: &str, anchor: Rect) {
     let t = ui.theme;

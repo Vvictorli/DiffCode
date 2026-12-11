@@ -161,10 +161,12 @@ fn find_on_path(exe: &str) -> Option<PathBuf> {
 
 // MARK: - Session
 
-/// A shell running in a project directory, and the screen that shows it.
+/// A terminal tab: a shell running in a project directory (or, for a tab of no project, the home folder), and the
+/// screen that shows it.
 pub struct Session {
     pub id: SessionId,
-    pub project: ProjectId,
+    /// The project the tab belongs to; None for a tab opened in the home folder.
+    pub project: Option<ProjectId>,
     pub directory: PathBuf,
     pub shell: Shell,
     /// Set by the running program (OSC 0/2); empty until one does.
@@ -175,8 +177,6 @@ pub struct Session {
     pub is_busy: bool,
     /// The bell rang while the terminal was not being looked at.
     pub needs_attention: bool,
-    /// Share of the panel's width, relative to the other terminals.
-    pub weight: f32,
     pub term: Arc<FairMutex<Term<Listener>>>,
     pub pid: Option<u32>,
     pub is_started: bool,
@@ -203,7 +203,7 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(id: SessionId, project: ProjectId, directory: PathBuf, tx: mpsc::Sender<(SessionId, TermEvent)>, waker: Option<Waker>) -> Session {
+    pub fn new(id: SessionId, project: Option<ProjectId>, directory: PathBuf, tx: mpsc::Sender<(SessionId, TermEvent)>, waker: Option<Waker>) -> Session {
         let listener = Listener { id, tx, waker };
         let config = Config { scrolling_history: SCROLLBACK_LINES, ..Config::default() };
         let term = Term::new(config, &GridSize { columns: 80, lines: 24 }, listener.clone());
@@ -217,7 +217,6 @@ impl Session {
             title: String::new(),
             is_busy: false,
             needs_attention: false,
-            weight: 1.0,
             term: Arc::new(FairMutex::new(term)),
             pid: None,
             is_started: false,

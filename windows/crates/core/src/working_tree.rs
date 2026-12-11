@@ -10,6 +10,7 @@ use crate::diff::{self, join_repo_path, DiffRequest, Hunk, Source};
 use crate::git::{self, ChangeKind, FileChange};
 use crate::host::{self, Expectation, WriteOutcome};
 use crate::lang::l;
+use crate::lf;
 use crate::ssh;
 use crate::text_codec;
 
@@ -146,6 +147,8 @@ pub enum Backup {
     Recycled(Option<recycle::Item>),
     /// On another computer (#13), which has no Recycle Bin: the file itself, moved into the record's folder there.
     Aside(PathBuf),
+    /// The file or folder itself, renamed or moved within the repository to here (#81): undoing moves it back.
+    Moved(PathBuf),
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +176,8 @@ pub struct Record {
     pub more_directories: Vec<PathBuf>,
     /// What the index had before (#35): undoing gives it back, if the index still has what the operation left.
     pub index: Option<Box<crate::staging::IndexSnapshot>>,
+    /// Folders the operation made (a move into a new folder, #81), deepest first: undoing removes those left empty.
+    pub created_folders: Vec<String>,
 }
 
 impl Record {
@@ -525,34 +530,211 @@ pub fn trash(changes: &[FileChange], root: &Path) -> Result<(Record, Vec<String>
     let staged: Vec<String> = targets.iter().filter(|c| c.kind == ChangeKind::Added).map(|c| c.path.clone()).collect();
     git_paths(&["rm", "--cached", "-f", "-q", "--ignore-unmatch"], &staged, root, &[])?;
     record.restage_present = staged;
+    let paths: Vec<String> = targets.iter().map(|c| c.path.clone()).collect();
+    failed.extend(move_to_trash(&paths, &mut record)?);
+    Ok((record, failed))
+}
 
-    if ssh::is_remote(root) {
-        let directory = make_backup_directory_for(root)?;
+/// Moves files and folders of the file tree to the Recycle Bin (on another computer: aside, while it can be undone),
+/// whatever git makes of them (#81). What git tracks then shows as deleted. Files staged as new and never committed
+/// are taken out of the index first, so that it does not keep what is gone; undoing stages them again.
+pub fn trash_paths(paths: &[String], root: &Path) -> Result<(Record, Vec<String>)> {
+    let mut record = Record::new(root);
+    let mut args: Vec<String> =
+        ["--literal-pathspecs", "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A", "--"].iter().map(|s| s.to_string()).collect();
+    args.extend(paths.iter().cloned());
+    let staged = crate::util::split_nul(&git::run(root, args)?);
+    git_paths(&["rm", "--cached", "-f", "-q", "--ignore-unmatch"], &staged, root, &[])?;
+    record.restage_present = staged;
+    let failed = move_to_trash(paths, &mut record)?;
+    Ok((record, failed))
+}
+
+/// Moves `paths` to the Recycle Bin (aside, on another computer), adding an entry to `record` for each that went.
+/// Returns the paths that could not be moved.
+fn move_to_trash(paths: &[String], record: &mut Record) -> Result<Vec<String>> {
+    let root = record.root.clone();
+    if ssh::is_remote(&root) {
+        let directory = make_backup_directory_for(&root)?;
         record.directory = Some(directory.clone());
-        let paths: Vec<String> = targets.iter().map(|c| c.path.clone()).collect();
-        let (moved, not_moved) = remote::move_away(&paths, root, &directory)?;
-        for (path, place) in paths.into_iter().zip(moved) {
+        let (moved, not_moved) = remote::move_away(paths, &root, &directory)?;
+        for (path, place) in paths.iter().zip(moved) {
             if let Some(place) = place {
-                record.entries.push(Entry { path, backup: Some(Backup::Aside(place)), after: None });
+                record.entries.push(Entry { path: path.clone(), backup: Some(Backup::Aside(place)), after: None });
             }
         }
-        failed.extend(not_moved);
-        return Ok((record, failed));
+        return Ok(not_moved);
     }
-    let existing: Vec<(String, PathBuf)> = targets
-        .iter()
-        .map(|c| (c.path.clone(), join_repo_path(root, &c.path)))
-        .filter(|(_, full)| stamp(full).is_some())
-        .collect();
+    let existing: Vec<(String, PathBuf)> =
+        paths.iter().map(|p| (p.clone(), join_repo_path(&root, p))).filter(|(_, full)| stamp(full).is_some()).collect();
     let full_paths: Vec<PathBuf> = existing.iter().map(|(_, f)| f.clone()).collect();
     let moved = recycle::delete(&full_paths);
+    let mut failed = Vec::new();
     for ((path, _), item) in existing.into_iter().zip(moved) {
         match item {
             Ok(item) => record.entries.push(Entry { path, backup: Some(Backup::Recycled(item)), after: None }),
             Err(_) => failed.push(path),
         }
     }
-    Ok((record, failed))
+    Ok(failed)
+}
+
+// MARK: - Rename and move (#81)
+
+/// Renames or moves the file or folder at `path` to `destination` (both relative to `root`), making the folders above
+/// it as needed. What git tracks goes through `git mv`, so that the change lists as a rename; anything else is moved as
+/// it is. Undoing moves it back, gives the index back what it had and takes away the folders the move made.
+pub fn move_path(path: &str, destination: &str, root: &Path) -> Result<Record> {
+    if path == destination {
+        return Err(Failure::new(l("The new path is the same as the old one.", "新路径和原来的一样。")));
+    }
+    let case_only = path.to_lowercase() == destination.to_lowercase();
+    let now = stamps(&[path.to_string(), destination.to_string()], root);
+    if now[0].is_none() {
+        return Err(Failure::new(lf!("“{path}” is no longer there.", "“{path}”已经不在了。")));
+    }
+    if !case_only && now[1].is_some() {
+        return Err(Failure::new(lf!("“{destination}” already exists.", "“{destination}”已经存在。")));
+    }
+    // The folders the move makes, deepest first, for undoing to take away again.
+    let above: Vec<String> = folders_above(destination).into_iter().rev().collect();
+    let created: Vec<String> = above.iter().cloned().zip(stamps(&above, root)).filter(|(_, s)| s.is_none()).map(|(p, _)| p).collect();
+    let tracked = tracked_paths(path, root)?;
+    let moved_to: Vec<String> = tracked.iter().map(|p| format!("{destination}{}", &p[path.len()..])).collect();
+    let all: Vec<String> = tracked.iter().chain(moved_to.iter()).cloned().collect();
+    let before = if tracked.is_empty() { Default::default() } else { crate::staging::index_entries(&all, root)? };
+    if tracked.is_empty() {
+        move_item(path, destination, root)?;
+    } else {
+        // git moves the whole folder, what it does not track included, but wants the folder it goes into.
+        if let Some((parent, _)) = destination.rsplit_once('/') {
+            make_folder(parent, root)?;
+        }
+        git::run(root, ["--literal-pathspecs", "mv", "--", path, destination])?;
+    }
+    let mut record = Record::new(root);
+    record.created_folders = created;
+    // Undoing moves what is now at the destination back, if nothing has taken the old place since.
+    record.entries.push(Entry { path: path.to_string(), backup: Some(Backup::Moved(join_repo_path(root, destination))), after: None });
+    if !tracked.is_empty() {
+        let after = crate::staging::index_entries(&all, root).unwrap_or_default();
+        record.index = Some(Box::new(crate::staging::IndexSnapshot { before, after }));
+    }
+    Ok(record)
+}
+
+/// What git tracks at `path`: the file itself, or every file in the folder.
+pub fn tracked_paths(path: &str, root: &Path) -> Result<Vec<String>> {
+    let data = git::run(root, ["--literal-pathspecs", "ls-files", "-z", "--cached", "--", path])?;
+    let prefix = format!("{path}/");
+    let mut found: Vec<String> =
+        crate::util::split_nul(&data).into_iter().filter(|p| p == path || p.starts_with(&prefix)).collect();
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+/// The folders above `path`, the top one first.
+fn folders_above(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = path;
+    while let Some((dir, _)) = rest.rsplit_once('/') {
+        out.push(dir.to_string());
+        rest = dir;
+    }
+    out.reverse();
+    out
+}
+
+/// Moves the file or folder at `path` to `destination` as it is, making the folders above it as needed. A change of
+/// case alone goes by way of another name, for disks that see both names as one.
+fn move_item(path: &str, destination: &str, root: &Path) -> Result<()> {
+    if ssh::is_remote(root) {
+        return remote::move_item(path, destination, root);
+    }
+    let from = join_repo_path(root, path);
+    let to = join_repo_path(root, destination);
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if path != destination && path.to_lowercase() == destination.to_lowercase() {
+        let aside = join_repo_path(root, &format!("{path}.diffcode-rename-{}", diff::unique_name()));
+        std::fs::rename(&from, &aside)?;
+        std::fs::rename(&aside, &to)?;
+    } else {
+        std::fs::rename(&from, &to)?;
+    }
+    Ok(())
+}
+
+/// Makes the folder at `path` (relative to `root`) and those above it.
+fn make_folder(path: &str, root: &Path) -> Result<()> {
+    if ssh::is_remote(root) {
+        return remote::make_folder(path, root);
+    }
+    std::fs::create_dir_all(join_repo_path(root, path))?;
+    Ok(())
+}
+
+/// Removes the folders at `paths`, in that order, where they are empty; leaves the others.
+fn remove_empty_folders(paths: &[String], root: &Path) {
+    if paths.is_empty() {
+        return;
+    }
+    if ssh::is_remote(root) {
+        remote::remove_empty_folders(paths, root);
+        return;
+    }
+    for path in paths {
+        // Fails, and leaves it, when something is in it.
+        let _ = std::fs::remove_dir(join_repo_path(root, path));
+    }
+}
+
+/// The path typed for a file or folder, without the "./" in front or the "/" behind (and with "/" for "\\").
+pub fn normalized_path(text: &str) -> String {
+    let mut path = text.trim().replace('\\', "/");
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest.to_string();
+    }
+    while path.ends_with('/') {
+        path.pop();
+    }
+    path
+}
+
+/// Why `text` cannot be the new path of what is at `old`, None when it can (or when it is `old` itself, which changes
+/// nothing). `taken` says whether a path is in use already; `windows_names` adds what Windows does not allow in a name.
+pub fn new_path_problem(text: &str, old: &str, windows_names: bool, taken: impl Fn(&str) -> bool) -> Option<String> {
+    let path = normalized_path(text);
+    if path.is_empty() {
+        return Some(l("Type a name", "请输入名字"));
+    }
+    if path == old {
+        return None;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if path.starts_with('/') || parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
+        return Some(l("Use a path inside the project, like src/Main.kt", "请填写项目里的路径，例如 src/Main.kt"));
+    }
+    if parts.iter().any(|p| p.eq_ignore_ascii_case(".git")) {
+        return Some(l("Nothing can go into .git", "不能放进 .git"));
+    }
+    if windows_names {
+        if let Some(c) = path.chars().find(|c| "<>:\"|?*".contains(*c) || (*c as u32) < 32) {
+            return Some(lf!("A name cannot hold “{c}”", "名字里不能有“{c}”"));
+        }
+        if parts.iter().any(|p| p.ends_with('.') || p.ends_with(' ')) {
+            return Some(l("A name cannot end with a dot or a space", "名字不能以点或空格结尾"));
+        }
+    }
+    if path.starts_with(&format!("{old}/")) {
+        return Some(l("A folder cannot go inside itself", "不能把文件夹移到它自己里面"));
+    }
+    if path.to_lowercase() != old.to_lowercase() && taken(&path) {
+        return Some(lf!("“{path}” already exists", "“{path}”已经存在"));
+    }
+    None
 }
 
 // MARK: - Undo
@@ -572,6 +754,16 @@ pub fn undo(record: &Record) -> (Vec<(String, Option<Stamp>)>, usize) {
             match &entry.backup {
                 Some(Backup::Recycled(None)) => Ok(false),
                 Some(Backup::Aside(_)) => Ok(false),
+                Some(Backup::Moved(place)) => {
+                    if stamp(place).is_none() {
+                        return Ok(false);
+                    }
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::rename(place, &path)?;
+                    Ok(true)
+                }
                 Some(Backup::Recycled(Some(item))) => {
                     if let Some(parent) = path.parent() {
                         std::fs::create_dir_all(parent)?;
@@ -601,6 +793,7 @@ pub fn undo(record: &Record) -> (Vec<(String, Option<Stamp>)>, usize) {
             _ => skipped += 1,
         }
     }
+    remove_empty_folders(&record.created_folders, &record.root);
     if let Some(index) = &record.index {
         // The index as it was, where nothing has changed it since.
         let (given, left) = crate::staging::restore_index(index, &record.root);
@@ -836,5 +1029,110 @@ pub(crate) mod tests {
         let (restored, skipped) = undo(&record);
         assert!(restored.is_empty());
         assert_eq!(skipped, 1);
+    }
+
+    fn committed(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = repo();
+        let root = dir.path();
+        for (path, text) in files {
+            let full = join_repo_path(root, path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        }
+        sh(root, &["add", "."]);
+        sh(root, &["commit", "-q", "-m", "init"]);
+        dir
+    }
+
+    fn short_status(root: &Path) -> String {
+        sh(root, &["status", "--porcelain", "--untracked-files=all"])
+    }
+
+    #[test]
+    fn a_tracked_file_is_renamed_with_git_mv_and_comes_back() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = committed(&[("src/cart.js", "cart\n")]);
+        let root = dir.path();
+        let record = move_path("src/cart.js", "src/model/basket.js", root).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("src/model/basket.js")).unwrap(), "cart\n");
+        assert_eq!(short_status(root), "R  src/cart.js -> src/model/basket.js\n");
+        let (_, skipped) = undo(&record);
+        assert_eq!(skipped, 0);
+        assert_eq!(short_status(root), "");
+        assert!(root.join("src/cart.js").exists());
+        assert!(!root.join("src/model").exists(), "the folder the move made goes with it");
+    }
+
+    #[test]
+    fn a_folder_moves_with_what_git_does_not_track_in_it() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = committed(&[("src/cart.js", "cart\n"), ("src/pay.js", "pay\n")]);
+        let root = dir.path();
+        std::fs::write(root.join("src/notes.txt"), "mine\n").unwrap();
+        let record = move_path("src", "lib/main", root).unwrap();
+        assert!(!root.join("src").exists());
+        assert_eq!(std::fs::read_to_string(root.join("lib/main/notes.txt")).unwrap(), "mine\n");
+        let status = short_status(root);
+        assert!(status.contains("R  src/cart.js -> lib/main/cart.js"), "{status}");
+        assert!(status.contains("?? lib/main/notes.txt"), "{status}");
+        undo(&record);
+        assert_eq!(short_status(root), "?? src/notes.txt\n");
+        assert!(!root.join("lib").exists());
+    }
+
+    #[test]
+    fn an_untracked_file_moves_as_it_is_and_nothing_lands_on_what_is_there() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = committed(&[("keep.txt", "k\n")]);
+        let root = dir.path();
+        std::fs::write(root.join("scratch.txt"), "draft\n").unwrap();
+        assert!(move_path("scratch.txt", "keep.txt", root).is_err());
+        assert_eq!(std::fs::read_to_string(root.join("keep.txt")).unwrap(), "k\n");
+        let record = move_path("scratch.txt", "notes/scratch.txt", root).unwrap();
+        assert_eq!(short_status(root), "?? notes/scratch.txt\n");
+        undo(&record);
+        assert_eq!(std::fs::read_to_string(root.join("scratch.txt")).unwrap(), "draft\n");
+    }
+
+    #[test]
+    fn a_tracked_folder_goes_to_the_bin_and_comes_back() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = committed(&[("src/cart.js", "cart\n")]);
+        let root = dir.path();
+        std::fs::write(root.join("src/new.js"), "new\n").unwrap();
+        sh(root, &["add", "src/new.js"]);
+        let (record, failed) = trash_paths(&["src".to_string()], root).unwrap();
+        assert!(failed.is_empty());
+        assert!(!root.join("src").exists());
+        assert_eq!(short_status(root), " D src/cart.js\n", "the file only staged as new leaves the index too");
+        let (_, skipped) = undo(&record);
+        assert_eq!(skipped, 0);
+        assert_eq!(short_status(root), "A  src/new.js\n");
+    }
+
+    #[test]
+    fn typed_paths_are_checked() {
+        let taken = ["src", "src/Cart.kt", "docs.md"];
+        let problem = |text: &str, old: &str, windows: bool| new_path_problem(text, old, windows, |p| taken.contains(&p));
+        assert_eq!(problem("src/Basket.kt", "src/Cart.kt", true), None);
+        assert_eq!(problem("./lib\\Cart.kt/", "src/Cart.kt", true), None);
+        assert_eq!(problem("src/Cart.kt", "src/Cart.kt", true), None, "unchanged: nothing to do");
+        assert_eq!(problem("src/cart.kt", "src/Cart.kt", true), None, "a change of case");
+        for bad in ["", "docs.md", "/etc/Cart.kt", "../Cart.kt", "src//x", ".git/x"] {
+            assert!(problem(bad, "src/Cart.kt", false).is_some(), "{bad}");
+        }
+        assert!(problem("src/inner", "src", false).is_some(), "a folder into itself");
+        assert!(problem("src/a:b.kt", "src/Cart.kt", true).is_some());
+        assert_eq!(problem("src/a:b.kt", "src/Cart.kt", false), None, "other systems allow it");
+        assert!(problem("src/name.", "src/Cart.kt", true).is_some());
+        assert_eq!(normalized_path(" ./a\\b/ "), "a/b");
     }
 }

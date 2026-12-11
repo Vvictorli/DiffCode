@@ -26,7 +26,7 @@ extension WorkingTree {
     /// Runs `script` in `root` there; throws when it cannot be run or does not finish with status 0.
     private static func runThere(_ script: String, in root: URL) async throws -> String {
         guard let target = root.sshTarget else { throw Failure(message: "Not on another computer.") }
-        let reply = try await SSH.run("cd -- \(SSH.quote(root.path)) || exit 3\n" + script, on: target)
+        let reply = try await SSH.run("cd -- \(SSH.quote(root.remotePath)) || exit 3\n" + script, on: target)
         guard reply.status == 0 else {
             let said = reply.errorText.trimmingCharacters(in: .whitespacesAndNewlines)
             throw Failure(message: said.isEmpty ? L("The command failed on \(target.label).", "命令在 \(target.label) 上失败了。") : said)
@@ -52,7 +52,7 @@ extension WorkingTree {
         mktemp -d "$h/XXXXXXXX"
         """, in: root)
         let path = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard path.hasPrefix("/"), path.contains("/diffcode-undo/") else {
+        guard SSH.isAbsolutePath(path), path.contains("/diffcode-undo/") else {
             throw Failure(message: L("No folder for the copies could be made on \(target.label).", "无法在 \(target.label) 上创建存放副本的文件夹。"))
         }
         return .ssh(target, path: path)
@@ -77,7 +77,7 @@ extension WorkingTree {
             }
         }
         let output = try await runThere("""
-        d=\(SSH.quote(directory.path)); i=0
+        d=\(SSH.quote(directory.remotePath)); i=0
         for f in \(paths.map(SSH.quote).joined(separator: " ")); do
           if [ -e "$f" ] || [ -L "$f" ]; then cp \(followingLinks ? "-p" : "-pPR") -- "$f" "$d/$i" && echo 1 || echo e; else echo 0; fi
           i=$((i+1))
@@ -112,13 +112,59 @@ extension WorkingTree {
         _ = try await runThere("rm -f -- \(paths.map(SSH.quote).joined(separator: " "))", in: root)
     }
 
+    /// Moves the file or folder at `path` to `destination` as it is, making the folders above it as needed (#81).
+    /// A change of case alone goes by way of another name, for disks that see both names as one.
+    static func moveItem(_ path: String, to destination: String, in root: URL) async throws {
+        let caseOnly = path != destination && path.lowercased() == destination.lowercased()
+        guard root.isSSH else {
+            let fm = FileManager.default
+            let from = root.appendingPathComponent(path), to = root.appendingPathComponent(destination)
+            try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if caseOnly {
+                let aside = root.appendingPathComponent(path + ".diffcode-rename-" + UUID().uuidString.prefix(8))
+                try fm.moveItem(at: from, to: aside)
+                try fm.moveItem(at: aside, to: to)
+            } else {
+                try fm.moveItem(at: from, to: to)
+            }
+            return
+        }
+        let parent = (destination as NSString).deletingLastPathComponent
+        _ = try await runThere((parent.isEmpty ? "" : "mkdir -p -- \(SSH.quote(parent)) && ")
+                               + "mv -- \(SSH.quote(path)) \(SSH.quote(destination))", in: root)
+    }
+
+    /// Removes the folders at `paths`, in that order, where they are empty; leaves the others.
+    static func removeEmptyFolders(_ paths: [String], in root: URL) async {
+        guard !paths.isEmpty else { return }
+        guard root.isSSH else {
+            let fm = FileManager.default
+            for path in paths {
+                let url = root.appendingPathComponent(path)
+                if (try? fm.contentsOfDirectory(atPath: url.path))?.isEmpty == true { try? fm.removeItem(at: url) }
+            }
+            return
+        }
+        _ = try? await runThere(paths.map { "rmdir -- \(SSH.quote($0)) 2>/dev/null" }.joined(separator: "\n") + "\ntrue", in: root)
+    }
+
+    /// Makes the folder at `path` and those above it.
+    static func makeFolder(_ path: String, in root: URL) async throws {
+        guard !path.isEmpty else { return }
+        guard root.isSSH else {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(path), withIntermediateDirectories: true)
+            return
+        }
+        _ = try await runThere("mkdir -p -- \(SSH.quote(path))", in: root)
+    }
+
     /// On another computer, where there is no Trash: moves the files and folders at `paths` into `directory`, named
     /// by their place in the list. Returns where each went, nil for a path with nothing there, and the paths that
     /// could not be moved.
     static func moveAway(_ paths: [String], in root: URL, to directory: URL) async throws -> (moved: [URL?], failed: [String]) {
         guard !paths.isEmpty else { return ([], []) }
         let output = try await runThere("""
-        d=\(SSH.quote(directory.path)); i=0
+        d=\(SSH.quote(directory.remotePath)); i=0
         for f in \(paths.map(SSH.quote).joined(separator: " ")); do
           if [ -e "$f" ] || [ -L "$f" ]; then mv -- "$f" "$d/$i" && echo 1 || echo e; else echo 0; fi
           i=$((i+1))
@@ -155,7 +201,7 @@ extension WorkingTree {
         """
         for entry in record.entries {
             let after = entry.after.map { "\(Int64($0.modified.timeIntervalSince1970)) \($0.checksum ?? "0 0") \($0.size)" } ?? "-"
-            script += "u \(SSH.quote(entry.path)) \(SSH.quote(after)) \(SSH.quote(entry.backup?.path ?? "")) \(entry.moved ? 1 : 0)\n"
+            script += "u \(SSH.quote(entry.path)) \(SSH.quote(after)) \(SSH.quote(entry.backup?.remotePath ?? "")) \(entry.moved ? 1 : 0)\n"
         }
         guard let output = try? await runThere(script, in: record.root),
               let lines = try? lines(output, count: record.entries.count) else { return ([:], record.entries.count) }
@@ -179,7 +225,7 @@ extension WorkingTree {
                 continue
             }
             // Only ever a folder `makeBackupDirectory(for:)` made.
-            let path = directory.path
+            let path = directory.remotePath
             guard path.contains("/diffcode-undo/") else { continue }
             Task.detached { _ = try? await SSH.run("rm -rf -- \(SSH.quote(path))", on: target) }
         }

@@ -30,6 +30,53 @@ impl WebTool {
         String::from_utf8(body).map_err(|_| "reply is not text".into())
     }
 
+    /// Saves `url`'s body to `path` (an update's package, #67), telling `progress` how much is written as it comes.
+    pub fn download(&self, url: &str, path: &Path, progress: &dyn Fn(u64, Option<u64>)) -> Result<(), String> {
+        use std::io::Read;
+        let mut child = Command::new(&self.program)
+            .args(self.download_arguments(url, path))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let written = || std::fs::metadata(path).map_or(0, |m| m.len());
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                break status;
+            }
+            progress(written(), None);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        let mut errors = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_string(&mut errors);
+        }
+        if !status.success() {
+            return Err(self.failure(status.code(), &errors));
+        }
+        progress(written(), None);
+        Ok(())
+    }
+
+    fn download_arguments(&self, url: &str, path: &Path) -> Vec<String> {
+        let agent = format!("DiffCode/{}", env!("CARGO_PKG_VERSION"));
+        let path = path.to_string_lossy().into_owned();
+        if self.wget {
+            ["--quiet", "--tries=1", "--timeout=30", "--max-redirect=5"]
+                .map(String::from)
+                .into_iter()
+                .chain([format!("--user-agent={agent}"), format!("--output-document={path}"), url.into()])
+                .collect()
+        } else {
+            ["--silent", "--show-error", "--fail", "--location", "--connect-timeout", "20", "--max-time", "900"]
+                .map(String::from)
+                .into_iter()
+                .chain(["--user-agent".into(), agent, "--output".into(), path, url.into()])
+                .collect()
+        }
+    }
+
     /// A picture of a Markdown page.
     pub fn picture(&self, url: &str) -> Result<Vec<u8>, String> {
         self.fetch(url, "Accept: image/*", 25 << 20)
@@ -110,6 +157,17 @@ mod tests {
         let args = wget.arguments("https://api.github.com/x", "Accept: image/*", 1000);
         assert!(args.contains(&"--output-document=-".to_string()) && args.contains(&"--header=Accept: image/*".to_string()));
         assert_eq!(args.last().map(String::as_str), Some("https://api.github.com/x"));
+    }
+
+    #[test]
+    fn downloads_go_to_the_file_named() {
+        let curl = WebTool { program: "/usr/bin/curl".into(), wget: false };
+        let args = curl.download_arguments("https://example.com/p.tar.gz", Path::new("/tmp/d/p.tar.gz.part"));
+        assert!(args.windows(2).any(|pair| pair == ["--output", "/tmp/d/p.tar.gz.part"]) && args.contains(&"--fail".to_string()));
+        assert_eq!(args.last().map(String::as_str), Some("https://example.com/p.tar.gz"));
+        let wget = WebTool { program: "/usr/bin/wget".into(), wget: true };
+        let args = wget.download_arguments("https://example.com/p.tar.gz", Path::new("/tmp/d/p.tar.gz.part"));
+        assert!(args.contains(&"--output-document=/tmp/d/p.tar.gz.part".to_string()));
     }
 
     #[test]

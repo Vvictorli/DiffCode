@@ -41,6 +41,62 @@ enum Git {
     private static let executableLock = NSLock()
     nonisolated(unsafe) private static var resolvedExecutable: String?
 
+    /// The proxy fetch, pull and push go through (Settings → Network proxy, #66), for git on this Mac; nil: git's
+    /// own settings and the environment's.
+    static var proxy: String? {
+        get { proxyLock.lock(); defer { proxyLock.unlock() }; return proxyValue }
+        set {
+            let value = newValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            proxyLock.lock(); proxyValue = (value?.isEmpty ?? true) ? nil : value; proxyLock.unlock()
+        }
+    }
+    private static let proxyLock = NSLock()
+    nonisolated(unsafe) private static var proxyValue: String?
+
+    /// What tells git to use the proxy, before the command: `http.proxy` for HTTP and HTTPS remotes, and for a
+    /// command that reaches a remote, an ssh whose ProxyCommand is this app relaying through it (SSH remotes, see
+    /// `ProxyRelay`) — unless git is already told how to run ssh (GIT_SSH, GIT_SSH_COMMAND, core.sshCommand),
+    /// which is then left alone.
+    static func proxyArguments(_ proxy: String?, command: [String] = [], in dir: URL? = nil,
+                               environment: [String: String] = [:],
+                               relay: String? = Bundle.main.executablePath) -> [String] {
+        guard let proxy else { return [] }
+        var arguments = ["-c", "http.proxy=\(proxy)"]
+        if let dir, let relay, reachesRemote(command), environment["GIT_SSH_COMMAND"] == nil, environment["GIT_SSH"] == nil,
+           ProxyRelay.parse(proxy) != nil, !setsOwnSSH(in: dir, environment: environment) {
+            arguments += ["-c", "core.sshCommand=\(ProxyRelay.sshCommand(relay: relay))"]
+        }
+        return arguments
+    }
+
+    /// Whether git's arguments are a command that talks to a remote.
+    static func reachesRemote(_ command: [String]) -> Bool {
+        var words = command.makeIterator()
+        while let word = words.next() {
+            if word == "-c" || word == "-C" { _ = words.next(); continue }
+            if word.hasPrefix("-") { continue }
+            return ["fetch", "pull", "push", "ls-remote", "clone", "remote", "submodule"].contains(word)
+        }
+        return false
+    }
+
+    /// Whether the repository's git config (any level) sets core.sshCommand.
+    private static func setsOwnSSH(in dir: URL, environment: [String: String]) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: executable)
+        p.arguments = ["config", "--get", "core.sshCommand"]
+        p.currentDirectoryURL = dir
+        p.environment = environment
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return p.terminationStatus == 0 && !String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private static func locateExecutable() -> String {
         let fm = FileManager.default
         if let found = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) { return found }
@@ -171,9 +227,13 @@ enum Git {
     private static func makeProcess(_ args: [String], in dir: URL, extraEnvironment: [String: String] = [:]) -> Process {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
-        p.arguments = baseArgs + args
+        var env = environment(for: args).merging(extraEnvironment) { _, extra in extra }
+        let proxy = proxy
+        p.arguments = baseArgs + proxyArguments(proxy, command: args, in: dir, environment: env) + args
+        // For this app relaying an SSH remote's connection (`--proxy-relay`), started by ssh, started by git.
+        if let proxy { env[ProxyRelay.environmentKey] = proxy }
         p.currentDirectoryURL = dir
-        p.environment = environment(for: args).merging(extraEnvironment) { _, extra in extra }
+        p.environment = env
         p.standardInput = FileHandle.nullDevice
         return p
     }
@@ -184,7 +244,7 @@ enum Git {
     static func run(_ args: [String], in dir: URL, okStatuses: Set<Int32> = [0],
                     environment extra: [String: String] = [:], input: Data? = nil) async throws -> Data {
         if let target = dir.sshTarget {
-            return try await runRemote(args, in: dir.path, on: target, okStatuses: okStatuses, environment: extra, input: input)
+            return try await runRemote(args, in: dir.remotePath, on: target, okStatuses: okStatuses, environment: extra, input: input)
         }
         let box = ProcessBox()
         return try await withTaskCancellationHandler {
@@ -378,8 +438,12 @@ enum Git {
     /// folder, each followed by the independent repositories inside it (a workspace that is a repository itself,
     /// with others in it).
     static func repositories(for directory: URL) async -> [URL] {
-        // On another computer (#13), only the repository named: looking through its folders would cost a round trip each.
-        if directory.isSSH { return await repositoryRoot(for: directory).map { [$0] } ?? [] }
+        // On another computer (#13): the repository named, or the repositories in a plain folder, found by one command
+        // there; nothing is looked for inside a repository, which would cost a round trip per folder.
+        if directory.isSSH {
+            if let root = await repositoryRoot(for: directory) { return [root] }
+            return await SSH.nestedRepositories(in: directory)
+        }
         var found: [URL] = []
         var seen = Set<String>()
         func add(_ repository: URL) async {
@@ -492,6 +556,20 @@ struct FileChange: Identifiable, Hashable {
 
     enum Stage: Hashable {
         case staged, unstaged
+    }
+
+    /// How much of a change in the usual list the index holds already (#57).
+    enum IndexShare: Hashable {
+        /// All of it: `git add` took the file as it is.
+        case all
+        /// Some: staged, then changed again in the working tree.
+        case part
+    }
+
+    /// Nil when nothing of it is staged, and for new and conflicted files, which the index cannot hold in part.
+    var indexShare: IndexShare? {
+        guard stage == nil, kind != .untracked, kind != .conflicted, indexState != " ", indexState != "?" else { return nil }
+        return worktreeState == " " ? .all : .part
     }
 
     var id: String { path }
@@ -775,9 +853,11 @@ extension Git {
 
     /// - Parameter scope: what to list: nothing for HEAD, `--all`, a full ref name, or a range such as
     ///   `["HEAD", "^refs/heads/main"]`. None of these can be read as another option.
-    static func log(in dir: URL, skip: Int, limit: Int, query: String, scope: [String] = []) async throws -> [Commit] {
+    /// - Parameter author: lists only their commits (#58).
+    static func log(in dir: URL, skip: Int, limit: Int, query: String, scope: [String] = [], author: LogAuthor? = nil) async throws -> [Commit] {
         // Full ref names, so a local "feature/x" and a remote "origin/x" can be told apart.
-        var args = ["log", "--format=\(logFormat)", "--decorate=full", "--skip=\(skip)", "--max-count=\(limit)", "--date-order"] + scope
+        let byWhom = author?.logArguments ?? []
+        var args = ["log", "--format=\(logFormat)", "--decorate=full", "--skip=\(skip)", "--max-count=\(limit)", "--date-order"] + byWhom + scope
         let q = query.trimmingCharacters(in: .whitespaces)
         if !q.isEmpty {
             // Match the subject/body or the author, case-insensitively.
@@ -788,11 +868,12 @@ extension Git {
         if !q.isEmpty, skip == 0 {
             // A query that looks like a hash should also find that commit; author matches are merged in too.
             if q.count >= 4, q.allSatisfy({ $0.isHexDigit }),
-               let hit = try? await run(["log", "-1", "--format=\(logFormat)", "--decorate=full", q], in: dir) {
+               let hit = try? await run(["log", "-1", "--format=\(logFormat)", "--decorate=full"] + byWhom + [q], in: dir) {
                 let direct = parseLog(hit)
                 commits = direct + commits.filter { c in !direct.contains(where: { $0.hash == c.hash }) }
             }
-            if let byAuthor = try? await run(["log", "--format=\(logFormat)", "--decorate=full", "--max-count=\(limit)", "-i", "--author=\(q)"]
+            // With an author picked, the query looks in their messages only.
+            if author == nil, let byAuthor = try? await run(["log", "--format=\(logFormat)", "--decorate=full", "--max-count=\(limit)", "-i", "--author=\(q)"]
                                              + scope, in: dir) {
                 let seen = Set(commits.map(\.hash))
                 commits += parseLog(byAuthor).filter { !seen.contains($0.hash) }
@@ -830,8 +911,18 @@ extension Git {
             email: fields[3],
             date: Date(timeIntervalSince1970: TimeInterval(fields[4]) ?? 0),
             refs: refs,
-            subject: fields[6]
+            subject: fields[6],
+            // `graphHistory` reads the body too, after the subject.
+            body: fields.count > 7 ? fields[7].trimmingCharacters(in: .whitespacesAndNewlines) : ""
         )
+    }
+
+    /// The newest `limit` commits `scope` lists (HEAD's when it is empty), children before parents, each with its whole
+    /// message: what the Git graph's search and author filter look through (#78).
+    static func graphHistory(in dir: URL, scope: [String], limit: Int) async throws -> [Commit] {
+        let data = try await run(["log", "--format=\(logFields)%x1f%b%x1e", "--decorate=full", "--max-count=\(limit)", "--date-order"] + scope,
+                                 in: dir, okStatuses: [0, 128])
+        return parseLog(data)
     }
 
     static func commitBody(_ hash: String, in dir: URL) async -> String {

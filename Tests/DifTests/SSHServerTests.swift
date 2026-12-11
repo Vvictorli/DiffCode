@@ -17,7 +17,7 @@ final class SSHServerTests: XCTestCase {
         let folder = "/tmp/diffcode-ssh-server-test-\(UUID().uuidString.prefix(8))"
         let setup = """
         set -e; mkdir -p \(folder); cd \(folder); git init -q -b main; git config user.name 'Test Author'
-        git config user.email test@example.com; git config commit.gpgsign false
+        git config user.email test@example.com; git config commit.gpgsign false; git config core.autocrlf false
         printf 'one\\n' > a.txt; git add a.txt; git commit -q -m 'Initial import'; printf 'one\\ntwo\\n' > a.txt; printf 'x\\ny\\n' > new.txt
         """
         let made = try await SSH.run(setup, on: host)

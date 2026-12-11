@@ -57,6 +57,58 @@ impl Shortcut {
         out.push_str(&key_name(self.key));
         out
     }
+
+    /// The shortcut a label names, as `label` writes it: "Ctrl+Shift+K", "F4", "Alt+←", "Ctrl++" (#74).
+    pub fn parse(text: &str) -> Option<Shortcut> {
+        let text = text.trim();
+        let (front, key) = match text.strip_suffix('+') {
+            Some(rest) if rest.is_empty() || rest.ends_with('+') => (rest.strip_suffix('+').unwrap_or(""), "+"),
+            _ => text.rsplit_once('+').unwrap_or(("", text)),
+        };
+        let mut mods = NONE;
+        for part in front.split('+').filter(|p| !p.is_empty()) {
+            match part.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => mods.ctrl = true,
+                "alt" => mods.alt = true,
+                "shift" => mods.shift = true,
+                _ => return None,
+            }
+        }
+        Some(Shortcut { key: key_named(key)?, mods })
+    }
+}
+
+/// The key `key_name` names, also by its English name ("Left").
+pub fn key_named(name: &str) -> Option<Key> {
+    let key = match name {
+        "Enter" => Key::Enter,
+        "Esc" | "Escape" => Key::Escape,
+        "Tab" => Key::Tab,
+        "Backspace" => Key::Backspace,
+        "Delete" | "Del" => Key::Delete,
+        "Insert" | "Ins" => Key::Insert,
+        "←" | "Left" => Key::Left,
+        "→" | "Right" => Key::Right,
+        "↑" | "Up" => Key::Up,
+        "↓" | "Down" => Key::Down,
+        "Home" => Key::Home,
+        "End" => Key::End,
+        "PgUp" | "PageUp" => Key::PageUp,
+        "PgDn" | "PageDown" => Key::PageDown,
+        "Space" => Key::Space,
+        _ => {
+            let mut chars = name.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if !c.is_whitespace() => Key::Char(c.to_ascii_lowercase()),
+                (Some('F' | 'f'), Some(_)) => match name[1..].parse::<u8>() {
+                    Ok(n @ 1..=24) => Key::F(n),
+                    _ => return None,
+                },
+                _ => return None,
+            }
+        }
+    };
+    Some(key)
 }
 
 pub fn key_name(key: Key) -> String {
@@ -125,7 +177,17 @@ impl Command {
         self.label.clone().or_else(|| self.shortcut.map(|s| s.label())).unwrap_or_default()
     }
 
-    fn matches(&self, key: Key, mods: Modifiers) -> bool {
+    #[cfg(test)]
+    pub fn for_test(id: &'static str, shortcut: Option<Shortcut>) -> Self {
+        Command { shortcut, ..Command::new(id, String::new(), Icon::Settings, Group::File, |_| {}) }
+    }
+
+    /// Its keys are handled outside the table (double Shift, Delete in a list), so they can't be changed (#74).
+    pub fn fixed(&self) -> bool {
+        self.label.is_some()
+    }
+
+    pub fn matches(&self, key: Key, mods: Modifiers) -> bool {
         let hit = |s: &Option<Shortcut>| s.is_some_and(|s| s.key == key && s.mods == mods);
         hit(&self.shortcut) || hit(&self.also)
     }
@@ -148,7 +210,15 @@ fn layout_title(preset: Preset) -> String {
     l("Layout: ", "布局：") + &preset.title()
 }
 
+/// Every command, with the user's own shortcuts (#74) in place of the defaults.
 pub fn commands(app: &App) -> Vec<Command> {
+    let mut list = default_commands(app);
+    super::keymap::apply_shortcuts(&mut list, &app.settings.shortcuts);
+    list
+}
+
+/// Every command with its default shortcut.
+pub fn default_commands(app: &App) -> Vec<Command> {
     use Group::*;
     use Key::{Char, F};
     let mut list = vec![
@@ -176,7 +246,8 @@ pub fn commands(app: &App) -> Vec<Command> {
             .key(Char('c'), CTRL_ALT_SHIFT),
         Command::new("app.settings", l("Settings…", "设置…"), Icon::Settings, File, |a| a.present(Popup::Settings)).key(Char('s'), CTRL_ALT).sep(),
         // View
-        Command::new("view.projects", l("Sidebar", "侧边栏"), Icon::PanelLeft, View, |a| a.toggle_sidebar()),
+        // Ctrl+B, as in VS Code and the AI coding tools (#69); the Markdown editor keeps it for bold while it has the keyboard.
+        Command::new("view.projects", l("Sidebar", "侧边栏"), Icon::PanelLeft, View, |a| a.toggle_sidebar()).key(Char('b'), CTRL),
         Command::new("view.files", l("Project Files", "项目文件"), Icon::Folder, View, |a| a.toggle_file_tree()).key(Char('1'), ALT),
         Command::new("view.changes", l("Local Changes", "本地变更"), Icon::TextBulletListTree, View, |a| a.toggle_tab(ProjectTab::Changes))
             .key(Char('0'), ALT),
@@ -264,7 +335,7 @@ pub fn commands(app: &App) -> Vec<Command> {
             .key(Char(']'), CTRL_ALT),
         Command::new("nav.prevProject", l("Previous Project", "上一个项目"), Icon::ChevronRight, Navigate, |a| a.select_project_offset(-1))
             .key(Char('['), CTRL_ALT),
-        Command::new("help.keymap", l("Keymap Reference", "快捷键一览"), Icon::Keyboard, Navigate, |a| a.present(Popup::Keymap))
+        Command::new("help.keymap", l("Keymap…", "快捷键…"), Icon::Keyboard, Navigate, |a| a.present(Popup::Keymap))
             .key(Char('/'), CTRL)
             .sep(),
         Command::new("help.updates", l("Check for Updates…", "检查更新…"), Icon::ArrowDownload, Navigate, |a| a.check_for_updates(true)),
@@ -313,8 +384,24 @@ pub fn commands(app: &App) -> Vec<Command> {
     ];
     if app.has_terminal() {
         list.extend([
-            Command::new("term.new", l("New Terminal", "新建终端"), Icon::Add, Terminal, |a| a.open_terminal_in_current_project())
+            Command::new("term.new", l("New Terminal Tab", "新建终端标签"), Icon::Add, Terminal, |a| a.open_terminal_in_current_project())
                 .key(Char('t'), CTRL_SHIFT),
+            Command::new("term.newHome", l("New Terminal Tab in Home Folder", "在主目录新建终端标签"), Icon::Add, Terminal, |a| {
+                a.open_terminal_home();
+            }),
+            // As in the IDE (Maximize Tool Window): the terminals fill the window, and go back. Shift+' types " on Linux.
+            Command::new("term.maximize", l("Maximize Terminal", "最大化终端"), Icon::ArrowMaximize, Terminal, |a| a.toggle_maximized_terminal())
+                .key(Char('\''), CTRL_SHIFT)
+                .also(Char('"'), CTRL_SHIFT),
+            // Ctrl+Tab and Alt+1–9 pick tabs while a terminal has the keyboard (handle_shortcuts).
+            Command::new("term.nextTab", l("Next Terminal Tab", "下一个终端标签"), Icon::ArrowDown, Terminal, |a| {
+                a.cycle_terminal(1);
+            })
+            .label(if cfg!(target_os = "linux") { "Ctrl+PgDn" } else { "Ctrl+Tab" }),
+            Command::new("term.prevTab", l("Previous Terminal Tab", "上一个终端标签"), Icon::ArrowUp, Terminal, |a| {
+                a.cycle_terminal(-1);
+            })
+            .label(if cfg!(target_os = "linux") { "Ctrl+PgUp" } else { "Ctrl+Shift+Tab" }),
             Command::new("term.focus", l("Focus Terminal", "聚焦终端"), Icon::WindowConsole, Terminal, |a| a.focus_terminal()),
             Command::new("term.insertPath", l("Insert File Path into Terminal", "把当前文件路径插入终端"), Icon::TextExpand, Terminal, |a| {
                 a.insert_reference_in_terminal()
@@ -323,7 +410,7 @@ pub fn commands(app: &App) -> Vec<Command> {
             // No key of its own: in a terminal, Ctrl+K belongs to the shell (delete to the end of the line) and Ctrl+L
             // clears the screen there already, as in Windows Terminal.
             Command::new("term.clear", l("Clear Terminal", "清空终端"), Icon::Dismiss, Terminal, |a| a.clear_terminal()).sep(),
-            Command::new("term.close", l("Close Terminal", "关闭终端"), Icon::DismissCircle, Terminal, |a| a.close_terminal()).label("Ctrl+Shift+W"),
+            Command::new("term.close", l("Close Terminal Tab", "关闭终端标签"), Icon::DismissCircle, Terminal, |a| a.close_terminal()).label("Ctrl+Shift+W"),
         ]);
     } else {
         list.retain(|c| c.id != "view.terminal");
@@ -371,6 +458,10 @@ fn double_shift(last_shift: &mut Option<Instant>, event: &Event, now: Instant, a
 /// Runs the command bound to this frame's key press, before any view sees it.
 pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
     let Some(event) = ui.event.clone() else { return };
+    // A new shortcut being pressed in the keymap (#74) is the keymap's.
+    if app.keymap_recording.is_some() && app.popup == Some(Popup::Keymap) {
+        return;
+    }
     if double_shift(&mut app.last_shift, &event, Instant::now(), app.popup == Some(Popup::Dialog)) {
         app.show_quick_open(QuickOpenMode::All);
         ui.consume();
@@ -413,9 +504,23 @@ pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
             app.close_terminal();
             return;
         }
+        // The tab keys, as in the platform's terminals, while a terminal has the keyboard.
+        _ if app.terminal_has_focus() && super::terminal::tab_key(key, mods).is_some() => {
+            ui.consume();
+            match super::terminal::tab_key(key, mods) {
+                Some(super::terminal::TabKey::Number(n)) => app.select_terminal_number(n),
+                Some(super::terminal::TabKey::Step(delta)) => {
+                    app.cycle_terminal(delta);
+                }
+                None => {}
+            }
+            return;
+        }
         // A terminal takes typing, Ctrl+letters and F-keys for its program; Alt with a digit, an arrow or an F-key,
         // and Ctrl+Shift or Ctrl+Alt chords still reach DiffCode (Ctrl+Shift+C and V copy and paste in the terminal).
         _ if app.terminal_has_focus() && terminal_keeps(key, mods) => return,
+        // Bold, in the Markdown editor; elsewhere Ctrl+B shows and hides the sidebar.
+        (Key::Char('b'), CTRL) if app.focus == Some(ids::markdown()) => return,
         // Find in the file belongs to the viewer; in another field Ctrl+F is left alone.
         (Key::Char('f'), CTRL) | (Key::F(3), _) if in_text && app.focus != Some(ids::find_field()) => return,
         // A text field takes plain keys; F-keys and modified keys still reach the commands.

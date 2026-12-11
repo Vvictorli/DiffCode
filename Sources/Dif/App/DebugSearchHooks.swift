@@ -11,21 +11,6 @@ enum DebugSearchHooks {
         case "findmask": store.finder.options.fileMask = value; store.finder.search()
         case "searchcompose": compose(value, store: store)
         case "searchstate": reportSearch(store)
-        case "shortcutsettings": store.settingsPage = .shortcuts; store.present(.settings)
-        case "shortcutfilter":
-            let fields = views(store.window?.contentView).compactMap { $0 as? NSTextField }
-            if let field = fields.first(where: { $0.placeholderString == L("Search actions or shortcuts", "搜索操作或快捷键") }) {
-                field.window?.makeFirstResponder(field)
-                if let editor = field.currentEditor() as? NSTextView {
-                    editor.selectAll(nil)
-                    editor.insertText(value, replacementRange: editor.selectedRange())
-                }
-            }
-        case "shortcutrecord":
-            let buttons = views(store.window?.contentView).compactMap { $0 as? ShortcutRecorder.Button }
-            buttons.first { $0.identifier?.rawValue == value }?.performClick(nil)
-        case "shortcutstate": reportShortcuts(store)
-        case "shortcutreset": store.shortcuts.resetAll()
         default: return false
         }
         return true

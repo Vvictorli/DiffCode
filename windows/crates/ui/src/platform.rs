@@ -23,8 +23,22 @@ pub type HttpGet = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 /// proxy settings, without cookies, of 25 MB at most.
 pub type HttpBytes = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
 
+/// Saves a URL's body to a file, from any thread, telling `progress` the bytes so far and the whole size when the
+/// server says it: an update's package (#67).
+pub type HttpDownload = Arc<dyn Fn(&str, &Path, &dyn Fn(u64, Option<u64>)) -> Result<(), String> + Send + Sync>;
+
+/// Installs an update's package, downloaded and checked, from any thread (#67). `Ok(None)`: installed, and starting
+/// DiffCode again starts the new version (Linux). `Ok(Some((program, arguments)))`: what installs it once DiffCode
+/// has closed, and opens it again (the installer, on Windows).
+pub type UpdateInstall = Arc<dyn Fn(&Path) -> Result<Option<(PathBuf, Vec<String>)>, String> + Send + Sync>;
+
 /// Wakes the interface from another thread: the shell runs a frame soon after, on its own thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Reads a picture file's bytes (PNG, ICO, JPEG…) and returns it as PNG at most `pixels` on a side, from any thread;
+/// None when it cannot read it. For a project's icon (`project_icon`): a 1024-pixel app icon then costs no more to
+/// keep and draw than a small one.
+pub type Thumbnailer = Arc<dyn Fn(&[u8], u32) -> Option<Vec<u8>> + Send + Sync>;
 
 /// What Export as PDF prints (#42): pages of one size, each painted as the interface paints.
 pub trait PdfDocument {
@@ -118,8 +132,22 @@ pub trait Platform {
     fn http_get(&self) -> Option<HttpGet> {
         None
     }
+    /// Downloading an update's package; None where DiffCode does not update itself.
+    fn http_download(&self) -> Option<HttpDownload> {
+        None
+    }
+    /// Installing an update DiffCode downloaded; None where this copy cannot install one itself (one not put there by
+    /// DiffCode's installer, or in a folder it cannot write to): Download then saves the package for the user to
+    /// install.
+    fn update_installer(&self) -> Option<UpdateInstall> {
+        None
+    }
     /// Fetching pictures from the web, for Markdown pages; None where the system has no way to.
     fn http_bytes(&self) -> Option<HttpBytes> {
+        None
+    }
+    /// What makes the small pictures project icons are kept as (None: the files are drawn as they are).
+    fn thumbnailer(&self) -> Option<Thumbnailer> {
         None
     }
     /// The app's icon as PNG, the size nearest `pixels` (the smallest at least that big, when there is one).

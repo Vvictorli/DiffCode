@@ -19,7 +19,7 @@ use std::sync::Arc;
 use diffcode_ui::geom::{Point, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
-use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, Platform, Program, Waker, WindowCommand};
+use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, Platform, Program, Thumbnailer, Waker, WindowCommand};
 use diffcode_ui::text_field::Clipboard;
 use diffcode_ui::ui::{Id, Ui, UiState};
 
@@ -484,6 +484,22 @@ fn connect_look(area: &gtk::DrawingArea, dark: &Rc<Cell<bool>>) {
             area.queue_draw();
         }
     });
+}
+
+/// A picture file's bytes (PNG, ICO, JPEG, SVG with its loader…) as a PNG at most `pixels` on a side: a project's
+/// icon. Runs on a worker thread; gdk-pixbuf's loaders allow it.
+fn thumbnail_png(bytes: &[u8], pixels: u32) -> Option<Vec<u8>> {
+    let stream = gtk::gio::MemoryInputStream::from_bytes(&glib::Bytes::from(bytes));
+    let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gtk::gio::Cancellable>).ok()?;
+    let (w, h) = (pixbuf.width().max(1), pixbuf.height().max(1));
+    let scale = (pixels as f64 / w.max(h) as f64).min(1.0);
+    let small = if scale < 1.0 {
+        let (tw, th) = (((w as f64 * scale).round() as i32).max(1), ((h as f64 * scale).round() as i32).max(1));
+        pixbuf.scale_simple(tw, th, gtk::gdk_pixbuf::InterpType::Hyper)?
+    } else {
+        pixbuf
+    };
+    small.save_to_bufferv("png", &[]).ok()
 }
 
 fn decode_icon(png: &[u8]) -> Option<gtk::gdk_pixbuf::Pixbuf> {
@@ -981,6 +997,19 @@ impl Platform for LinuxPlatform {
         Some(Arc::new(move |url: &str| tool.picture(url)))
     }
 
+    fn http_download(&self) -> Option<diffcode_ui::platform::HttpDownload> {
+        let tool = web::WebTool::find()?;
+        Some(Arc::new(move |url: &str, path: &Path, progress: &dyn Fn(u64, Option<u64>)| tool.download(url, path, progress)))
+    }
+
+    fn update_installer(&self) -> Option<diffcode_ui::platform::UpdateInstall> {
+        crate::linux_update::installer()
+    }
+
+    fn thumbnailer(&self) -> Option<Thumbnailer> {
+        Some(Arc::new(thumbnail_png))
+    }
+
     fn app_icon(&self, _pixels: u32) -> Option<Arc<Vec<u8>>> {
         Some(Arc::new(paint::APP_ICON_PNG.to_vec()))
     }
@@ -1022,6 +1051,29 @@ fn scroll_delta(direction: gdk::ScrollDirection, dx: f64, dy: f64, shift: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn solid_png(side: i32) -> Vec<u8> {
+        let pixbuf = gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, side, side).unwrap();
+        pixbuf.fill(0x2850c8ff);
+        pixbuf.save_to_bufferv("png", &[]).unwrap()
+    }
+
+    fn png_side(png: &[u8]) -> (u32, u32) {
+        (u32::from_be_bytes(png[16..20].try_into().unwrap()), u32::from_be_bytes(png[20..24].try_into().unwrap()))
+    }
+
+    #[test]
+    fn project_icons_are_kept_small() {
+        assert_eq!(png_side(&thumbnail_png(&solid_png(512), 96).expect("a PNG is read")), (96, 96));
+        assert_eq!(png_side(&thumbnail_png(&solid_png(48), 96).unwrap()), (48, 48));
+        assert!(thumbnail_png(b"not a picture", 96).is_none());
+        // An SVG where the desktop has gdk-pixbuf's SVG loader (librsvg).
+        let svg_loader = gtk::gdk_pixbuf::Pixbuf::formats().iter().any(|f| f.name().is_some_and(|n| n == "svg"));
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 10 10"><rect width="10" height="10" fill="#d03020"/></svg>"##;
+        if svg_loader {
+            assert_eq!(png_side(&thumbnail_png(svg, 96).expect("an SVG is drawn")), (96, 96));
+        }
+    }
 
     #[test]
     fn wheel_matches_the_windows_directions() {

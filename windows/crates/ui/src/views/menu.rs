@@ -31,6 +31,14 @@ impl App {
         self.menu = Some(menu);
     }
 
+    /// Opens a menu under the button at `anchor`, or over it when there is no room below.
+    pub fn open_menu_from(&mut self, anchor: Rect, items: Vec<MenuItem>) {
+        self.open_menu(Point::new(anchor.x, anchor.bottom() + 2.0), items);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.above = Some(anchor.y - 2.0);
+        }
+    }
+
     /// Opens a menu of choices scrolled to the current one (the ticked item), when it is too long for the window.
     pub fn open_choice_menu(&mut self, at: Point, items: Vec<MenuItem>) {
         self.open_menu(at, items);
@@ -75,7 +83,7 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     let mut rect = Rect::new(menu.at.x, menu.at.y, w, h);
     if rect.bottom() > bounds.bottom() {
         // Opens upwards when there is no room below.
-        rect.y = (menu.at.y - h).max(bounds.y);
+        rect.y = (menu.above.unwrap_or(menu.at.y) - h).max(bounds.y);
     }
     let rect = rect.clamped_into(&bounds).snapped(ui.painter.scale());
     if let Some(i) = menu.reveal.take().filter(|i| *i < menu.items.len()) {

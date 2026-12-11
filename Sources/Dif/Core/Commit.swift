@@ -29,12 +29,18 @@ extension WorkingTree {
         guard !changes.isEmpty || amend else {
             throw Failure(message: L("Tick the files to commit first.", "先勾选要提交的文件。"))
         }
-        let amended = amend ? try await amendTarget(in: root) : nil
         var paths: [String] = []
         for change in changes {
             paths.append(change.path)
             if change.kind == .renamed, let old = change.oldPath { paths.append(old) }
         }
+        // A removal the index has staged on purpose (a file git stopped tracking, still on disk): `commit --only` takes
+        // the file as it is on disk and would put it back, so this commit is put together in an index of its own.
+        let removed = paths.isEmpty ? [] : await stagedRemovals(in: root)
+        if paths.contains(where: removed.contains) {
+            return try await commit(message: message, whole: changes, partial: [], amend: amend, in: root)
+        }
+        let amended = amend ? try await amendTarget(in: root) : nil
         let untracked = changes.filter { $0.kind == .untracked }.map(\.path)
 
         let scratch = try await Scratch.make(for: root)
@@ -167,7 +173,8 @@ extension WorkingTree {
             var started = false
             if let real = try? await Git.runString(["rev-parse", "--git-path", "index"], in: root) {
                 let name = real.trimmingCharacters(in: .newlines)
-                let url = name.hasPrefix("/") ? root.sibling(atPath: name) : root.appendingPathComponent(name)
+                let absolute = root.isSSH ? SSH.isAbsolutePath(name) : name.hasPrefix("/")
+                let url = absolute ? root.sibling(atPath: name) : root.appendingPathComponent(name)
                 if await scratch.copy(url, named: "index") != nil,
                    (try? await Git.run(["read-tree", "-m", "HEAD"], in: root, environment: environment)) != nil {
                     started = true
@@ -181,7 +188,12 @@ extension WorkingTree {
 
         // The modes HEAD has, for a partial file the working tree no longer has (deleted, in part).
         let headModes = try await stagedModes(partialPaths, in: root, environment: environment)
-        try await git(["add", "-A"], paths: paths, in: root, environment: environment)
+        // Removals the real index has staged on purpose (files git stopped tracking, left on disk) go in as removals:
+        // `add` would take the files back from the disk.
+        let removed = unborn ? [] : await stagedRemovals(in: root)
+        // `-f`: a ticked file git tracks in an ignored folder is added all the same, but `add` fails without it.
+        try await git(["add", "-A", "-f"], paths: paths.filter { !removed.contains($0) }, in: root, environment: environment)
+        try await git(["update-index", "--force-remove"], paths: paths.filter(removed.contains), in: root, environment: environment)
         let modes = try await stagedModes(partialPaths, in: root, environment: environment)
         for (number, item) in contents.enumerated() {
             let mode = modes[item.path] ?? headModes[item.path] ?? "100644"

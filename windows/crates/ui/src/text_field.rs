@@ -45,6 +45,8 @@ pub struct TextField {
     pub caret: usize,
     pub anchor: usize,
     pub multiline: bool,
+    /// Text to read, select and copy, not to change: typing, pasting, cutting and undo do nothing, and no caret shows.
+    pub read_only: bool,
     scroll_x: f32,
     scroll_y: f32,
     preedit: Option<(String, Option<usize>)>,
@@ -70,6 +72,11 @@ impl TextField {
 
     pub fn multiline() -> Self {
         TextField { multiline: true, ..Default::default() }
+    }
+
+    /// Several lines to select and copy from, such as a commit's message in the Log (#65).
+    pub fn read_only() -> Self {
+        TextField { multiline: true, read_only: true, ..Default::default() }
     }
 
     pub fn with_text(text: &str) -> Self {
@@ -168,6 +175,9 @@ impl TextField {
 
     pub fn command(&mut self, cmd: EditCommand, clipboard: &mut dyn Clipboard) -> FieldOutcome {
         use EditCommand::*;
+        if self.read_only && matches!(cmd, Backspace { .. } | Delete { .. } | Cut | Paste | Undo | Redo | Newline) {
+            return FieldOutcome::Handled;
+        }
         let before = self.text.len();
         let changed = match cmd {
             Left { word, select } => {
@@ -316,6 +326,7 @@ impl TextField {
                     None => FieldOutcome::Ignored,
                 }
             }
+            Event::Text(_) | Event::Preedit { .. } if self.read_only => FieldOutcome::Handled,
             Event::Text(s) => {
                 self.preedit = None;
                 let s: String = s.chars().filter(|c| !c.is_control() || (*c == '\n' && self.multiline)).collect();
@@ -460,7 +471,7 @@ impl TextField {
                 ui.fill(Rect::new(origin.x + rr.x, y, rr.w, 1.0), t.text);
             }
         }
-        if focused {
+        if focused && !self.read_only {
             let elapsed = self.blink_from.map_or(Duration::ZERO, |b| b.elapsed());
             let period = Duration::from_millis(530);
             let on = (elapsed.as_millis() / period.as_millis()) % 2 == 0;
@@ -513,6 +524,30 @@ mod tests {
         assert_eq!(f.text, "好hello 你好");
         assert_eq!(f.handle(&key(Key::Enter, Modifiers::NONE), &mut board), FieldOutcome::Submit);
         assert_eq!(f.handle(&key(Key::Escape, Modifiers::NONE), &mut board), FieldOutcome::Cancel);
+    }
+
+    #[test]
+    fn read_only_text_selects_and_copies_but_does_not_change() {
+        let mut board = Board(Some("pasted".into()));
+        let mut f = TextField::read_only();
+        f.set_text("Fix the build\n\nIt broke on Linux");
+        for event in [
+            Event::Text("x".into()),
+            key(Key::Backspace, Modifiers::NONE),
+            key(Key::Enter, Modifiers::NONE),
+            key(Key::Char('v'), Modifiers::CTRL),
+            key(Key::Char('x'), Modifiers::CTRL),
+        ] {
+            assert_eq!(f.handle(&event, &mut board), FieldOutcome::Handled);
+        }
+        assert_eq!(f.text, "Fix the build\n\nIt broke on Linux");
+        f.handle(&key(Key::Home, Modifiers::NONE), &mut board);
+        f.handle(&key(Key::Left, Modifiers::SHIFT), &mut board);
+        assert_eq!(f.handle(&key(Key::Char('c'), Modifiers::CTRL), &mut board), FieldOutcome::Handled);
+        assert_eq!(board.0.as_deref(), Some("\n"));
+        f.handle(&key(Key::Char('a'), Modifiers::CTRL), &mut board);
+        f.handle(&key(Key::Char('c'), Modifiers::CTRL), &mut board);
+        assert_eq!(board.0.as_deref(), Some("Fix the build\n\nIt broke on Linux"));
     }
 
     #[test]

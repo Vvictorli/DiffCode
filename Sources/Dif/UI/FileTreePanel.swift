@@ -32,14 +32,18 @@ struct FileTreePanel: View {
                 Group {
                     IconButton(symbol: "eye", help: L("Show Ignored Files", "显示被忽略的文件"),
                                isActive: store.settings.showIgnoredFiles, size: 12) { store.toggleIgnoredFiles() }
-                    IconButton(symbol: "scope", help: L("Select Opened File (⌥F1)", "定位当前文件 (⌥F1)"),
+                    IconButton(symbol: "scope", help: store.tip(L("Select Opened File", "定位当前文件"), "nav.locate"),
                                isActive: store.settings.followFile, size: 12) { store.locateInTree() }
                         .contextMenu {
                             Toggle(L("Always Select Opened File", "始终定位打开的文件"), isOn: Binding(
                                 get: { store.settings.followFile },
                                 set: { store.settings.followFile = $0; store.settings.save() }))
                         }
-                    IconButton(symbol: "arrow.down.right.and.arrow.up.left", help: L("Collapse All", "全部折叠"), size: 11) {
+                    // Its own picture: the arrows pointing in were the one that takes a maximized terminal back. Dimmed
+                    // where a click would change nothing: every folder shown closed, or the filter's matches showing
+                    // (they leave out what is open).
+                    IconButton(symbol: "arrow.down.and.line.horizontal.and.arrow.up", help: L("Collapse All", "全部折叠"), size: 11,
+                               isEnabled: !filtering && rows.contains { $0.isDirectory && $0.isExpanded }) {
                         project.treeExpanded.removeAll()
                     }
                 }
@@ -77,7 +81,17 @@ struct FileTreePanel: View {
                                  if scroll.topIndex != index { scroll.topIndex = index }
                              },
                              menu: { row in menu(row) },
-                             dragURLs: { row in [project.url.appendingPathComponent(row.path)] }) { row, _, _ in
+                             dragURLs: { row in [project.url.appendingPathComponent(row.path)] },
+                             drop: ListDrop(outline: { row, urls in
+                                 guard !moves(urls, onto: row).isEmpty else { return nil }
+                                 let folder = dropFolder(row)
+                                 return folder.isEmpty ? "" : TreeRow.directoryID(folder)
+                             }, perform: { row, urls in
+                                 // The tree drags one row at a time.
+                                 if let move = moves(urls, onto: row).first {
+                                     store.move(move.path, isDirectory: move.isDirectory, to: move.destination, in: project)
+                                 }
+                             })) { row, _, _ in
                     TreeRowView(row: row, indent: indent, filtering: filtering,
                                 guideLevel: guide.flatMap { row.depth > $0.level && row.path.hasPrefix($0.prefix) ? $0.level : nil },
                                 isFlashing: project.treeFlashID == row.id, isOnScreen: row.id == onScreen)
@@ -149,6 +163,12 @@ struct FileTreePanel: View {
             guard !project.treeFilter.isEmpty else { return false }
             project.treeFilter = ""
             return true
+        case 51 where event.modifierFlags.contains(.command), 117: // ⌘⌫ or ⌦ deletes, as in Finder (#81)
+            if let row, row.change?.kind != .deleted { store.deleteFromTree(row.path, isDirectory: row.isDirectory, in: project) }
+            return true
+        case 97 where event.modifierFlags.contains(.shift), 120: // ⇧F6 or F2 renames
+            if let row, row.change?.kind != .deleted { store.rename(row.path, isDirectory: row.isDirectory, in: project) }
+            return true
         case 51: // ⌫ edits the filter while the tree keeps focus
             guard !project.treeFilter.isEmpty else { return false }
             project.treeFilter.removeLast()
@@ -160,6 +180,40 @@ struct FileTreePanel: View {
                   typed.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "._-/".unicodeScalars.contains($0) }) else { return false }
             project.treeFilter += typed
             return true
+        }
+    }
+
+    /// Rename and Delete, for a file or a folder that is there (#81).
+    private func addFileItems(_ row: TreeRow, to menu: NSMenu) {
+        let rename = ClosureMenuItem(L("Rename…", "重命名…"), key: String(UnicodeScalar(NSF6FunctionKey)!), modifiers: .shift) {
+            store.rename(row.path, isDirectory: row.isDirectory, in: project)
+        }
+        let delete = ClosureMenuItem(L("Delete…", "删除…"), key: "\u{8}", modifiers: .command) {
+            store.deleteFromTree(row.path, isDirectory: row.isDirectory, in: project)
+        }
+        menu.addItem(rename)
+        menu.addItem(delete)
+    }
+
+    /// Where rows dragged onto `row` go (#81): into it when it is a folder, else into the folder it is in.
+    private func dropFolder(_ row: TreeRow) -> String {
+        row.isDirectory ? row.path : row.parentPath
+    }
+
+    /// The rows of this tree dragged onto `target`, moved into the folder it stands for. A drag onto where it already
+    /// is, or of a folder into itself, does nothing.
+    private func moves(_ urls: [URL], onto target: TreeRow) -> [(path: String, destination: String, isDirectory: Bool)] {
+        let folder = dropFolder(target)
+        let rootPath = project.url.standardizedFileURL.path
+        return urls.compactMap { url in
+            let full = url.standardizedFileURL.path
+            guard full.hasPrefix(rootPath + "/") else { return nil }
+            let path = String(full.dropFirst(rootPath.count + 1))
+            let name = (path as NSString).lastPathComponent
+            let destination = folder.isEmpty ? name : folder + "/" + name
+            guard destination != path, folder != path, !folder.hasPrefix(path + "/") else { return nil }
+            let isDirectory = project.treeIndex.map { !$0.paths.contains(path) } ?? false
+            return (path, destination, isDirectory)
         }
     }
 
@@ -179,6 +233,18 @@ struct FileTreePanel: View {
         return any ? [(row.path, true)] : []
     }
 
+    /// Whether "Stop Tracking and Add to .gitignore" is offered for a row: a file git tracks, or a folder holding one;
+    /// not what git already ignores, nor `.gitignore` itself.
+    private func tracksFiles(_ row: TreeRow) -> Bool {
+        guard !row.isIgnored, row.path != ".gitignore" else { return false }
+        guard row.isDirectory else { return row.change.map { $0.kind != .untracked && $0.kind != .deleted } ?? true }
+        guard let index = project.treeIndex else { return false }
+        let prefix = row.path + "/"
+        // A deleted file is not there to stop tracking: one taken out already is a deletion too.
+        let gone = Set(project.changes.lazy.filter { $0.kind == .untracked || $0.kind == .deleted }.map(\.path))
+        return index.listedPaths.contains { $0.hasPrefix(prefix) && !gone.contains($0) }
+    }
+
     /// Built on the right-click, by the list's one AppKit view: a SwiftUI `.contextMenu` on every row kept some
     /// 20 KB alive for each row ever shown, and a big tree shows thousands.
     private func menu(_ row: TreeRow) -> NSMenu {
@@ -192,6 +258,8 @@ struct FileTreePanel: View {
                 menu.addItem(.separator())
                 add(L("Open Terminal Here", "在这里打开终端")) { store.terminals.open(in: project, directory: url) }
             }
+            menu.addItem(.separator())
+            addFileItems(row, to: menu)
         } else {
             add(L("Open", "打开")) { open(row) }
             store.addOpenInEditorItem(to: menu, root: project.url, path: row.path)
@@ -201,20 +269,24 @@ struct FileTreePanel: View {
             if AppEnvironment.hasTerminal {
                 add(L("Insert Path into Terminal", "把路径插入终端")) { store.terminals.insert(path: row.path, in: project) }
             }
-            if let change = row.change {
+            if let change = row.change, AppStore.canRollback(change) {
                 menu.addItem(.separator())
-                if AppStore.canRollback(change) {
-                    add(L("Rollback…", "回滚…")) { store.rollback([change], in: project) }
-                }
-                if AppStore.canDelete(change) {
-                    add(L("Delete…", "删除…")) { store.delete([change], in: project) }
-                }
+                add(L("Rollback…", "回滚…")) { store.rollback([change], in: project) }
+            }
+            if row.change?.kind != .deleted {
+                menu.addItem(.separator())
+                addFileItems(row, to: menu)
             }
         }
         let ignore = ignoreTargets(row)
         if !ignore.isEmpty {
             menu.addItem(.separator())
             store.addIgnoreItems(ignore, in: project, to: menu)
+        } else if tracksFiles(row) {
+            menu.addItem(.separator())
+            add(L("Stop Tracking and Add to .gitignore…", "停止跟踪并添加到 .gitignore…")) {
+                store.untrack(row.path, isDirectory: row.isDirectory, in: project)
+            }
         }
         menu.addItem(.separator())
         if !project.isRemote {

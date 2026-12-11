@@ -67,6 +67,8 @@ struct DialogRequest {
         var text = ""
         /// Shown over the field, when there is more than one.
         var label: String?
+        /// The part of `text` picked when the field takes the keyboard (UTF-16 offsets); all of it when nil.
+        var selection: NSRange?
         /// Why the text cannot be used yet, shown under the field; nil when it can.
         var problem: (String) -> String? = { _ in nil }
     }

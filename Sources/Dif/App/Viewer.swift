@@ -138,8 +138,12 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.delegate = self
         container.canvas.onDefinition = { [weak self] side, position in self?.goToDefinition(side: side, position: position) }
         container.canvas.onDefinitionBack = { [weak self] in self?.goBackFromDefinition() }
-        container.canvas.definitionBackShortcut = {
-            ShortcutPreferences.shared.resolve("nav.definitionBack", fallback: KeyboardBinding(key: "\u{F702}", modifiers: [.command, .option]))
+        container.canvas.definitionBackShortcut = { [weak self] in
+            guard let self else { return ("\u{F702}", [.command, .option]) }
+            guard let override = self.settings.shortcuts["nav.definitionBack"] else {
+                return ("\u{F702}", [.command, .option])
+            }
+            return override.isEmpty ? nil : KeyLabel.parse(override)
         }
         container.canvas.codeFont = CodeFont.current(settings)
         container.canvas.wrapsLines = settings.wrapLines

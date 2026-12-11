@@ -24,6 +24,7 @@ public enum Edition: Sendable {
         AppEnvironment.updater = updater
         // Before anything reads a setting.
         LegacyDefaults.migrateIfNeeded()
+        registerDefaults()
         // Ready long before the first commit runs a hook that needs it.
         ShellPath.readInBackground()
         let application = NSApplication.shared
@@ -34,6 +35,14 @@ public enum Edition: Sendable {
         application.setActivationPolicy(.regular)
         application.run()
         exit(0)
+    }
+
+    /// Tooltips show once the pointer has rested 0.6 s, as in the Windows and Linux apps (#60): AppKit's own wait is
+    /// 1.5 s. Read when its tooltip manager is made, so before any view; a wait the user set themselves still wins.
+    static let tooltipDelay = 600
+
+    static func registerDefaults() {
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": tooltipDelay])
     }
 }
 

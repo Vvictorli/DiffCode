@@ -261,7 +261,7 @@ extension AppStore {
         project.history = nil
         project.historyPaths = [:]
         project.logRange = range
-        project.logRef = nil
+        project.logRefs = []
         project.logAllBranches = false
         project.logQuery = ""
         project.browsedPath = nil

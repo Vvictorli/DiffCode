@@ -154,6 +154,7 @@ extern "C" {
     pub fn CGContextSaveGState(ctx: CFTypeRef);
     pub fn CGContextRestoreGState(ctx: CFTypeRef);
     pub fn CGContextClipToRect(ctx: CFTypeRef, r: CGRect);
+    pub fn CGContextClip(ctx: CFTypeRef);
     pub fn CGContextTranslateCTM(ctx: CFTypeRef, x: CGFloat, y: CGFloat);
     pub fn CGContextScaleCTM(ctx: CFTypeRef, x: CGFloat, y: CGFloat);
     pub fn CGContextSetTextMatrix(ctx: CFTypeRef, t: CGAffineTransform);

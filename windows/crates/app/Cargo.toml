@@ -68,8 +68,11 @@ gdk-pixbuf = "0.18"
 pangocairo = "0.18"
 cairo-rs = { version = "0.18", features = ["png", "pdf"] }
 async-channel = "2"
+
+# The Linux shell, and its updating itself (linux_update.rs, whose tests run on the Mac too).
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The Linux shell's tests (its window locks).
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The Linux shell's tests (its window locks, installing an update).
+[target.'cfg(unix)'.dev-dependencies]
 tempfile = "3"

@@ -36,7 +36,7 @@ extension AppStore {
     }
 
     func openAISettings() {
-        settingsPage = .ai
+        SettingsView.lastSection = .ai
         popup = .settings
     }
 

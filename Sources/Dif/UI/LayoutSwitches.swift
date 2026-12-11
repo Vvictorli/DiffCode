@@ -18,7 +18,7 @@ struct LayoutSwitches: View {
                        help: L("Layout and the parts shown…", "布局与显示的区域…"), isActive: choosing) { choosing = true }
                 .popover(isPresented: $choosing, arrowEdge: .bottom) {
                     LayoutPicker { choosing = false }
-                        .onDisappear { [weak store] in Self.giveKeyboardBack(to: store?.window) }
+                        .onDisappear { Self.giveKeyboardBack(to: store.window) }
                 }
             // Showing the terminal is done all the time, unlike changing the layout: it keeps a button of its own.
             if terminalButton, AppEnvironment.hasTerminal, let project = store.currentProject {
@@ -47,7 +47,7 @@ private struct TerminalToggle: View {
 
     var body: some View {
         let terminals = store.terminals
-        IconButton(symbol: "terminal", help: terminals.isVisible ? L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)") : L("Show Terminal (⌥F12)", "显示终端 (⌥F12)"),
+        IconButton(symbol: "terminal", help: terminals.isVisible ? store.tip(L("Hide Terminal", "隐藏终端"), "view.terminal") : store.tip(L("Show Terminal", "显示终端"), "view.terminal"),
                    isActive: terminals.isVisible, size: 12.5) {
             terminals.toggle()
         }
@@ -91,14 +91,14 @@ private struct RegionSwitch: View {
         let alone = L(" · ⌥-click: this alone", " · ⌥ 单击：只显示这一块")
         let tab = store.currentProject?.tab ?? .changes
         let what = switch (region, on) {
-        case (.sidebar, true): L("Hide Sidebar (⌃⌘S)", "隐藏侧边栏 (⌃⌘S)")
-        case (.sidebar, false): L("Show Sidebar (⌃⌘S)", "显示侧边栏 (⌃⌘S)")
+        case (.sidebar, true): store.tip(L("Hide Sidebar", "隐藏侧边栏"), "view.projects")
+        case (.sidebar, false): store.tip(L("Show Sidebar", "显示侧边栏"), "view.projects")
         case (.list, true): tab == .log ? L("Hide Log", "隐藏提交历史") : L("Hide Changes", "隐藏变更列表")
         case (.list, false): tab == .log ? L("Show Log", "显示提交历史") : L("Show Changes", "显示变更列表")
         case (.viewer, true): L("Hide Diff", "隐藏 diff")
         case (.viewer, false): L("Show Diff", "显示 diff")
-        case (.terminal, true): L("Hide Terminal (⌥F12)", "隐藏终端 (⌥F12)")
-        case (.terminal, false): L("Show Terminal (⌥F12)", "显示终端 (⌥F12)")
+        case (.terminal, true): store.tip(L("Hide Terminal", "隐藏终端"), "view.terminal")
+        case (.terminal, false): store.tip(L("Show Terminal", "显示终端"), "view.terminal")
         }
         return what + alone
     }
@@ -292,23 +292,25 @@ struct PlanCard: View {
     }
 }
 
-/// A floor plan in the window's colours: the sidebar and the list as panels, the viewer as the editor, the terminals
-/// darker, with the window's lines between them.
+/// A floor plan in shades of the text colour, outlined: the viewer faintest, then the sidebar, the list, and the
+/// terminals strongest. Shades of the text read on any background; the window's own colours all but vanished on a
+/// dark one.
 struct FloorPlanPicture: View {
     let preset: WindowLayout.Preset
 
     var body: some View {
         Canvas { context, size in
-            context.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 5), with: .color(.difBorder))
             for (region, rect) in FloorPlan.rects(preset, drawn: Set(WindowLayout.Region.allCases), in: size, gap: 2) {
-                let fill: Color = switch region {
-                case .sidebar: .difPanel
-                case .list: .difChip
-                case .viewer: .difWindow
-                case .terminal: .difText2.opacity(0.55)
+                let strength: Double = switch region {
+                case .viewer: 0.18
+                case .sidebar: 0.32
+                case .list: 0.48
+                case .terminal: 0.74
                 }
-                context.fill(Path(roundedRect: rect.insetBy(dx: 1, dy: 1), cornerRadius: 2.5), with: .color(fill))
+                context.fill(Path(roundedRect: rect.insetBy(dx: 1, dy: 1), cornerRadius: 2.5), with: .color(.difText.opacity(strength)))
             }
+            context.stroke(Path(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5),
+                           with: .color(.difText.opacity(0.55)), lineWidth: 1)
         }
     }
 }

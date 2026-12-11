@@ -96,7 +96,7 @@ fn tabs(app: &mut App, ui: &mut Ui, folder: &Path, total: usize, rect: Rect) {
         app.settings.flat_list = !app.settings.flat_list;
         app.settings.save();
     }
-    if icon_button(ui, Id::new("group-refresh"), next(), Icon::ArrowClockwise, &l("Refresh (Ctrl+Alt+Y)", "刷新 (Ctrl+Alt+Y)"), true, false).clicked {
+    if icon_button(ui, Id::new("group-refresh"), next(), Icon::ArrowClockwise, &app.tip(l("Refresh", "刷新"), "git.refresh"), true, false).clicked {
         app.refresh_group_changes(folder);
     }
     let targets: usize = app.group_selected_files().iter().map(|(_, files)| files.iter().filter(|c| can_rollback(c)).count()).sum();
@@ -132,7 +132,7 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, rows: Vec
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((ticks[i], staging)), &mut clicks);
     });
-    hover_tip(ui, vs, area, row_h, &rows, memory);
+    hover_tip(ui, vs, area, row_h, &rows, memory, !staging);
 
     if let Some(set) = result.multi.clone() {
         app.group_selected_ids = set;

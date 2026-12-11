@@ -150,7 +150,7 @@ extension ViewerModel {
         container.scroll(toRow: canvas.row(forLine: line, side: .right), fraction: 0.35, animated: false)
         detachedFromFocus = true
         focusCanvas()
-        let back = ShortcutPreferences.shared.resolve("nav.definitionBack", fallback: KeyboardBinding(key: "\u{F702}", modifiers: [.command, .option])).label
+        let back = settings.shortcuts["nav.definitionBack"] ?? "⌥⌘←"
         onToast?(back.isEmpty ? L("Definition opened", "已跳转到定义") : L("Definition · \(back) to go back", "已跳转到定义 · \(back) 返回"))
     }
 }

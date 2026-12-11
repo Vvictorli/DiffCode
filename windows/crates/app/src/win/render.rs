@@ -25,6 +25,33 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows_numerics::{Matrix3x2, Vector2};
 
+/// An SVG file drawn by Direct2D (Windows 10 1703 and later) into a `pixels`-square bitmap, its view box fitted in
+/// the middle: for a project's icon, as WIC reads no SVG. Runs on the calling thread, with a factory of its own.
+pub fn svg_bitmap(wic: &IWICImagingFactory, svg: &[u8], pixels: u32) -> Option<IWICBitmap> {
+    unsafe {
+        let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
+        let bitmap = wic.CreateBitmap(pixels, pixels, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad).ok()?;
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        };
+        let target = factory.CreateWicBitmapRenderTarget(&bitmap, &props).ok()?;
+        let context: ID2D1DeviceContext5 = target.cast().ok()?;
+        let stream = windows::Win32::UI::Shell::SHCreateMemStream(Some(svg))?;
+        let size = D2D_SIZE_F { width: pixels as f32, height: pixels as f32 };
+        let document = context.CreateSvgDocument(&stream, size).ok()?;
+        context.BeginDraw();
+        context.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+        context.DrawSvgDocument(&document);
+        context.EndDraw(None, None).ok()?;
+        Some(bitmap)
+    }
+}
+
 fn v(p: Point) -> Vector2 {
     Vector2 { X: p.x, Y: p.y }
 }
@@ -676,6 +703,7 @@ pub struct DxPainter {
     generation: u64,
     brushes: HashMap<u32, ID2D1SolidColorBrush>,
     bitmaps: HashMap<u64, ID2D1Bitmap>,
+    small_bitmaps: HashMap<u64, ID2D1Bitmap>,
     round: Option<ID2D1StrokeStyle>,
     dashes: HashMap<u32, ID2D1StrokeStyle>,
     scale: f32,
@@ -683,6 +711,24 @@ pub struct DxPainter {
 }
 
 impl DxPainter {
+    /// The Direct2D bitmap of an image, made once and kept while it is drawn.
+    fn bitmap(&mut self, image: &ImageSource) -> Option<ID2D1Bitmap> {
+        if let Some(b) = self.bitmaps.get(&image.id).or_else(|| self.small_bitmaps.get(&image.id)) {
+            return Some(b.clone());
+        }
+        let c = self.backend.decoded(image)?;
+        let t = self.target()?;
+        let b = unsafe { t.CreateBitmapFromWicBitmap(&c, None) }.ok()?;
+        // Pictures on a page can be large: only a few are kept. Small ones (the project icons) all are.
+        let size = unsafe { b.GetPixelSize() };
+        let (cache, most) = if size.width <= 256 && size.height <= 256 { (&mut self.small_bitmaps, 512) } else { (&mut self.bitmaps, 16) };
+        if cache.len() > most {
+            cache.clear();
+        }
+        cache.insert(image.id, b.clone());
+        Some(b)
+    }
+
     pub fn new(backend: Rc<DxBackend>, hwnd: HWND) -> Self {
         let round = unsafe {
             let props = D2D1_STROKE_STYLE_PROPERTIES {
@@ -704,6 +750,7 @@ impl DxPainter {
             generation: next_generation(),
             brushes: HashMap::new(),
             bitmaps: HashMap::new(),
+            small_bitmaps: HashMap::new(),
             round,
             dashes: HashMap::new(),
             scale: 1.0,
@@ -770,6 +817,7 @@ impl DxPainter {
                     self.generation = next_generation();
                     self.brushes.clear();
                     self.bitmaps.clear();
+                    self.small_bitmaps.clear();
                 }
             }
         }
@@ -780,6 +828,7 @@ impl DxPainter {
         self.target = None;
         self.brushes.clear();
         self.bitmaps.clear();
+        self.small_bitmaps.clear();
         self.generation = next_generation();
     }
 
@@ -946,21 +995,36 @@ impl Painter for DxPainter {
     }
 
     fn image(&mut self, image: &ImageSource, rect: Rect) {
-        let bitmap = match self.bitmaps.get(&image.id) {
-            Some(b) => b.clone(),
-            None => {
-                let Some(c) = self.backend.decoded(image) else { return };
-                let Some(t) = self.target() else { return };
-                let Ok(b) = (unsafe { t.CreateBitmapFromWicBitmap(&c, None) }) else { return };
-                if self.bitmaps.len() > 16 {
-                    self.bitmaps.clear();
-                }
-                self.bitmaps.insert(image.id, b.clone());
-                b
-            }
-        };
+        let Some(bitmap) = self.bitmap(image) else { return };
         if let Some(t) = self.rt() {
             unsafe { t.DrawBitmap(&bitmap, Some(&rf(rect)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) }
+        }
+    }
+
+    fn image_round(&mut self, image: &ImageSource, rect: Rect, radius: f32) {
+        let Some(bitmap) = self.bitmap(image) else { return };
+        let Some(t) = self.rt() else { return };
+        unsafe {
+            // The rounded rectangle filled with the picture, stretched over it.
+            let size = bitmap.GetSize();
+            if size.width <= 0.0 || size.height <= 0.0 {
+                return;
+            }
+            let properties = D2D1_BITMAP_BRUSH_PROPERTIES {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            };
+            let Ok(brush) = t.CreateBitmapBrush(&bitmap, Some(&properties), None) else { return };
+            brush.SetTransform(&Matrix3x2 {
+                M11: rect.w / size.width,
+                M12: 0.0,
+                M21: 0.0,
+                M22: rect.h / size.height,
+                M31: rect.x,
+                M32: rect.y,
+            });
+            t.FillRoundedRectangle(&Self::rounded(rect, radius), &brush);
         }
     }
 

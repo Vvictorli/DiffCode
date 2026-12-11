@@ -695,17 +695,16 @@ private struct OutlineRow: View {
 
 struct KeymapView: View {
     @Environment(AppStore.self) private var store
+    /// Waits for the keys of the line clicked (#74).
+    private var recorder: ShortcutRecorder { store.shortcutRecorder }
 
     var body: some View {
         let commands = store.commands
+        let changed = store.settings.shortcuts.count
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("Keymap", "快捷键")).font(.ui(size: 15, weight: .semibold)).foregroundStyle(Color.difText)
-                Button(L("Edit in Settings…", "在设置中修改…")) {
-                    store.settingsPage = .shortcuts
-                    store.present(.settings)
-                }
-                    .buttonStyle(.plain)
+                Text(L("Click a line to change its keys", "点一行修改它的快捷键"))
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                 Spacer()
@@ -725,17 +724,51 @@ struct KeymapView: View {
                 }
                 .padding(20)
             }
-            .frame(maxHeight: 620)
+            .frame(maxHeight: 560)
+            Rectangle().fill(Color.difHairline).frame(height: 1)
+            // Import, export and every default back; while keys are awaited, what they do.
+            HStack(spacing: 8) {
+                Group {
+                    if recorder.commandID != nil {
+                        Text(L("Press the new keys · Esc keeps the old ones · ⌫ removes them", "按下新的快捷键 · Esc 取消 · ⌫ 移除"))
+                            .foregroundStyle(Color.difAccent)
+                    } else if changed > 0 {
+                        Text(L("\(changed) changed · the rest follow the IDE's macOS keymap", "已改 \(changed) 个 · 其余与 IDE 的 macOS 键位一致"))
+                            .foregroundStyle(Color.difText3)
+                    } else {
+                        Text(L("Aligned with the IDE's macOS keymap", "与 IDE 的 macOS 键位保持一致")).foregroundStyle(Color.difText3)
+                    }
+                }
+                .font(.ui(size: 11.5))
+                .lineLimit(1)
+                Spacer()
+                BannerButton(title: L("Import…", "导入…"), prominent: false) { store.presentImportShortcuts() }
+                BannerButton(title: L("Export…", "导出…"), prominent: false) { store.presentExportShortcuts() }
+                    .disabled(changed == 0)
+                    .opacity(changed == 0 ? 0.5 : 1)
+                BannerButton(title: L("Reset All", "全部恢复默认"), prominent: false) { store.resetAllShortcuts() }
+                    .disabled(changed == 0)
+                    .opacity(changed == 0 ? 0.5 : 1)
+            }
+            .padding(.horizontal, 20)
+            .frame(height: UI.s(44))
         }
+        .onDisappear { recorder.stop() }
     }
 
     private func column(_ commands: [AppCommand], groups: [AppCommand.Group]) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(groups, id: \.self) { group in
-                VStack(alignment: .leading, spacing: 7) {
-                    SectionLabel(text: group.title)
-                    ForEach(commands.filter { $0.group == group && !$0.shortcut.isEmpty }) { command in
-                        shortcutRow(command.title.replacingOccurrences(of: "…", with: ""), command.shortcut)
+                VStack(alignment: .leading, spacing: 1) {
+                    SectionLabel(text: group.title).padding(.bottom, 6)
+                    ForEach(commands.filter { $0.group == group }) { command in
+                        KeymapRow(title: command.title.replacingOccurrences(of: "…", with: ""), keys: command.shortcut,
+                                  editable: !command.isFixed, changed: store.shortcutChanged(command.id),
+                                  recording: recorder.commandID == command.id,
+                                  onTap: {
+                                      if recorder.commandID == command.id { recorder.stop() } else { recorder.start(command.id, in: store) }
+                                  },
+                                  onReset: { store.resetShortcut(command.id) })
                     }
                 }
             }
@@ -744,26 +777,68 @@ struct KeymapView: View {
     }
 
     private var extras: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            SectionLabel(text: L("In the viewer", "查看器内"))
-            shortcutRow(L("Top / Bottom of File", "文件开头 / 末尾"), "⌘↑ / ⌘↓")
-            shortcutRow(L("Back to the File List", "回到文件列表"), "Esc")
-            shortcutRow(L("Zoom Text", "缩放文字"), L("Pinch", "双指捏合"))
+        VStack(alignment: .leading, spacing: 1) {
+            SectionLabel(text: L("In the viewer", "查看器内")).padding(.bottom, 6)
+            fixed(L("Next / Previous Change", "下一处 / 上一处变更"), "⌃⌥⇧↓ / ⌃⌥⇧↑")
+            fixed(L("Find in File", "在文件中查找"), "⌘F")
+            fixed(L("Next / Previous Occurrence", "下一个 / 上一个匹配"), "⌘G / ⇧⌘G")
+            fixed(L("Top / Bottom of File", "文件开头 / 末尾"), "⌘↑ / ⌘↓")
+            fixed(L("Back to the File List", "回到文件列表"), "Esc")
+            fixed(L("Zoom Text", "缩放文字"), L("Pinch", "双指捏合"))
             if AppEnvironment.hasTerminal {
-                shortcutRow(L("Close Terminal (when focused)", "关闭终端（聚焦时）"), "⌘W")
-                let next = store.commands.first { $0.id == "nav.nextFile" }?.shortcut ?? ""
-                let previous = store.commands.first { $0.id == "nav.prevFile" }?.shortcut ?? ""
-                shortcutRow(L("Next / Previous Terminal (when focused)", "下一个 / 上一个终端（聚焦时）"), "\(next) / \(previous)")
+                fixed(L("Close Terminal (when focused)", "关闭终端（聚焦时）"), "⌘W")
+                fixed(L("Next / Previous Terminal (when focused)", "下一个 / 上一个终端（聚焦时）"), "⇧⌘] / ⇧⌘[")
             }
         }
     }
 
-    private func shortcutRow(_ title: String, _ shortcut: String) -> some View {
-        HStack {
-            Text(title).font(.ui(size: 12.5)).foregroundStyle(Color.difText2).lineLimit(1)
+    private func fixed(_ title: String, _ keys: String) -> some View {
+        KeymapRow(title: title, keys: keys, editable: false, changed: false, recording: false, onTap: {}, onReset: {})
+    }
+}
+
+/// A line of the keymap: a command and its keys, which a click lets the user change (#74) unless they are fixed.
+private struct KeymapRow: View {
+    var title: String
+    var keys: String
+    var editable: Bool
+    var changed: Bool
+    var recording: Bool
+    var onTap: () -> Void
+    var onReset: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.ui(size: 12.5, weight: changed ? .medium : .regular))
+                .foregroundStyle(changed ? Color.difText : Color.difText2)
+                .lineLimit(1)
             Spacer(minLength: 12)
-            KeyCaps(shortcut: shortcut)
+            if changed && !recording {
+                IconButton(symbol: "arrow.uturn.backward", help: L("Back to the default", "恢复默认"), size: 10.5, action: onReset)
+            }
+            if recording {
+                Text(L("Press keys…", "按下快捷键…"))
+                    .font(.ui(size: 11, weight: .medium))
+                    .foregroundStyle(Color.difAccent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(Color.difAccent, lineWidth: 1))
+            } else if !keys.isEmpty {
+                KeyCaps(shortcut: keys)
+            } else if hovering && editable {
+                Text(L("Click to set", "点击设置")).font(.ui(size: 11.5)).foregroundStyle(Color.difText3)
+            }
         }
+        .padding(.horizontal, 6)
+        .frame(height: UI.s(24))
+        .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+            .fill(recording ? Color.difSelection : (hovering && editable ? Color.difText.opacity(0.07) : .clear)))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { if editable { onTap() } }
+        .padding(.horizontal, -6)
     }
 }
 
@@ -771,17 +846,49 @@ struct KeymapView: View {
 
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
-    /// Installed monospace families for the font pickers, read when Settings opens.
-    @State private var families: [String] = []
-    /// Editors found on this Mac for the editor picker, also read when Settings opens.
-    @State private var editors: [ExternalEditor] = []
+    /// Installed monospace families for the font pickers, cached across Settings openings and refreshed off the main thread.
+    @MainActor private static var cachedFamilies: [String] = []
+    @MainActor private static var cachedEditors: [ExternalEditor] = []
+    @MainActor private static var cachedAITools: [String] = []
+    @State private var families: [String] = SettingsView.cachedFamilies
+    /// Editors found on this Mac for the editor picker.
+    @State private var editors: [ExternalEditor] = SettingsView.cachedEditors
     /// AI tools found on the login shell's PATH, for the AI command picker (#35).
-    @State private var aiTools: [String] = []
+    @State private var aiTools: [String] = SettingsView.cachedAITools
     /// The `diffcode` command leads to this app (#27).
     @State private var commandInstalled = CommandLineTool.isInstalled
 
     /// The groups Settings is in, listed down its left side.
-    typealias Section = SettingsPage
+    enum Section: String, CaseIterable {
+        case general, fonts, viewer, git, ai
+
+        var title: String {
+            switch self {
+            case .general: L("General", "通用")
+            case .fonts: L("Fonts", "字体")
+            case .viewer: L("Code View", "代码视图")
+            case .git: L("Git & Tools", "Git 与工具")
+            case .ai: "AI"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .general: "gearshape"
+            case .fonts: "textformat.size"
+            case .viewer: "doc.text.magnifyingglass"
+            case .git: "arrow.triangle.branch"
+            case .ai: "sparkles"
+            }
+        }
+    }
+
+    /// The group looked at last, shown again the next time Settings opens.
+    @MainActor static var lastSection = Section.general
+    @State private var section = SettingsView.lastSection
+    /// Pages created on first visit and kept alive afterwards so opening Settings only builds the active page,
+    /// while switching between visited pages never tears down AppKit controls.
+    @State private var visited: Set<Section> = [SettingsView.lastSection]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -796,42 +903,52 @@ struct SettingsView: View {
             HStack(alignment: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Section.allCases, id: \.self) { item in
-                        SettingsSectionRow(section: item, isSelected: item == store.settingsPage) {
-                            store.settingsPage = item
+                        SettingsSectionRow(section: item, isSelected: item == section) {
+                            visited.insert(item)
+                            section = item
+                            Self.lastSection = item
                         }
                     }
                 }
                 .padding(10)
                 .frame(width: UI.s(Self.sidebarWidth), alignment: .topLeading)
-                // A short window or a large interface font: the rows scroll rather than run off the bottom.
-                Group {
-                    if store.settingsPage == .shortcuts {
-                        ShortcutSettingsView()
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                    } else {
-                        ViewThatFits(in: .vertical) {
-                            pages
-                            ScrollView { pages }
-                        }
-                    }
+                ScrollView {
+                    pages
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                // No least height: in a short window the panel gets shorter and the rows scroll, rather than run off
+                // the bottom.
+                .frame(idealHeight: UI.s(460), maxHeight: UI.s(460))
                 .overlay(alignment: .leading) { Rectangle().fill(Color.difHairline).frame(width: 1) }
             }
             .background(alignment: .leading) { Color.difSidebar.opacity(0.6).frame(width: UI.s(Self.sidebarWidth)) }
         }
         .onAppear { store.settings.reloadLanguage() }
         .task {
-            // Fonts installed since the last time show too.
-            families = await Task.detached(priority: .userInitiated) { MonospaceFonts.installed() }.value
-        }
-        .task {
-            editors = await Task.detached(priority: .userInitiated) { EditorDetection.installed() }.value
-        }
-        .task {
-            guard AppEnvironment.canRunAI else { return }
-            aiTools = await Task.detached(priority: .userInitiated) {
-                AICommand.installed(searching: AppEnvironment.toolEnvironment(waitingUpTo: 5)["PATH"] ?? "")
+            let themeFolder = ThemeLibrary.shared.folder
+            let canRunAI = AppEnvironment.canRunAI
+            async let loadedFamilies = Task.detached(priority: .userInitiated) { MonospaceFonts.installed() }.value
+            async let loadedEditors = Task.detached(priority: .userInitiated) { EditorDetection.installed() }.value
+            async let loadedAITools = Task.detached(priority: .userInitiated) {
+                canRunAI ? AICommand.installed(searching: AppEnvironment.toolEnvironment(waitingUpTo: 5)["PATH"] ?? "") : []
             }.value
+            async let loadedThemes = Task.detached(priority: .userInitiated) {
+                ThemeLibrary.customThemes(in: themeFolder)
+            }.value
+            let (newFamilies, newEditors, newAITools, newThemes) = await (loadedFamilies, loadedEditors, loadedAITools, loadedThemes)
+            if newFamilies != families {
+                Self.cachedFamilies = newFamilies
+                families = newFamilies
+            }
+            if newEditors != editors {
+                Self.cachedEditors = newEditors
+                editors = newEditors
+            }
+            if newAITools != aiTools {
+                Self.cachedAITools = newAITools
+                aiTools = newAITools
+            }
+            ThemeLibrary.shared.applyCustomThemes(newThemes)
         }
         .onChange(of: store.settings.appearance) { _, _ in
             store.settings.save()
@@ -846,13 +963,21 @@ struct SettingsView: View {
     private static let sidebarWidth: CGFloat = 150
 
     /// The group picked, over the others laid out unseen: the panel keeps the height of the tallest, whichever shows.
+    /// Keep each page's identity stable across section switches so AppKit pickers are not torn down and rebuilt.
     private var pages: some View {
-        let formSections: [Section] = [.general, .fonts, .viewer, .git, .ai]
-        return ZStack(alignment: .topLeading) {
-            ForEach(formSections, id: \.self) { item in
-                if item == store.settingsPage { page(item) } else { page(item).hidden() }
+        ZStack(alignment: .topLeading) {
+            ForEach(Section.allCases, id: \.self) { item in
+                if visited.contains(item) {
+                    let selected = item == section
+                    page(item)
+                        .opacity(selected ? 1 : 0)
+                        .allowsHitTesting(selected)
+                        .disabled(!selected)
+                        .accessibilityHidden(!selected)
+                }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder private func page(_ section: Section) -> some View {
@@ -862,7 +987,6 @@ struct SettingsView: View {
         case .viewer: viewerPage
         case .git: gitPage
         case .ai: AISettingsView()
-        case .shortcuts: ShortcutSettingsView()
         }
     }
 
@@ -898,6 +1022,27 @@ struct SettingsView: View {
             row(L("Color scheme", "配色方案")) { schemePicker(settings.scheme) }
             row(L("Layout", "布局")) {
                 LayoutChoices()
+            }
+            // A list in the sidebar, or tabs along the top of the window (#64).
+            row(L("Show projects as", "项目显示在")) {
+                Picker("", selection: Binding(get: { settings.projectTabs }, set: { store.setProjectTabs($0) })) {
+                    Text(L("Sidebar List", "左侧列表")).tag(false)
+                    Text(L("Tabs at the Top", "顶部标签")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
+            // Any command's keys, changed in the keymap (#74).
+            row(L("Keymap", "快捷键")) {
+                HStack(spacing: 10) {
+                    if !settings.shortcuts.isEmpty {
+                        Text(L("\(settings.shortcuts.count) changed", "已改 \(settings.shortcuts.count) 个"))
+                            .font(.ui(size: 11.5))
+                            .foregroundStyle(Color.difText3)
+                    }
+                    BannerButton(title: L("Customize…", "自定义…"), prominent: false) { store.present(.keymap) }
+                }
             }
         }
         .padding(20)
@@ -985,6 +1130,16 @@ struct SettingsView: View {
         .padding(20)
     }
 
+    /// Under the author pictures' choice (#82): what each does, and what leaves the computer.
+    static func authorAvatarsNote(_ choice: Settings.AuthorAvatars) -> String {
+        switch choice {
+        case .off: return L("The Log and the Git graph show authors by name alone", "「历史」和 Git 树里只显示作者的名字")
+        case .letters: return L("A letter in a circle before each author's name", "作者名字前显示首字母圆形头像")
+        case .github: return L("For repositories on github.com, GitHub's picture of the commit email, no sign-in needed; others get initials",
+                               "托管在 github.com 的仓库按提交邮箱向 GitHub 取头像，不需要登录；其他仓库显示首字母")
+        }
+    }
+
     private var gitPage: some View {
         @Bindable var settings = store.settings
         return VStack(alignment: .leading, spacing: 16) {
@@ -1009,6 +1164,24 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .trailing, spacing: 6) {
+                row(L("Commit and Push", "提交并推送")) {
+                    Picker("", selection: Binding(get: { settings.confirmCommitPush }, set: { settings.confirmCommitPush = $0; settings.save() })) {
+                        Text(L("Confirm the push", "先确认推送")).tag(true)
+                        Text(L("Push at once", "直接推送")).tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                Text(settings.confirmCommitPush
+                     ? L("After the commit, the commits to push are listed for a last look", "提交后先列出要推送的提交，确认后再推送")
+                     : L("Pushes to the upstream right after the commit; a new branch still asks", "提交后直接推送到上游分支；新分支仍会先问你"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .trailing, spacing: 6) {
                 row(L("Fetch automatically", "自动获取")) {
                     Picker("", selection: Binding(get: { settings.autoFetchMinutes }, set: { store.setAutoFetch($0) })) {
                         ForEach(Settings.autoFetchChoices, id: \.self) { minutes in
@@ -1026,8 +1199,32 @@ struct SettingsView: View {
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Author pictures", "作者头像")) {
+                    Picker("", selection: Binding(get: { settings.authorAvatars }, set: { settings.authorAvatars = $0; settings.save() })) {
+                        ForEach(Settings.AuthorAvatars.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                Text(Self.authorAvatarsNote(settings.authorAvatars))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Network proxy", "网络代理")) { proxyPicker(settings.networkProxy) }
+                Text(L("Fetch, pull and push of HTTPS and SSH remotes go through it",
+                       "HTTPS 和 SSH 远程的获取、拉取、推送都走这个代理"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if AppEnvironment.canOpenEditors {
-                row(L("External editor (F4)", "外部编辑器（F4）")) { editorPicker(settings.editor) }
+                row({ let keys = store.shortcutLabel("file.openInEditor"); return keys.isEmpty ? L("External editor", "外部编辑器") : L("External editor (\(keys))", "外部编辑器（\(keys)）") }()) { editorPicker(settings.editor) }
             }
             if AppEnvironment.canRunAI {
                 VStack(alignment: .trailing, spacing: 6) {
@@ -1122,7 +1319,6 @@ struct SettingsView: View {
         .pickerStyle(.menu)
         .labelsHidden()
         .frame(width: UI.s(240), alignment: .trailing)
-        .onAppear { library.refreshCustomThemes() }
     }
 
     /// The editors found here, the command in use when it is none of them, and a way to type a command.
@@ -1173,6 +1369,26 @@ struct SettingsView: View {
             if let typed { Text(typed).tag(String?.some(typed)) }
             Divider()
             Text(L("Custom Command…", "自定义命令…")).tag(String?.some(custom))
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(width: UI.s(240), alignment: .trailing)
+    }
+
+    /// The proxy set (or none), and a way to type one (#66).
+    private func proxyPicker(_ current: String?) -> some View {
+        let edit = "\u{0}edit"
+        return Picker("", selection: Binding(get: { current }, set: { choice in
+            if choice == edit {
+                store.editNetworkProxy()
+            } else {
+                store.setNetworkProxy(choice)
+            }
+        })) {
+            Text(L("Not set", "未设置")).tag(String?.none)
+            if let current { Text(current).tag(String?.some(current)) }
+            Divider()
+            Text(current == nil ? L("Set Proxy…", "设置代理…") : L("Change Proxy…", "修改代理…")).tag(String?.some(edit))
         }
         .pickerStyle(.menu)
         .labelsHidden()

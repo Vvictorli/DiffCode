@@ -64,6 +64,59 @@ enum DebugHooks {
         }
     }
 
+    /// The wait of AppKit's tooltip manager and of the first view's dynamic one (SwiftUI's `.help`), in seconds.
+    private static func tooltipDelays(in content: NSView?) -> String {
+        func double(_ object: NSObject, _ name: String) -> String {
+            guard let ivar = class_getInstanceVariable(object_getClass(object), name),
+                  ivar_getTypeEncoding(ivar).map({ String(cString: $0) }) == "d" else { return "?" }
+            return "\(UnsafeRawPointer(Unmanaged.passUnretained(object).toOpaque()).advanced(by: ivar_getOffset(ivar)).load(as: Double.self))"
+        }
+        var parts: [String] = []
+        if let manager = (NSClassFromString("NSToolTipManager") as? NSObject.Type)?
+            .perform(NSSelectorFromString("sharedToolTipManager"))?.takeUnretainedValue() as? NSObject {
+            parts.append("appkit=\(double(manager, "_toolTipDelay"))")
+        }
+        func find(_ view: NSView) -> NSObject? {
+            if let owner = view.trackingAreas.compactMap({ $0.owner as? NSObject })
+                .first(where: { String(describing: type(of: $0)).contains("Tooltip") }) { return owner }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        if let content, let dynamic = find(content) { parts.append("help=\(double(dynamic, "_displayToolTipDelay"))") }
+        return parts.joined(separator: " ")
+    }
+
+    /// "x,y" in window points from the top-left: a pointer move handed to the owners of the tracking areas under it.
+    private static func hover(_ argument: String, store: AppStore) -> [String] {
+        guard let window = store.window, let content = window.contentView else { return [] }
+        let xy = argument.split(separator: ",").compactMap { Double($0) }
+        guard xy.count == 2 else { return [] }
+        let location = NSPoint(x: xy[0], y: content.bounds.height - xy[1])
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let moved = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [], timestamp: now,
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                             clickCount: 0, pressure: 0) else { return [] }
+        var lines: [String] = ["key=\(window.isKeyWindow) active=\(NSApp.isActive)"]
+        var view = content.hitTest(content.convert(location, from: nil))
+        while let current = view {
+            for area in current.trackingAreas {
+                let inside = area.rect.contains(current.convert(location, from: nil)) || area.options.contains(.inVisibleRect)
+                let owner = area.owner.map { String(describing: type(of: $0)).prefix(30).description } ?? "-"
+                lines.append("area opts=\(area.options.rawValue) owner=\(owner) inside=\(inside)")
+                guard inside, let responder = area.owner as? NSResponder else { continue }
+                if area.options.contains(.mouseEnteredAndExited),
+                   let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: location, modifierFlags: [], timestamp: now,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                      trackingNumber: 0, userData: nil) {
+                    responder.mouseEntered(with: enter)
+                }
+                if area.options.contains(.mouseMoved) { responder.mouseMoved(with: moved) }
+            }
+            if current === content { break }
+            view = current.superview
+        }
+        return lines
+    }
+
     /// The middle of the Git graph's label `name`, in window points from the top-left.
     private static func chipPoint(_ name: String, in content: NSView) -> CGPoint? {
         func find(_ view: NSView) -> CGPoint? {
@@ -191,6 +244,23 @@ enum DebugHooks {
                 let targets = argument.isEmpty ? store.selectedChanges(in: project) : project.changes.filter { $0.path == argument }
                 store.delete(targets, in: project, confirm: parts[0] == "asktrash")
             }
+        case "treerename", "treedelete", "treemove":
+            // #81: "treerename:src/a.js" and "treedelete:src" ask as the tree's menu does; "treemove:src/a.js|lib/a.js"
+            // moves straight away, as a drop does. A path the listing has no file at is taken for a folder.
+            guard let project = store.currentProject else { break }
+            let halves = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            let isDirectory = !(project.treeIndex?.paths.contains(halves[0]) ?? true)
+            switch parts[0] {
+            case "treerename": store.rename(halves[0], isDirectory: isDirectory, in: project)
+            case "treedelete": store.deleteFromTree(halves[0], isDirectory: isDirectory, in: project)
+            default: if halves.count == 2 { store.move(halves[0], isDirectory: isDirectory, to: halves[1], in: project) }
+            }
+        case "treestate":
+            if let project = store.currentProject {
+                let line = "tree: selected=\(project.treeSelectedID ?? "-") browsed=\(project.browsedPath ?? "-") expanded=\(project.treeExpanded.sorted()) "
+                    + "changes=\(project.changes.map { "\($0.kind.letter) \($0.oldPath.map { $0 + "→" } ?? "")\($0.path)" }) toast=\(store.toast ?? "-")\n"
+                FileHandle.standardError.write(Data(line.utf8))
+            }
         case "reverthunk":
             store.rollbackHunk(Int(argument) ?? 0)
         case "committick":
@@ -240,9 +310,16 @@ enum DebugHooks {
         case "actions": store.showQuickOpen(.actions)
         case "keymap": store.present(.keymap)
         case "settings": store.present(.settings)
-        // "settingssection:git": Settings opened at that group (general, fonts, viewer, git, ai, shortcuts).
+        case "keymaprecord":
+            // "keymaprecord:<command id>": as a click on that line of the keymap (#74).
+            store.shortcutRecorder.start(argument, in: store)
+        case "keymapstate":
+            let keys = ["nav.file", "nav.line", "view.wrap", "git.commit"].map { "\($0)=\(store.shortcutLabel($0))" }
+            let recording = store.shortcutRecorder.commandID ?? "-"
+            FileHandle.standardError.write(Data("keymap: recording=\(recording) mine=\(store.settings.shortcuts.sorted { $0.key < $1.key }) \(keys.joined(separator: " ")) toast=\(store.toast ?? "-")\n".utf8))
+        // "settingssection:git": Settings opened at that group (general, fonts, viewer, git, ai).
         case "settingssection":
-            store.settingsPage = SettingsView.Section(rawValue: argument) ?? .general
+            SettingsView.lastSection = SettingsView.Section(rawValue: argument) ?? .general
             store.present(.settings)
         case "language":
             // "language:system|english|chinese", as picked in Settings.
@@ -306,9 +383,50 @@ enum DebugHooks {
         case "newterm": store.terminals.openInCurrentProject()
         case "type":
             // Types a line into the active terminal and presses Return.
-            if let project = store.currentProject, let session = store.terminals.active(for: project) {
+            if let session = store.terminals.shown(in: store.currentProject) {
                 session.view.send(txt: argument + "\r")
             }
+        case "termhome": store.terminals.openHome()
+        case "termclose":
+            // As the ✕ of the tab that shows (#75).
+            if let session = store.terminals.shown(in: store.currentProject) { store.terminals.close(session) }
+        case "termlist":
+            FileHandle.standardError.write(Data("termlist: shown=\(store.terminals.listShown(sidebarVisible: store.sidebarVisible)) visible=\(store.terminals.isVisible)\n".utf8))
+        case "termmax": store.terminals.toggleMaximized()
+        case "termmaxframes":
+            // "termmaxframes:/dir/prefix": maximizes (or restores) and captures the window as the panel grows, with the
+            // shown terminal's size at each moment, so the animation and the single resize at its end can be checked.
+            store.terminals.toggleMaximized()
+            for (index, delay) in [0.04, 0.09, 0.14, 0.2, 0.27, 0.4].enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    guard let window = store.window else { return }
+                    write(window: window, to: "\(argument)-\(index).png")
+                    let shown = store.terminals.shown(in: store.currentProject)
+                    let size = shown.map { "\($0.view.getTerminal().cols)x\($0.view.getTerminal().rows)" } ?? "-"
+                    FileHandle.standardError.write(Data("frame \(index) at \(delay)s: terminal=\(size)\n".utf8))
+                }
+            }
+        case "termtab":
+            // "termtab:3" picks the third tab in the list; "termtab:+1" / "termtab:-1" steps, as ⌃Tab does.
+            let manager = store.terminals
+            if argument.hasPrefix("+") || argument.hasPrefix("-"), let delta = Int(argument) {
+                if manager.focused == nil, let shown = manager.shown(in: store.currentProject) { manager.focus(shown) }
+                _ = manager.cycle(delta)
+            } else if let number = Int(argument) {
+                manager.select(number: number)
+            }
+        case "tabs":
+            // The tab list as the panel shows it, the shown tab marked, and how big the shown terminal is.
+            let manager = store.terminals
+            let shown = manager.shown(in: store.currentProject)
+            let list = manager.tabs.map { session -> String in
+                let owner = session.projectID.flatMap { store.project($0)?.name } ?? "~"
+                return (session.id == shown?.id ? "*" : "") + owner + (session.id == manager.focusedID ? "(focus)" : "")
+            }
+            let size = shown.map { "\($0.view.getTerminal().cols)x\($0.view.getTerminal().rows)" } ?? "-"
+            let responder = store.window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-"
+            let mounted = shown.map { "inWindow=\($0.view.window != nil) wants=\($0.wantsFocus)" } ?? "-"
+            FileHandle.standardError.write(Data("tabs: \(list.joined(separator: " ")) project=\(store.currentProject?.name ?? "-") maximized=\(manager.isMaximized) visible=\(manager.isVisible) size=\(size) responder=\(responder) \(mounted)\n".utf8))
         case "termstate":
             store.terminals.sessions.forEach { $0.pollForeground() }
             let lines = store.terminals.sessions.map { "\($0.processName)|\($0.title.suffix(30)) busy=\($0.isBusy) attention=\($0.needsAttention) started=\($0.isStarted) cols=\($0.view.getTerminal().cols) rows=\($0.view.getTerminal().rows)" }
@@ -515,6 +633,12 @@ enum DebugHooks {
                 }
             }
             FileHandle.standardError.write(Data("groups: \(store.projectGroups) collapsed=\(store.collapsedProjects.sorted())\n\(lines.joined(separator: "\n"))\n".utf8))
+            // The less used below the divider (#64), and the list's order.
+            FileHandle.standardError.write(Data("""
+                setaside: \(store.setAsideProjects.map { ($0 as NSString).lastPathComponent }) folded=\(store.setAsideFolded) \
+                order=\(store.projects.map(\.name)) selected=\(store.currentProject?.name ?? "-")
+
+                """.utf8))
         case "shot":
             // "shot:/path/out.png": the window as it is now, without quitting.
             if let window = store.window { write(window: window, to: argument) }
@@ -626,6 +750,68 @@ enum DebugHooks {
                    let event = NSEvent(cgEvent: cg) {
                     scrollView.scrollWheel(with: event)
                 }
+            }
+        case "hitinfo":
+            // "hitinfo:x,y" in window points from the top-left: the views under that point, from the one a click would
+            // reach out to the content view, and whether each lets a press there move the window (a title bar row).
+            guard let window = store.window, let frame = window.contentView?.superview else { break }
+            let xy = argument.split(separator: ",").compactMap { Double($0) }
+            guard xy.count == 2, let height = window.contentView?.bounds.height else { break }
+            var view = frame.hitTest(frame.convert(NSPoint(x: xy[0], y: height - xy[1]), from: nil))
+            var chain: [String] = []
+            while let current = view {
+                chain.append("\(String(describing: type(of: current)).prefix(40)) move=\(current.mouseDownCanMoveWindow)")
+                view = current.superview
+            }
+            FileHandle.standardError.write(Data("hitinfo \(chain.joined(separator: " < "))\n".utf8))
+        case "hovermove":
+            // "hovermove:x,y" in window points from the top-left: a pointer move handed to the owners of the tracking
+            // areas under it, the way AppKit hands a real one (SwiftUI's hover sits behind a tracking area).
+            let lines = hover(argument, store: store)
+            FileHandle.standardError.write(Data("hovermove \(lines.joined(separator: " ; "))\n".utf8))
+        case "tipdelay":
+            // How long a tooltip waits (#60): AppKit's tooltip manager, and the one behind SwiftUI's `.help` (which
+            // follows the real pointer, so tests cannot make a tooltip show).
+            FileHandle.standardError.write(Data("tipdelay \(tooltipDelays(in: store.window?.contentView))\n".utf8))
+        case "cardhover":
+            // "cardhover:<i>" the pointer rests on the Log's i-th commit (what its row's hover does); "cardhover:-1" leaves.
+            guard let project = store.currentProject else { break }
+            let index = Int(argument) ?? 0
+            if index < 0 {
+                CommitHoverCard.shared.hide()
+            } else if index < project.commits.count {
+                CommitHoverCard.shared.hover(project.commits[index], in: project.url, inside: true)
+            }
+        case "authormenu":
+            // The Log's author menu (#58), its items with ✓ on the picked one.
+            guard let project = store.currentProject else { break }
+            let items = LogAuthorMenu.menu(for: project).items.map { $0.isSeparatorItem ? "—" : ($0.state == .on ? "✓" : "") + $0.title }
+            FileHandle.standardError.write(Data("authormenu \(items.joined(separator: " | "))\n".utf8))
+        case "author":
+            // "author:all", "author:me" or "author:<i>" (the i-th of the menu's authors): what the menu's item does.
+            guard let project = store.currentProject else { break }
+            switch argument {
+            case "all": project.filterLog(by: nil)
+            case "me": project.filterLog(by: project.me)
+            default: if let i = Int(argument), i < project.logAuthors.count { project.filterLog(by: project.logAuthors[i]) }
+            }
+        case "cardstate":
+            let card = CommitHoverCard.shared
+            FileHandle.standardError.write(Data("cardstate shown=\(card.isShown) current=\(card.current.map { String($0.prefix(7)) } ?? "-") size=\(card.shownSize)\n".utf8))
+        case "cardsnap":
+            if let data = CommitHoverCard.shared.snapshotPNG() { try? data.write(to: URL(fileURLWithPath: argument)) }
+        case "hwheel":
+            // "hwheel:<points>" a trackpad's sideways scroll on the diff, right positive; then where it stands.
+            guard let scrollView = store.viewer.container?.scrollView else { break }
+            if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                wheel1: 0, wheel2: Int32(-(Double(argument) ?? 40)), wheel3: 0),
+               let event = NSEvent(cgEvent: cg) {
+                scrollView.scrollWheel(with: event)
+            }
+            FileHandle.standardError.write(Data("hwheel x=\(scrollView.contentView.bounds.origin.x)\n".utf8))
+        case "viewerorigin":
+            if let scrollView = store.viewer.container?.scrollView {
+                FileHandle.standardError.write(Data("viewerorigin \(scrollView.contentView.bounds.origin)\n".utf8))
             }
         case "drag":
             // "drag:x1,y1,x2,y2" in points from the top-left of the diff canvas.
@@ -742,6 +928,56 @@ enum DebugHooks {
             // "graphscope:all", or a full ref name: as a click on that row of the branch list.
             let id = argument == "all" ? "scope:all" : (argument == "head" ? "scope:head" : "ref:" + argument)
             if let row = store.gitGraph.branchRows.first(where: { $0.id == id }) { store.gitGraph.pick(row) }
+        case "graphscopes":
+            // "graphscopes:refs/heads/a,refs/heads/b": as ⌘-clicks on those rows of the branch list (#73).
+            let model = store.gitGraph
+            let ids = Set(argument.split(separator: ",").map { "ref:" + $0 })
+            if let first = model.branchRows.first(where: { ids.contains($0.id) }) { model.pick(first) }
+            model.pick(rows: ids, in: model.branchRows)
+            FileHandle.standardError.write(Data("graphscopes: \(model.scopeTitle)\n".utf8))
+        case "logref":
+            // "logref:refs/heads/x": ticks or unticks that branch in the Log's branch menu (#73).
+            store.currentProject?.toggleLogRef(argument)
+        case "branchmenulog":
+            // Prints the Log's branch menu (#73), ticked items with ✓.
+            guard let project = store.currentProject else { break }
+            Task { @MainActor in
+                let refs = (try? await Git.refs(in: project.url)) ?? []
+                let items = LogBranchMenu.menu(for: project, refs: refs).items.map { $0.isSeparatorItem ? "—" : ($0.state == .on ? "✓" : "") + $0.title }
+                FileHandle.standardError.write(Data("branchmenulog: \(items)\n".utf8))
+            }
+        case "graphquery":
+            // "graphquery:fix": types that into the Git graph's search box (#78); "graphquery:" empties it.
+            store.gitGraph.search(argument)
+        case "graphauthor":
+            // "graphauthor:ada@example.com" (or a name without an address) as picked in the author menu; "graphauthor:" is All Authors.
+            store.gitGraph.filter(by: argument.isEmpty ? nil : argument.contains("@") ? LogAuthor(name: "", email: argument) : LogAuthor(name: argument, email: ""))
+        case "graphrows":
+            // Prints what the graph lists: each commit, the lane of its dot, and the commits its lines lead to.
+            let model = store.gitGraph
+            let rows = model.rows.prefix(20).map { row in
+                let leads = (model.linkedParents(of: row.id) ?? row.commit.parents).map { String($0.prefix(7)) }.joined(separator: "+")
+                return "\(row.commit.subject)@\(row.column)→[\(leads)]"
+            }
+            FileHandle.standardError.write(Data("graphrows: filtering=\(model.isFiltering) loading=\(model.isLoading) capped=\(model.isCapped) part=\(model.searchedPart) \(rows.joined(separator: " "))\n".utf8))
+        case "graphdetails":
+            // Prints the commit details on the graph's right (#77); "graphdetails:on" / "graphdetails:off" shows or hides them.
+            if argument == "on" || argument == "off" {
+                store.settings.gitGraphDetails = argument == "on"
+                store.settings.save()
+                break
+            }
+            let model = store.gitGraph
+            let details = model.details.map { "\($0.hash.prefix(7)) message=\($0.message.replacingOccurrences(of: "\n", with: "⏎")) files=\($0.files.map(\.path))" } ?? "none"
+            FileHandle.standardError.write(Data("graphdetails: shown=\(store.settings.gitGraphDetails) selected=\(model.selectedCommitID?.prefix(7) ?? "-") \(details)\n".utf8))
+        case "graphfile":
+            // "graphfile:<path>": a click on that file in the graph's commit details, which opens its diff in the Log (#77).
+            let model = store.gitGraph
+            if let id = model.selectedCommitID, let file = model.details?.files.first(where: { $0.path == argument }) {
+                store.showCommitInLog(id, file: file)
+            } else {
+                FileHandle.standardError.write(Data("graphfile: no file \(argument)\n".utf8))
+            }
         case "graphpick":
             if let index = Int(argument), store.gitGraph.rows.indices.contains(index) { store.gitGraph.selectedCommitID = store.gitGraph.rows[index].id }
         case "graphopen":
@@ -801,7 +1037,7 @@ enum DebugHooks {
             if let project = store.currentProject {
                 let history = project.history.map { "\($0.label)@\($0.rev.prefix(7))" } ?? "-"
                 let subjects = project.commits.prefix(8).map(\.subject)
-                FileHandle.standardError.write(Data("log: tab=\(project.tab.rawValue) commits=\(project.commits.count) selected=\(project.selectedCommitID?.prefix(7) ?? "-") ref=\(project.logRef ?? "-") all=\(project.logAllBranches) files=\(project.commitFiles.count) file=\(project.selectedCommitFileID ?? "-") history=\(history) subjects=\(subjects) viewer=\(describeViewer(store))\n".utf8))
+                FileHandle.standardError.write(Data("log: tab=\(project.tab.rawValue) commits=\(project.commits.count) selected=\(project.selectedCommitID?.prefix(7) ?? "-") ref=\(project.logRefs.isEmpty ? "-" : project.logRefs.joined(separator: ",")) all=\(project.logAllBranches) author=\(project.logAuthor?.label ?? "-") files=\(project.commitFiles.count) file=\(project.selectedCommitFileID ?? "-") history=\(history) subjects=\(subjects) viewer=\(describeViewer(store))\n".utf8))
             }
         // History, Annotate, comparing
         case "annotate": store.viewer.toggleAnnotate()
@@ -890,8 +1126,9 @@ enum DebugHooks {
             model.selectedCommitIDs = Set(picked.map { model.rows[$0].id })
             let titles = model.contextMenu(for: model.rows[first]).items.map { $0.isSeparatorItem ? "—" : ($0.isEnabled ? $0.title : "(\($0.title))") }
             FileHandle.standardError.write(Data("graphmenu: \(titles)\n".utf8))
-        case "listdrag":
+        case "listdrag", "listdraghold":
             // "listdrag:x1,y1,x2,y2" in window points from the top-left: press, drag and release, queued as real events.
+            // "listdraghold:…" does not let go, to see what a drag shows on its way.
             guard let window = store.window, let content = window.contentView else { break }
             let v = argument.split(separator: ",").compactMap { Double($0) }
             guard v.count == 4 else { break }
@@ -902,7 +1139,7 @@ enum DebugHooks {
                 (.leftMouseDragged, point((v[0] + v[2]) / 2, (v[1] + v[3]) / 2)),
                 (.leftMouseDragged, point(v[2], v[3])),
                 (.leftMouseUp, point(v[2], v[3])),
-            ]
+            ].dropLast(parts[0] == "listdraghold" ? 1 : 0)
             for (type, location) in steps {
                 if let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
@@ -1111,7 +1348,7 @@ enum DebugHooks {
                 FileHandle.standardError.write(Data("op: branch=\(s.branch ?? "detached") head=\(s.shortHead) upstream=\(s.upstream ?? "-") ahead=\(s.ahead) behind=\(s.behind) operation=\(s.operation?.rawValue ?? "-") conflicts=\(conflicted) activity=\(project.activity ?? "-") changes=\(s.changes.map { "\($0.kind.letter) \($0.path)" }) message=\(project.commitMessage.prefix(60).debugDescription) toast=\(store.toast ?? "-")\n".utf8))
             }
         case "closeterm":
-            if let project = store.currentProject, let session = store.terminals.active(for: project) { store.terminals.close(session) }
+            if let session = store.terminals.shown(in: store.currentProject) { store.terminals.close(session) }
         case "aboutsnap":
             // "aboutsnap:/out.png|/path/DiffCode.app": opens the About panel, with the licenses of that built app, and
             // saves a picture of it (it is a window of its own, which the window snapshot does not show).
@@ -1175,9 +1412,12 @@ enum DebugHooks {
             }
         case "rightclick":
             // "rightclick:x,y" in window points from the top-left: a real right-click, queued as the mouse would
-            // queue it. The menu it opens is listed on stderr and closed again.
+            // queue it. The menu it opens is listed on stderr and closed again; "rightclick:x,y|<title prefix>" then
+            // runs that item, as picking it would.
             guard let window = store.window, let content = window.contentView else { break }
-            let xy = argument.split(separator: ",").compactMap { Double($0) }
+            let bits = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            let pick = bits.count == 2 ? bits[1] : nil
+            let xy = (bits.first ?? "").split(separator: ",").compactMap { Double($0) }
             guard xy.count == 2 else { break }
             let location = NSPoint(x: xy[0], y: content.bounds.height - xy[1])
             let observer = MenuObserver()
@@ -1191,6 +1431,14 @@ enum DebugHooks {
                     FileHandle.standardError.write(Data("menu: \(titles)\n".utf8))
                     // The menu runs its own event loop; a delayed perform in the common modes still fires inside it.
                     menu.perform(#selector(NSMenu.cancelTrackingWithoutAnimation), with: nil, afterDelay: 0.2, inModes: [.common])
+                    guard let pick else { return }
+                    guard let item = menu.items.first(where: { !$0.isSeparatorItem && $0.isEnabled && $0.title.hasPrefix(pick) }),
+                          let action = item.action else {
+                        FileHandle.standardError.write(Data("rightclick: no item \(pick)\n".utf8))
+                        return
+                    }
+                    // Once the menu has gone, as a picked item runs.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { NSApp.sendAction(action, to: item.target, from: item) }
                 }
             }
             if let event = NSEvent.mouseEvent(with: .rightMouseDown, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -1437,6 +1685,7 @@ enum DebugHooks {
             "f": (3, "f", "F"), "o": (31, "o", "O"), "a": (0, "a", "A"), "e": (14, "e", "E"), "l": (37, "l", "L"),
             "v": (9, "v", "V"), "w": (13, "w", "W"), "d": (2, "d", "D"), "c": (8, "c", "C"), "r": (15, "r", "R"),
             "g": (5, "g", "G"), "0": (29, "0", ")"), "9": (25, "9", "("), "1": (18, "1", "!"),
+            "2": (19, "2", "@"), "3": (20, "3", "#"), "'": (39, "'", "\""),
             "]": (30, "]", "}"), "[": (33, "[", "{"), "/": (44, "/", "?"), ".": (47, ".", ">"), ",": (43, ",", "<"),
             "f7": (98, "\u{F70A}", "\u{F70A}"), "f4": (118, "\u{F707}", "\u{F707}"), "f12": (111, "\u{F70F}", "\u{F70F}"),
             "esc": (53, "\u{1B}", "\u{1B}"), "down": (125, "\u{F701}", "\u{F701}"), "return": (36, "\r", "\r"),

@@ -69,13 +69,16 @@ Checked against `docs/GUIDE.zh-CN.md`, feature by feature, in the Mac harness (`
 | Icon, version and manifest resources | done (`crates/app/build.rs`, `res/`) |
 | Welcome screen shows the app icon | done (read from the exe's icon resource; the Mac too, from `NSApp.applicationIconImage`) |
 | Installer, portable zip, CI | done (see Releases) |
-| Update check | done: GitHub's latest release at launch and daily (Settings → Check for updates), offered in the sidebar, a toast and a dialog; Download opens the release page. Only a release that carries the Windows installer counts. WinINet, so Windows' proxy settings apply |
+| Update check | done: the latest release at launch and daily (Settings → Check for updates), offered in the sidebar, a toast and a dialog. Only a release that carries the Windows installer counts. WinINet, so Windows' proxy settings apply. A copy the installer put there updates itself (#67, `app/update.rs`, `win/update.rs`): Update downloads the installer with its progress in the sidebar, checks it against `SHA256SUMS-windows.txt`, and Restart and Install closes DiffCode and runs it with `/SILENT /RELAUNCH=1` once the window and its locks are gone (the installer then opens DiffCode again); the zip's copy gets Download instead. On Linux the tarball is unpacked and installed by its `install.sh` (a copy in `~/.local/bin`) or put over the program in place (`linux_update.rs`), used from the next start |
 | Third-party notices | done (`installer/notices.py`, shipped as `THIRD-PARTY-NOTICES.txt` beside the program) |
 
 Terminal on Windows: PowerShell 7 (`pwsh.exe`), else Windows PowerShell, else `%COMSPEC%`. Keys follow Windows
 Terminal: Ctrl+Shift+T new, Ctrl+Shift+W close, Ctrl+C copies a selection (else interrupts), Ctrl+V / Ctrl+Shift+V
 paste; Ctrl+K and other Ctrl+letters go to the shell (Ctrl+L clears there); Clear Terminal is in the menu and Find
-Action. Alt+←/→ between terminals, Alt+F12 show/hide.
+Action. Terminals are tabs, every project's listed down the panel's left side (and tabs of no project, in the home
+folder); with a terminal focused, Ctrl+Tab / Ctrl+Shift+Tab (also Ctrl+PgDn / Ctrl+PgUp on Linux) and Alt+←/→ step
+through them and Alt+1–9 picks one by place (not Ctrl+Alt+digits, which is AltGr on many layouts). Ctrl+Shift+'
+maximizes the panel over the whole window and back; Alt+F12 show/hide.
 
 Title bar: `WM_NCCALCSIZE` keeps Windows' frame on the sides and bottom and lets the client area reach the top
 edge (stepping in by the frame when maximized). `WM_NCHITTEST` answers from the last frame's hits: the top
@@ -156,8 +159,8 @@ Publishing a GitHub release attaches them to it; so does running the workflow by
 tag for both platforms: bump `release/version.env`, publish the Mac build as `release/macos/README.md` describes,
 then `gh release create v<version> dist/macos/… --notes-file release/github/<version>.md`; the Windows assets
 follow a few minutes later. Then `release/publish_downloads_r2.sh <version>` copies the Windows and Linux packages to
-Cloudflare R2 and writes `diffcode/releases/latest.json` there: the update check reads that first and downloads from
-there (GitHub cannot be reached everywhere), and asks GitHub's API only when it cannot be read; either way it offers a
+Cloudflare R2 and writes `diffcode/releases/latest.json` there (versions, packages, their sizes and what is new): the update check reads that first and downloads from
+there, checking each package against the release's `SHA256SUMS-*.txt` beside it (GitHub cannot be reached everywhere), and asks GitHub's API only when it cannot be read; either way it offers a
 release only once it carries the package for the system. The version is
 `MARKETING_VERSION` in `release/version.env`, which `windows/Cargo.toml` must match (the workflow checks), and the
 executable's fourth version number is `BUILD_NUMBER`. The file names carry no version, so

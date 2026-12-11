@@ -92,7 +92,7 @@ final class CanvasDefinitionTests: XCTestCase {
         let h = Harness()
         var count = 0
         h.canvas.onDefinitionBack = { count += 1 }
-        h.canvas.definitionBackShortcut = { KeyboardBinding(key: "b", modifiers: [.command, .option]) }
+        h.canvas.definitionBackShortcut = { ("b", [.command, .option]) }
         func key(_ text: String, code: UInt16) -> NSEvent {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .option],
                              timestamp: 0, windowNumber: h.window.windowNumber, context: nil,
@@ -102,7 +102,7 @@ final class CanvasDefinitionTests: XCTestCase {
         XCTAssertEqual(0, count)
         h.canvas.keyDown(with: key("b", code: 11))
         XCTAssertEqual(1, count)
-        h.canvas.definitionBackShortcut = { .unassigned }
+        h.canvas.definitionBackShortcut = { nil }
         h.canvas.keyDown(with: key("b", code: 11))
         XCTAssertEqual(1, count)
     }
