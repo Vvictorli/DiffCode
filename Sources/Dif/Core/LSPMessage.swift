@@ -56,12 +56,34 @@ struct LSPFramer {
 }
 
 struct DefinitionLocation: Equatable, Sendable {
-    struct Position: Equatable, Sendable {
+    struct Position: Equatable, Comparable, Sendable {
         var row: Int
         var column: Int
+
+        static func < (lhs: Position, rhs: Position) -> Bool {
+            lhs.row != rhs.row ? lhs.row < rhs.row : lhs.column < rhs.column
+        }
     }
     var url: URL
     var position: Position
+    var end: Position?
+
+    init(url: URL, position: Position, end: Position? = nil) {
+        self.url = url
+        self.position = position
+        self.end = end
+    }
+
+    func contains(_ target: Position, in targetURL: URL) -> Bool {
+        guard url.isFileURL, targetURL.isFileURL,
+              url.resolvingSymlinksInPath().standardizedFileURL == targetURL.resolvingSymlinksInPath().standardizedFileURL else {
+            return false
+        }
+        if let end {
+            return position <= target && target <= end
+        }
+        return position == target
+    }
 
     static func response(_ data: Data) throws -> [String: Any] {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -90,6 +112,12 @@ struct DefinitionLocation: Equatable, Sendable {
               let column = start["character"] as? Int, row >= 0, column >= 0 else {
             throw LanguageServerError.protocolError
         }
-        return DefinitionLocation(url: url, position: Position(row: row, column: column))
+        var endPos: Position?
+        if let end = range?["end"] as? [String: Any],
+           let endRow = end["line"] as? Int, let endCol = end["character"] as? Int,
+           endRow >= 0, endCol >= 0 {
+            endPos = Position(row: endRow, column: endCol)
+        }
+        return DefinitionLocation(url: url, position: Position(row: row, column: column), end: endPos)
     }
 }

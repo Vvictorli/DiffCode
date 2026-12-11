@@ -27,22 +27,37 @@ final class JavaLanguageService {
     }
 
     func definitions(in root: URL, document: Document) async throws -> [DefinitionLocation] {
+        let server = try await prepare(in: root, document: document)
+        let data = try await server.request("textDocument/definition", parameters: [
+            "textDocument": ["uri": document.url.absoluteString],
+            "position": ["line": document.position.row, "character": document.position.column]
+        ])
+        return try DefinitionLocation.decodeResponse(data)
+    }
+
+    func references(in root: URL, document: Document, includeDeclaration: Bool = false) async throws -> [DefinitionLocation] {
+        let server = try await prepare(in: root, document: document)
+        let data = try await server.request("textDocument/references", parameters: [
+            "textDocument": ["uri": document.url.absoluteString],
+            "position": ["line": document.position.row, "character": document.position.column],
+            "context": ["includeDeclaration": includeDeclaration]
+        ])
+        return try DefinitionLocation.decodeResponse(data)
+    }
+
+    private func prepare(in root: URL, document: Document) async throws -> LSPConnection {
         let server = try start(in: root)
         try await initializing?.value
         try Task.checkCancellation()
         guard connection === server, server.isRunning else { throw LanguageServerError.stopped }
         synchronize(document, with: server)
         if waitsForImport {
-            // initialize 只建立连接；首次定义查询必须等工程模型导入完成。
+            // initialize 只建立连接；首次定义/引用查询必须等工程模型导入完成。
             let imported = try await server.request("java-analyzer/projectClasspath", parameters: ["uri": document.url.absoluteString])
             _ = try DefinitionLocation.response(imported)
             try Task.checkCancellation()
         }
-        let data = try await server.request("textDocument/definition", parameters: [
-            "textDocument": ["uri": document.url.absoluteString],
-            "position": ["line": document.position.row, "character": document.position.column]
-        ])
-        return try DefinitionLocation.decodeResponse(data)
+        return server
     }
 
     private func start(in root: URL) throws -> LSPConnection {
@@ -98,7 +113,10 @@ final class JavaLanguageService {
             "workspaceFolders": [["uri": root.absoluteString, "name": root.lastPathComponent]],
             "capabilities": [
                 "general": ["positionEncodings": ["utf-16"]],
-                "textDocument": ["definition": ["linkSupport": true]],
+                "textDocument": [
+                    "definition": ["linkSupport": true],
+                    "references": [:]
+                ],
                 "workspace": ["configuration": true, "workspaceFolders": true]
             ]
         ]

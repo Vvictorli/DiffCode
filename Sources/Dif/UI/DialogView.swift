@@ -79,13 +79,28 @@ struct DialogView: View {
             }
 
             if !request.choices.isEmpty {
-                VStack(spacing: 0) {
+                let choiceList = VStack(spacing: 0) {
                     ForEach(Array(request.choices.enumerated()), id: \.offset) { index, choice in
                         if index > 0 { Rectangle().fill(Color.difHairline).frame(height: 1).padding(.leading, 36) }
                         ChoiceRow(choice: choice, picked: index == request.choice) { store.pickDialogChoice(index) }
+                            .id(index)
+                    }
+                }
+                Group {
+                    if request.choices.count > 6 {
+                        ScrollViewReader { proxy in
+                            ScrollView { choiceList }
+                                .frame(height: UI.s(340))
+                                .onChange(of: request.choice) { _, picked in
+                                    withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(picked) }
+                                }
+                        }
+                    } else {
+                        choiceList
                     }
                 }
                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.difChip))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
             }

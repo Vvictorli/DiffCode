@@ -70,7 +70,7 @@ AI 写的代码越来越多，同事也在不停地推提交，每天花在看 d
 
 **其他**
 - 深色 / 浅色 / 跟随系统，配色有 DiffCode 默认、Solarized、Dracula，也可以用[自己的主题](themes/README.zh-CN.md)：导出一份，改好颜色再导入；界面语言 跟随系统 / English / 简体中文；代码和终端的字体可以自选（比如提示符画图标用的 Nerd Font），代码、界面、终端字号分别可调；设置按左侧分组导航（通用、字体、代码视图、Git 与工具、AI）。
-- **Java 定义跳转（macOS）**：在本地 Java 文件与工作区 Diff 中按 `⌘ + 左键` 跳转定义，按 `⌥⌘←` 返回上一位置；基于 [java-analyzer](https://github.com/l0ng-ai/java-analyzer) LSP，支持跨文件、Maven / Gradle 多模块及 JDK / 依赖源码只读查看（详见 [Java 定义跳转说明](docs/JAVA-NAVIGATION.zh-CN.md)）。
+- **Java 定义跳转与查找引用（macOS）**：在本地 Java 文件与工作区 Diff 中按 `⌘ + 左键` 跳转定义，在方法/类/字段定义处再次 `⌘ + 左键` 自动查找所有引用，按 `⌥⌘←` 返回上一位置；基于 [java-analyzer](https://github.com/l0ng-ai/java-analyzer) LSP，支持跨文件、Maven / Gradle 多模块及 JDK / 依赖源码只读查看（详见 [Java 定义跳转说明](docs/JAVA-NAVIGATION.zh-CN.md)）。
 - 所有操作都有快捷键，应用内按 `⌘/`（Windows 上是 `Ctrl+/`）查看全部，点一行就能改成自己的，也能导入导出。
 
 ## 截图

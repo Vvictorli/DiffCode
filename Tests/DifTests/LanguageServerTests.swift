@@ -26,11 +26,15 @@ final class LanguageServerTests: XCTestCase {
     }
 
     func testLocationsAndLocationLinksUseTheSelectionRange() throws {
-        let location = Data(#"{"result":{"uri":"file:///tmp/A%20B.java","range":{"start":{"line":4,"character":7},"end":{"line":4,"character":9}}}}"#.utf8)
+        let location = Data(#"{"result":{"uri":"file:///tmp/A%20B.java","range":{"start":{"line":4,"character":7},"end":{"line":4,"character":10}}}}"#.utf8)
         let first = try XCTUnwrap(DefinitionLocation.decodeResponse(location).first)
         XCTAssertEqual("/tmp/A B.java", first.url.path)
         XCTAssertEqual(4, first.position.row)
         XCTAssertEqual(7, first.position.column)
+        XCTAssertEqual(DefinitionLocation.Position(row: 4, column: 10), first.end)
+        XCTAssertTrue(first.contains(.init(row: 4, column: 8), in: URL(fileURLWithPath: "/tmp/A B.java")))
+        XCTAssertFalse(first.contains(.init(row: 4, column: 11), in: URL(fileURLWithPath: "/tmp/A B.java")))
+        XCTAssertFalse(first.contains(.init(row: 4, column: 8), in: URL(fileURLWithPath: "/tmp/Other.java")))
         let link = Data(#"{"result":[{"targetUri":"file:///tmp/A.java","targetRange":{"start":{"line":1,"character":0}},"targetSelectionRange":{"start":{"line":8,"character":12}}}]}"#.utf8)
         let target = try XCTUnwrap(DefinitionLocation.decodeResponse(link).first)
         XCTAssertEqual(8, target.position.row)

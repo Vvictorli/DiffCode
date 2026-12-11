@@ -68,6 +68,39 @@ final class JavaLanguageServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testRealServerFindsReferencesFromMethodDeclaration() async throws {
+        guard let path = ProcessInfo.processInfo.environment["DIFFCODE_TEST_JAVA_ANALYZER"] else {
+            throw XCTSkip("Set DIFFCODE_TEST_JAVA_ANALYZER to run the real language server integration test")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("java-refs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sources = root.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        let targetText = "public class A {\n    public void aaa() {}\n}\n"
+        let targetFile = sources.appendingPathComponent("A.java")
+        try targetText.write(to: targetFile, atomically: true, encoding: .utf8)
+        let callerOne = sources.appendingPathComponent("B.java")
+        try "public class B {\n    void run(A a) { a.aaa(); }\n}\n".write(to: callerOne, atomically: true, encoding: .utf8)
+        let callerTwo = sources.appendingPathComponent("C.java")
+        try "public class C {\n    void run(A a) { a.aaa(); }\n}\n".write(to: callerTwo, atomically: true, encoding: .utf8)
+
+        let service = JavaLanguageService(executable: URL(fileURLWithPath: path))
+        defer { service.stop() }
+        let declLine = targetText.components(separatedBy: "\n")[1]
+        let pos = DefinitionLocation.Position(row: 1, column: (declLine as NSString).range(of: "aaa").location + 1)
+        let doc = JavaLanguageService.Document(url: targetFile, text: targetText, position: pos)
+
+        let defs = try await service.definitions(in: root, document: doc)
+        XCTAssertFalse(defs.isEmpty)
+        XCTAssertTrue(defs.allSatisfy { $0.contains(pos, in: targetFile) })
+
+        let refs = try await service.references(in: root, document: doc, includeDeclaration: false)
+        let refPaths = Set(refs.map { $0.url.resolvingSymlinksInPath().lastPathComponent })
+        XCTAssertEqual(Set(["B.java", "C.java"]), refPaths)
+    }
+
+    @MainActor
     func testMissingExecutableReportsAnError() async {
         let service = JavaLanguageService(executable: URL(fileURLWithPath: "/no-such-java-analyzer"))
         defer { service.stop() }
