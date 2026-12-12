@@ -497,6 +497,7 @@ private struct CommitGraphList: View {
             }
         } else {
             let lanes = GraphLanes.shownLanes(needed: model.laneCount, width: width)
+            let compactAuthor = width < UI.s(420) && model.avatars != .off
             @Bindable var model = model
             KeyboardList(rows: model.rows, selection: Binding(get: { model.selectedCommitID }, set: { model.selectedCommitID = $0 }),
                          multiSelection: $model.selectedCommitIDs,
@@ -522,7 +523,7 @@ private struct CommitGraphList: View {
                              }
                          },
                          onLastRowAppear: { if model.hasMore { model.load(reset: false) } }) { row, _, _ in
-                GraphRowView(row: row, lanes: lanes, model: model)
+                GraphRowView(row: row, lanes: lanes, compactAuthor: compactAuthor, model: model)
             }
         }
     }
@@ -531,6 +532,7 @@ private struct CommitGraphList: View {
 private struct GraphRowView: View {
     let row: GraphRow
     let lanes: Int
+    var compactAuthor = false
     let model: GitGraphModel
 
     private static let relative: RelativeDateTimeFormatter = {
@@ -553,29 +555,30 @@ private struct GraphRowView: View {
                 }
                 if model.unpushed.contains(commit.hash) { UnpushedMark() }
             }
-            .padding(.trailing, 16) // with the spacing, 24 points to the author
-            HStack(spacing: 5) {
-                if model.avatars != .off {
-                    AuthorAvatar(name: commit.author, email: commit.email, github: model.avatars == .github && model.onGitHub, size: 14)
+            .padding(.trailing, 4)
+            if compactAuthor {
+                AuthorAvatar(name: commit.author, email: commit.email, github: model.avatars == .github && model.onGitHub, size: 14)
+                    .frame(width: UI.s(18), alignment: .center)
+            } else {
+                HStack(spacing: 5) {
+                    if model.avatars != .off {
+                        AuthorAvatar(name: commit.author, email: commit.email, github: model.avatars == .github && model.onGitHub, size: 14)
+                    }
+                    Text(commit.author)
+                        .font(.ui(size: 11.5))
+                        .foregroundStyle(Color.difText3)
+                        .lineLimit(1)
                 }
-                Text(commit.author)
-                    .font(.ui(size: 11.5))
-                    .foregroundStyle(Color.difText3)
-                    .lineLimit(1)
+                .frame(width: UI.s(model.avatars == .off ? 76 : 86), alignment: .leading)
             }
-            .frame(width: UI.s(model.avatars == .off ? 104 : 120), alignment: .leading)
             Text(Self.relative.localizedString(for: commit.date, relativeTo: Date()))
                 .font(.ui(size: 11.5))
                 .foregroundStyle(Color.difText3)
                 .lineLimit(1)
-                .frame(width: UI.s(70), alignment: .trailing)
-            Text(commit.shortHash)
-                .font(.code(11))
-                .foregroundStyle(Color.difText3)
                 .frame(width: UI.s(58), alignment: .trailing)
         }
         .padding(.leading, 8)
-        .padding(.trailing, 14)
+        .padding(.trailing, 12)
         .overlayPreferenceValue(RefChipFrames.self) { chips in
             // Only a row with labels measures where they are.
             if chips.isEmpty {
@@ -630,11 +633,11 @@ struct GraphLanes: NSViewRepresentable {
     }
     static func width(lanes: Int) -> CGFloat { CGFloat(lanes) * laneWidth + 6 }
 
-    /// Of the `needed` lanes, how many the graph column shows beside commits `width` wide: all of them that fit
-    /// in a third of the width, and never fewer than 12, so a wider (or maximized) graph shows more.
+    /// Of the `needed` lanes, how many the graph column shows beside commits `width` wide: capped to ~22% of
+    /// the width (minimum 3) so narrow panes keep room for commit messages instead of blank lanes.
     static func shownLanes(needed: Int, width: CGFloat) -> Int {
-        let fit = Int(((width / 3 - 6) / laneWidth).rounded(.down))
-        return max(1, min(needed, max(12, fit)))
+        let fit = Int(((width * 0.22 - 6) / laneWidth).rounded(.down))
+        return max(1, min(needed, max(3, fit)))
     }
 
     @MainActor static func color(_ index: Int) -> NSColor {

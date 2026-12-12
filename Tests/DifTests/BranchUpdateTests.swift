@@ -166,13 +166,13 @@ final class GitGraphLayoutTests: XCTestCase {
     @MainActor
     func testTheGraphColumnShowsAsManyLanesAsAThirdOfTheCommitsHolds() {
         let lane = GraphLanes.laneWidth
-        // Room for 16 lanes in a third of the width.
-        let width = 3 * (6 + 16 * lane) + 1
+        // Room for 16 lanes in 22% of the width.
+        let width = (6 + 16 * lane) / 0.22 + 1
         XCTAssertEqual(GraphLanes.shownLanes(needed: 5, width: width), 5)
         XCTAssertEqual(GraphLanes.shownLanes(needed: 30, width: width), 16)
-        // Never fewer than 12, however narrow; never more than there are.
-        XCTAssertEqual(GraphLanes.shownLanes(needed: 30, width: 200), 12)
-        XCTAssertEqual(GraphLanes.shownLanes(needed: 30, width: 3 * (6 + 40 * lane)), 30)
+        // Never fewer than 3 when narrow; never more than there are.
+        XCTAssertEqual(GraphLanes.shownLanes(needed: 30, width: 200), 3)
+        XCTAssertEqual(GraphLanes.shownLanes(needed: 30, width: (6 + 40 * lane) / 0.22 + 1), 30)
         XCTAssertEqual(GraphLanes.shownLanes(needed: 0, width: width), 1)
     }
 
