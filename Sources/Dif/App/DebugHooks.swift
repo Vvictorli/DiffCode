@@ -415,6 +415,11 @@ enum DebugHooks {
             } else if let number = Int(argument) {
                 manager.select(number: number)
             }
+        case "projecttabs":
+            // The project tabs in the row (#64), the one on screen marked.
+            let active = store.activeTab
+            let row = store.shownTabs.map { ($0.key == active ? "*" : "") + URL(fileURLWithPath: $0.key).lastPathComponent }
+            FileHandle.standardError.write(Data("projecttabs: uses=\(store.usesTabs) \(row.joined(separator: " "))\n".utf8))
         case "tabs":
             // The tab list as the panel shows it, the shown tab marked, and how big the shown terminal is.
             let manager = store.terminals
@@ -924,6 +929,22 @@ enum DebugHooks {
             // "graphbranches:320" sets the branch list's width as a drag would; "graphbranches:reset" as a double-click.
             store.settings.gitGraphBranchesWidth = Double(argument)
             store.settings.save()
+        case "graphfavorites":
+            let names = store.gitGraph.refs.filter { store.gitGraph.isFavorite($0) }.map(\.name).sorted()
+            FileHandle.standardError.write(Data("graphfavorites: \(names.joined(separator: " "))\n".utf8))
+        case "graphbranchfocus": store.gitGraph.focusBranches()
+        case "graphfavorite":
+            if let ref = store.gitGraph.refs.first(where: { $0.name == argument }) { store.gitGraph.toggleFavorite(ref) }
+        case "graphbranchfilter":
+            store.gitGraph.branchFilter = argument
+        case "graphgroup":
+            // "graphgroup:local:feature/team" toggles a path exactly as a group-row click.
+            if let row = store.gitGraph.branchRows.first(where: { $0.id == "group:" + argument || $0.id == "section:" + argument }) {
+                store.gitGraph.pick(row)
+            }
+        case "graphbranchrows":
+            let rows = store.gitGraph.branchRows.map { "\($0.depth):\($0.id)" }
+            FileHandle.standardError.write(Data("graphbranchrows: \(rows.joined(separator: " "))\n".utf8))
         case "graphscope":
             // "graphscope:all", or a full ref name: as a click on that row of the branch list.
             let id = argument == "all" ? "scope:all" : (argument == "head" ? "scope:head" : "ref:" + argument)
@@ -1722,6 +1743,8 @@ enum DebugHooks {
         if flags.contains(.option) { cgFlags.insert(.maskAlternate) }
         if flags.contains(.control) { cgFlags.insert(.maskControl) }
         if name.hasPrefix("f") && name.count > 1 || ["down", "up", "left", "right", "home", "end", "pageup", "pagedown"].contains(name) { cgFlags.insert(.maskSecondaryFn) }
+        // A real arrow key comes with the keypad flag as well.
+        if ["down", "up", "left", "right"].contains(name) { cgFlags.insert(.maskNumericPad) }
         guard let cg = CGEvent(keyboardEventSource: nil, virtualKey: key.0, keyDown: true) else { return }
         cg.flags = cgFlags
         if let event = NSEvent(cgEvent: cg) {

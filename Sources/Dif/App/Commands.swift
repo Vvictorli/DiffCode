@@ -65,6 +65,9 @@ enum KeyLabel {
         String(UnicodeScalar(UInt32(NSF1FunctionKey + n - 1))!)
     }
 
+    static let leftArrow = String(UnicodeScalar(UInt32(NSLeftArrowFunctionKey))!)
+    static let rightArrow = String(UnicodeScalar(UInt32(NSRightArrowFunctionKey))!)
+
     static func describe(key: String, modifiers: NSEvent.ModifierFlags) -> String {
         guard let scalar = key.unicodeScalars.first else { return "" }
         var label = ""
@@ -198,6 +201,9 @@ extension AppStore {
                        group: .view) { [weak self] in self?.toggleViewer() },
             AppCommand(id: "view.maximize", title: L("Diff Only", "只看 diff"), symbol: "arrow.up.left.and.arrow.down.right",
                        group: .view, key: KeyLabel.function(12), modifiers: [.command, .shift]) { [weak self] in self?.toggleMaximizeViewer() },
+            // No key of its own: ⌘W closes the window or the terminal's tab. One can be given in Settings (#74).
+            AppCommand(id: "view.closeFile", title: L("Close File", "关闭文件"), symbol: "xmark", group: .view,
+                       isEnabled: { viewer.request != nil }) { [weak self] in self?.closeViewerFile() },
         ] + WindowLayout.Preset.allCases.map { preset in
             // Each floor plan (#43), by name: "Layout: Terminal Right".
             AppCommand(id: "view.layout.\(preset.rawValue)", title: L("Layout: ", "布局：") + preset.title,
@@ -238,7 +244,7 @@ extension AppStore {
 
             // Navigate
             AppCommand(id: "nav.definitionBack", title: L("Back from Definition", "返回定义跳转前的位置"), symbol: "arrow.backward", group: .navigate,
-                       key: "\u{F702}", modifiers: [.command, .option], isEnabled: { !viewer.definitionNavigation.history.isEmpty }) { viewer.goBackFromDefinition() },
+                       key: KeyLabel.leftArrow, modifiers: [.command, .option], isEnabled: { !viewer.definitionNavigation.history.isEmpty }) { viewer.goBackFromDefinition() },
             AppCommand(id: "nav.implementation", title: L("Go to Implementation", "跳转到实现"), symbol: "arrow.down.right.square", group: .navigate,
                        key: "i", modifiers: [.command, .option], isEnabled: { viewer.canRunCodeNavigation }) { viewer.goToImplementationAtSelection() },
             AppCommand(id: "nav.references", title: L("Find Usages", "查找引用"), symbol: "list.bullet.indent", group: .navigate,
@@ -288,6 +294,13 @@ extension AppStore {
                        key: "]", modifiers: [.command, .option]) { [weak self] in self?.selectProject(offset: 1) },
             AppCommand(id: "nav.prevProject", title: L("Previous Project", "上一个项目"), symbol: "chevron.up.square", group: .navigate,
                        key: "[", modifiers: [.command, .option]) { [weak self] in self?.selectProject(offset: -1) },
+            // As in a browser, while the projects show as tabs (#64); else the keys go on to the view with the keyboard.
+            AppCommand(id: "nav.nextTab", title: L("Next Project Tab", "下一个项目标签"), symbol: "chevron.right.square", group: .navigate,
+                       key: KeyLabel.rightArrow, modifiers: [.command, .option],
+                       isEnabled: { [weak self] in self?.usesTabs == true }) { [weak self] in self?.selectTab(offset: 1) },
+            AppCommand(id: "nav.prevTab", title: L("Previous Project Tab", "上一个项目标签"), symbol: "chevron.left.square", group: .navigate,
+                       key: KeyLabel.leftArrow, modifiers: [.command, .option],
+                       isEnabled: { [weak self] in self?.usesTabs == true && self?.viewer.definitionNavigation.history.isEmpty == true }) { [weak self] in self?.selectTab(offset: -1) },
             AppCommand(id: "help.keymap", title: L("Keymap…", "快捷键…"), symbol: "keyboard", group: .navigate,
                        key: "/", modifiers: .command, separatorBefore: true) { [weak self] in self?.present(.keymap) },
 

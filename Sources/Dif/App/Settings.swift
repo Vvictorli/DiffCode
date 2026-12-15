@@ -159,6 +159,8 @@ final class Settings {
     var viewerVisible: Bool
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     var terminalVisible: Bool
+    /// Every terminal tab open when DiffCode last quit, to open again (#88); nil: saved by a version without them.
+    var terminalTabs: [SavedTerminalTab]?
     var commitBoxHeight: Double
     /// With the list across the top of the viewer (#43), the commit box stands at its right, this wide; and so do the
     /// selected commit's details in the Log.
@@ -176,6 +178,8 @@ final class Settings {
     /// The most a commit's message may take of those details, as the user dragged the line under it; nil shares them
     /// out by itself.
     var logMessageHeight: Double?
+    /// Repository key → full ref name → explicit favorite choice (including unstarred defaults).
+    var branchFavorites: [String: [String: Bool]] = [:]
     /// The Git graph dropdown over the whole window (its Maximize button).
     var gitGraphMaximized: Bool
     /// How wide the Git graph's branch list is, as the user dragged it; nil is the usual width.
@@ -311,6 +315,8 @@ final class Settings {
             languageServers = LanguageServersConfig()
         }
         networkProxy = defaults.string(forKey: "networkProxy").flatMap { $0.isEmpty ? nil : $0 }
+        branchFavorites = defaults.dictionary(forKey: "branchFavorites") as? [String: [String: Bool]] ?? [:]
+        terminalTabs = (defaults.array(forKey: "terminalTabs") as? [[String: Any]])?.compactMap(SavedTerminalTab.init(plist:))
         shortcuts = defaults.dictionary(forKey: "shortcuts") as? [String: String] ?? [:]
         fileTabsMode = FileTabsMode(rawValue: defaults.string(forKey: "fileTabsMode") ?? "") ?? .multiRow
         let storedTabRows = defaults.object(forKey: "fileTabMaxRows") as? Int ?? 3
@@ -365,6 +371,8 @@ final class Settings {
         defaults.set(authorAvatars.rawValue, forKey: "authorAvatars")
         defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
         defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key
+        defaults.set(branchFavorites, forKey: "branchFavorites")
+        if let terminalTabs { defaults.set(terminalTabs.map(\.plist), forKey: "terminalTabs") }
         defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")
         defaults.set(gitGraphBranchesWidth, forKey: "gitGraphBranchesWidth")  // nil removes the key
         defaults.set(gitGraphDetails, forKey: "gitGraphDetails")
@@ -452,4 +460,25 @@ final class Settings {
         }
         ThemeLibrary.shared.use(key)
     }
+}
+
+/// A terminal tab to open again when DiffCode starts (#88): the project it belongs to (its key; empty for a tab of the
+/// home folder), the folder it was opened in, and whether it was the one last used there.
+struct SavedTerminalTab: Equatable {
+    var project: String
+    var directory: String
+    var active: Bool
+
+    init(project: String, directory: String, active: Bool) {
+        self.project = project
+        self.directory = directory
+        self.active = active
+    }
+
+    init?(plist: [String: Any]) {
+        guard let project = plist["project"] as? String, let directory = plist["directory"] as? String else { return nil }
+        self.init(project: project, directory: directory, active: plist["active"] as? Bool ?? false)
+    }
+
+    var plist: [String: Any] { ["project": project, "directory": directory, "active": active] }
 }

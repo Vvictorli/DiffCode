@@ -50,6 +50,8 @@ extension AppStore {
         if let directory = project.gitDirectory, Git.operation(in: directory) != nil {
             let clashes = (try? await Git.runString(["diff", "--name-only", "--diff-filter=U"], in: project.url)) ?? ""
             if !clashes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // They are resolved in the window, so the Git graph it may have started from gives way (#84).
+                closeGitGraph()
                 let title: String
                 switch operation {
                 case .merge: title = L("The merge stopped at conflicts", "合并在冲突处停下了")

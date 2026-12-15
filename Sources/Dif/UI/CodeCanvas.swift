@@ -2949,8 +2949,9 @@ final class CodeCanvasView: NSView {
         base.copy(alpha: min(0.45, max(0.3, base.alpha * 3.5))) ?? base
     }
 
-    /// Height of the strip along the bottom that the sideways thumb sits in.
-    static let sidewaysBarHeight: CGFloat = 8
+    /// Height of the strip along the bottom that the sideways thumb sits in: as thick as the ruler on the right,
+    /// so both thumbs are the same size to look at and to grab (#89).
+    static let sidewaysBarHeight: CGFloat = 12
 
     /// How far the lines can scroll sideways, and how wide the text they scroll in is.
     private var sidewaysRange: (max: CGFloat, view: CGFloat) {
@@ -2972,7 +2973,8 @@ final class CodeCanvasView: NSView {
         let track = CGRect(x: 0, y: bounds.height - h, width: max(0, bounds.width - rulerWidth), height: h)
         let width = min(track.width, max(24, track.width * range.view / (range.view + range.max)))
         let x = (track.width - width) * min(1, max(0, scrollOrigin.x / range.max))
-        return (CGRect(x: x, y: track.minY + 2, width: width, height: h - 4), track)
+        let inset: CGFloat = prominentScrollbar ? 0 : 1
+        return (CGRect(x: x, y: track.minY + inset, width: width, height: h - inset * 2), track)
     }
 
     private func updateSidewaysThumb(_ scroll: Scroll) {
@@ -2988,7 +2990,7 @@ final class CodeCanvasView: NSView {
         if strong, hot, let color = sidewaysThumb.backgroundColor {
             sidewaysThumb.backgroundColor = color.copy(alpha: min(1, color.alpha * 1.4))
         }
-        sidewaysThumb.cornerRadius = strong ? 2 : 3
+        sidewaysThumb.cornerRadius = strong ? 1 : 3
         place(sidewaysThumb, thumb)
     }
 

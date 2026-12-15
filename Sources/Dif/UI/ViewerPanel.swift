@@ -211,7 +211,7 @@ private struct ViewerHeader: View {
                 if !showsFileTabs {
                     FileIcon(path: request.path, size: 13)
                     if shed != .name {
-                        PathLabel(request: request)
+                        PathLabel(request: request, milliseconds: viewer.loadMilliseconds)
                     }
                 }
                 if viewer.isDirty && !showsFileTabs {
@@ -250,14 +250,9 @@ private struct ViewerHeader: View {
             }
             Spacer(minLength: 8)
             if viewer.request != nil {
-                if viewer.loadMilliseconds > 0, shed < .counts {
-                    // Load time, shown because being fast is the point.
-                    Text(String(format: "%.0f ms", viewer.loadMilliseconds))
-                        .font(.ui(size: 10.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color.difText3)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .help(L("Time to load, diff and highlight this file", "加载、比较并高亮这个文件所用的时间"))
+                // Closes the file on screen (#87), as the terminal's × closes its tab.
+                IconButton(symbol: "xmark", help: store.tip(L("Close File", "关闭文件"), "view.closeFile"), size: 11) {
+                    store.closeViewerFile()
                 }
                 if let mode = viewer.markdownMode, shed < .buttons {
                     // How a Markdown file shows (#42): its text, both, or as it reads.
@@ -343,6 +338,9 @@ private struct ViewerHeader: View {
 
 private struct PathLabel: View {
     var request: DiffRequest
+    /// The time taken to load, diff and highlight the file: in the path's tooltip, not in the header, where it was a
+    /// number that changed with every file.
+    var milliseconds: Double = 0
 
     var body: some View {
         let name = (request.path as NSString).lastPathComponent
@@ -370,7 +368,14 @@ private struct PathLabel: View {
                     .frame(minWidth: 0, idealWidth: 0, alignment: .leading)
             }
         }
-        .help(request.oldPath.map { "\($0) → \(request.path)" } ?? request.path)
+        .help(tooltip)
+    }
+
+    private var tooltip: String {
+        let path = request.oldPath.map { "\($0) → \(request.path)" } ?? request.path
+        guard milliseconds > 0 else { return path }
+        let ms = String(format: "%.0f", milliseconds)
+        return path + "\n" + L("Loaded in \(ms) ms", "加载用时 \(ms) ms")
     }
 }
 

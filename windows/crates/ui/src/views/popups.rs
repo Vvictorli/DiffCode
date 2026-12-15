@@ -25,7 +25,16 @@ pub fn popups(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
     let Some(popup) = app.popup else { return };
     match popup {
         Popup::GitGraph => git_graph::git_graph(app, vs, ui, platform),
-        Popup::Dialog => dialog::dialog(app, vs, ui, platform),
+        Popup::Dialog => {
+            // Asked from the Git graph, the question floats over it (#84).
+            if app.graph_under_dialog {
+                git_graph::git_graph(app, vs, ui, platform);
+                if app.popup != Some(Popup::Dialog) {
+                    return;
+                }
+            }
+            dialog::dialog(app, vs, ui, platform)
+        }
         _ => {
             let t = ui.theme;
             ui.with_layer(layer::POPUP, |ui| {

@@ -256,6 +256,9 @@ pub fn default_commands(app: &App) -> Vec<Command> {
         Command::new("view.viewer", l("Diff (Show/Hide)", "diff（显示 / 隐藏）"), Icon::DocumentText, View, |a| a.toggle_viewer()),
         Command::new("view.maximize", l("Diff Only", "只看 diff"), Icon::ArrowMaximize, View, |a| a.toggle_maximize_viewer())
             .key(F(12), CTRL_SHIFT),
+        // No key of its own, as on the Mac (where Cmd+W closes the window); in a terminal Ctrl+W takes back a word. One
+        // can be given in Settings (#74).
+        Command::new("view.closeFile", l("Close File", "关闭文件"), Icon::Dismiss, View, |a| a.close_viewer_file()),
         // Each floor plan (#43), by name: "Layout: Terminal Right".
         Command::new("view.layout.standard", layout_title(Preset::Standard), Icon::Window, View, |a| a.set_layout(Preset::Standard)),
         Command::new("view.layout.terminalBottom", layout_title(Preset::TerminalBottom), Icon::Window, View, |a| a.set_layout(Preset::TerminalBottom)),
@@ -335,6 +338,11 @@ pub fn default_commands(app: &App) -> Vec<Command> {
             .key(Char(']'), CTRL_ALT),
         Command::new("nav.prevProject", l("Previous Project", "上一个项目"), Icon::ChevronRight, Navigate, |a| a.select_project_offset(-1))
             .key(Char('['), CTRL_ALT),
+        // As in a browser, while the projects show as tabs (#64); else the keys go on to the view with the keyboard.
+        Command::new("nav.nextTab", l("Next Project Tab", "下一个项目标签"), Icon::ArrowRight, Navigate, |a| a.select_tab_offset(1))
+            .key(Key::PageDown, CTRL),
+        Command::new("nav.prevTab", l("Previous Project Tab", "上一个项目标签"), Icon::ArrowLeft, Navigate, |a| a.select_tab_offset(-1))
+            .key(Key::PageUp, CTRL),
         Command::new("help.keymap", l("Keymap…", "快捷键…"), Icon::Keyboard, Navigate, |a| a.present(Popup::Keymap))
             .key(Char('/'), CTRL)
             .sep(),
@@ -424,6 +432,15 @@ fn terminal_keeps(key: Key, mods: Modifiers) -> bool {
         (true, false, true) => matches!(key, Key::Char('c') | Key::Char('v')),
         (true, true, _) => false,
         (false, true, _) => !matches!(key, Key::Char('0'..='9') | Key::Left | Key::Right | Key::F(_)),
+        _ => true,
+    }
+}
+
+/// Whether a command can run now; while it can't, its keys go on to the view with the keyboard.
+fn ready(app: &App, id: &str) -> bool {
+    match id {
+        "nav.nextTab" | "nav.prevTab" => app.uses_tabs(),
+        "view.closeFile" => app.viewer.request.is_some(),
         _ => true,
     }
 }
@@ -529,6 +546,9 @@ pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
     }
     let list = commands(app);
     let Some(command) = list.iter().find(|c| c.matches(key, mods)) else { return };
+    if !ready(app, command.id) {
+        return;
+    }
     ui.consume();
     app.note_action(command.id);
     (command.action)(app);

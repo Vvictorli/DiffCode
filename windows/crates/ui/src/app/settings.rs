@@ -197,6 +197,8 @@ pub struct Settings {
     /// The most a commit's message may take of those details, as the user dragged the line under it (unscaled); None
     /// shares them out by itself.
     pub log_message_height: Option<f32>,
+    /// Repository path → full ref name → explicit choice, including unstarred defaults.
+    pub branch_favorites: HashMap<String, HashMap<String, bool>>,
     /// The Git graph dropdown over the whole window (its Maximize button).
     pub git_graph_maximized: bool,
     /// How wide the Git graph's branch list is, as the user dragged it (unscaled); None is the usual width.
@@ -220,6 +222,8 @@ pub struct Settings {
     pub network_proxy: Option<String>,
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     pub terminal_visible: bool,
+    /// Every terminal tab open when DiffCode last quit, to open again (#88); None: saved by a version without them.
+    pub terminal_tabs: Option<Vec<SavedTerminalTab>>,
     /// Projects in the sidebar, in order, and the one selected.
     pub projects: Vec<PathBuf>,
     pub selected_project: Option<PathBuf>,
@@ -294,7 +298,17 @@ fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
 }
 
 /// What a window of one folder's repositories never writes.
-const MAIN_WINDOW_KEYS: [&str; 7] = ["project", "selectedProject", "collapsed", "group", "inactive", "inactiveFolded", "window"];
+const MAIN_WINDOW_KEYS: [&str; 9] =
+    ["project", "selectedProject", "collapsed", "group", "inactive", "inactiveFolded", "window", "terminalTab", "terminalTabsSaved"];
+
+/// A terminal tab to open again when DiffCode starts (#88): the project it belongs to (its folder; empty for a tab of
+/// the home folder), the folder it was opened in, and whether it was the one last used there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedTerminalTab {
+    pub project: String,
+    pub directory: PathBuf,
+    pub active: bool,
+}
 
 fn clamp(v: f32, (lo, hi): (f32, f32)) -> f32 {
     v.clamp(lo, hi)
@@ -332,6 +346,7 @@ impl Default for Settings {
             projects_height: None,
             log_details_height: None,
             log_message_height: None,
+            branch_favorites: HashMap::new(),
             git_graph_maximized: false,
             git_graph_branches_width: None,
             git_graph_details: true,
@@ -343,6 +358,7 @@ impl Default for Settings {
             confirm_commit_push: true,
             network_proxy: None,
             terminal_visible: false,
+            terminal_tabs: None,
             inactive: Vec::new(),
             inactive_folded: false,
             project_tabs: false,
@@ -369,6 +385,17 @@ impl Default for Settings {
     }
 }
 
+// Encode both components so spaces, Unicode and '=' in repository paths round-trip through INI keys.
+fn encode_favorite_key(text: &str) -> String {
+    text.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn decode_favorite_key(text: &str) -> Option<String> {
+    if text.len() % 2 != 0 || !text.is_ascii() { return None; }
+    let bytes: Option<Vec<u8>> = (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect();
+    String::from_utf8(bytes?).ok()
+}
+
 impl Settings {
     /// Reads the settings in `file`; missing or unreadable values keep their defaults.
     pub fn load(file: &Path) -> Settings {
@@ -386,9 +413,26 @@ impl Settings {
                 "group" => s.groups.push(PathBuf::from(v)),
                 "inactive" => s.inactive.push(PathBuf::from(v)),
                 "recentAction" => s.recent_actions.push(v.to_string()),
+                "terminalTabsSaved" => {
+                    s.terminal_tabs.get_or_insert_with(Vec::new);
+                }
+                "terminalTab" => {
+                    let mut parts = v.splitn(3, '\t');
+                    if let (Some(active), Some(project), Some(directory)) = (parts.next(), parts.next(), parts.next()) {
+                        let tab = SavedTerminalTab { project: project.to_string(), directory: PathBuf::from(directory), active: active == "1" };
+                        s.terminal_tabs.get_or_insert_with(Vec::new).push(tab);
+                    }
+                }
                 "shortcut" => {
                     let (id, keys) = v.split_once(' ').unwrap_or((v, ""));
                     s.shortcuts.push((id.to_string(), keys.trim().to_string()));
+                }
+                _ if k.starts_with("branchFavorite.") => {
+                    if let Some((repo, reference)) = k[15..].split_once('.') {
+                        if let (Some(repo), Some(reference), Ok(choice)) = (decode_favorite_key(repo), decode_favorite_key(reference), v.parse::<bool>()) {
+                            s.branch_favorites.entry(repo).or_default().insert(reference, choice);
+                        }
+                    }
                 }
                 _ => {
                     map.insert(k, v);
@@ -548,6 +592,11 @@ impl Settings {
         if let Some(v) = self.log_message_height {
             put("logMessageHeight", v.to_string());
         }
+        for (repo, refs) in &self.branch_favorites {
+            for (reference, choice) in refs {
+                put(&format!("branchFavorite.{}.{}", encode_favorite_key(repo), encode_favorite_key(reference)), choice.to_string());
+            }
+        }
         put("gitGraphMaximized", self.git_graph_maximized.to_string());
         if let Some(v) = self.git_graph_branches_width {
             put("gitGraphBranchesWidth", v.to_string());
@@ -569,6 +618,12 @@ impl Settings {
         put("prominentScrollbars", self.prominent_scrollbars.to_string());
         put("scrollIntoNextFile", self.scroll_into_next_file.to_string());
         put("terminalVisible", self.terminal_visible.to_string());
+        if let Some(tabs) = &self.terminal_tabs {
+            put("terminalTabsSaved", "true".to_string());
+            for tab in tabs {
+                put("terminalTab", format!("{}\t{}\t{}", if tab.active { "1" } else { "0" }, tab.project, tab.directory.display()));
+            }
+        }
         put("checkUpdates", self.check_updates.to_string());
         if let Some(v) = &self.skipped_update {
             put("skippedUpdate", v.clone());
@@ -676,6 +731,28 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn favorites_round_trip_per_repository_and_preserve_explicit_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        let mut s = Settings::load(&file);
+        let repo = "/tmp/项目 = one".to_string();
+        s.branch_favorites.insert(repo.clone(), [("refs/heads/main".into(), false), ("refs/heads/feature/task".into(), true)].into_iter().collect());
+        s.branch_favorites.insert("ssh://user@host/repo".into(), [("refs/heads/main".into(), true)].into_iter().collect());
+        s.save();
+        let restored = Settings::load(&file);
+        assert_eq!(restored.branch_favorites, s.branch_favorites);
+        assert!(!restored.branch_favorites[&repo]["refs/heads/main"]);
+        let mut other = Settings::load(&file);
+        other.branch_favorites.entry("other".into()).or_default().insert("refs/tags/v1".into(), true);
+        other.save();
+        s.branch_favorites.get_mut(&repo).unwrap().insert("refs/heads/main".into(), true);
+        s.save();
+        let merged = Settings::load(&file);
+        assert!(merged.branch_favorites["other"]["refs/tags/v1"]);
+        assert!(merged.branch_favorites[&repo]["refs/heads/main"]);
+    }
 
     #[test]
     fn round_trips() {
@@ -845,6 +922,25 @@ mod tests {
         std::fs::write(&file, "colorScheme=\n").unwrap();
         assert_eq!(Settings::load(&file).scheme, "default");
         assert_eq!(Settings::load(&file).themes_dir(), Some(dir.path().join("themes")));
+    }
+
+    #[test]
+    fn terminal_tabs_are_kept_in_order_and_an_empty_list_is_told_from_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        let mut s = Settings::load(&file);
+        assert_eq!(s.terminal_tabs, None);
+        s.terminal_tabs = Some(Vec::new());
+        s.save();
+        assert_eq!(Settings::load(&file).terminal_tabs, Some(Vec::new()));
+        let tabs = vec![
+            SavedTerminalTab { project: "/work/shop".into(), directory: "/work/shop/app".into(), active: false },
+            SavedTerminalTab { project: "/work/shop".into(), directory: "/work/shop".into(), active: true },
+            SavedTerminalTab { project: String::new(), directory: "/home/test".into(), active: true },
+        ];
+        s.terminal_tabs = Some(tabs.clone());
+        s.save();
+        assert_eq!(Settings::load(&file).terminal_tabs, Some(tabs));
     }
 
     #[test]

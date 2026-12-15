@@ -559,11 +559,18 @@ final class TerminalManager {
     /// How long the panel takes to fill the window, and to go back.
     static let maximizeDuration = 0.28
 
-    var sessions: [TerminalSession] = [] { didSet { updatePolling() } }
+    var sessions: [TerminalSession] = [] {
+        didSet {
+            updatePolling()
+            saveTabs()
+        }
+    }
     var isVisible = false {
         didSet {
             guard isVisible != oldValue else { return }
             updatePolling()
+            // A project whose terminal shows gets its tabs from last time (#88).
+            if isVisible, let project = store?.currentProject { restoreTabs(for: project) }
             // Remembered, so the terminals come back when DiffCode starts again (#40).
             if let settings = store?.settings, settings.terminalVisible != isVisible {
                 settings.terminalVisible = isVisible
@@ -595,6 +602,12 @@ final class TerminalManager {
 
     @ObservationIgnored weak var store: AppStore?
     @ObservationIgnored private var lastActive: [UUID: UUID] = [:]
+    /// Tabs open when DiffCode last quit (#88), each opened again the first time its project's terminal shows, so
+    /// projects not looked at start no shell.
+    @ObservationIgnored var pendingTabs: [SavedTerminalTab] = []
+    /// The main window keeps its tabs for next time; a folder's window doesn't.
+    @ObservationIgnored private var savesTabs = false
+    @ObservationIgnored private var quitting = false
     @ObservationIgnored private var focusObservation: NSKeyValueObservation?
     @ObservationIgnored private var pollTimer: Timer?
 
@@ -709,6 +722,7 @@ final class TerminalManager {
     /// ⌥F12, as in the IDE: show and focus the terminal, or hide it when it already has focus.
     func toggle() {
         guard AppEnvironment.hasTerminal, let store, let project = store.currentProject else { return }
+        restoreTabs(for: project)
         let shown = shown(in: project)
         if isVisible, let shown, focusedID == shown.id {
             // The last part on screen stays (#43).
@@ -727,12 +741,87 @@ final class TerminalManager {
         if hadFocus { store?.focusAfterHiding() }
     }
 
-    /// The terminals were on screen when DiffCode quit (#40): they come back, with a shell in the current project, as
-    /// ⌥F12 would bring them; the keyboard stays where it is.
+    /// The terminals were on screen when DiffCode quit (#40): they come back, as ⌥F12 would bring them; the keyboard
+    /// stays where it is. The main window's tabs from then open again, each project's the first time its terminal
+    /// shows (#88); without them (saved by an older version), a shell in the current project.
     func restoreAtLaunch() {
-        guard AppEnvironment.hasTerminal, let store, store.settings.terminalVisible,
-              let project = store.currentProject, !project.needsAccess else { return }
+        guard AppEnvironment.hasTerminal, let store else { return }
+        savesTabs = store.single == nil
+        let ready = store.settings.terminalVisible && store.currentProject.map { !$0.needsAccess } == true
+        if savesTabs, let saved = store.settings.terminalTabs {
+            pendingTabs = saved
+            if ready { isVisible = true }
+            return
+        }
+        guard ready, let project = store.currentProject else { return }
         open(in: project, takeFocus: false)
+    }
+
+    /// Another project became the current one: its tabs from last time open if the terminals show (#88).
+    func projectChanged() {
+        if isVisible, let project = store?.currentProject { restoreTabs(for: project) }
+    }
+
+    /// Opens again the project's tabs that were open when DiffCode last quit (#88), each in its folder, the one used
+    /// last there picked; tabs of the home folder come along with the first. The keyboard stays where it is. True when
+    /// any opened.
+    @discardableResult
+    func restoreTabs(for project: Project) -> Bool {
+        guard !pendingTabs.isEmpty, !project.needsAccess else { return false }
+        var mine: [SavedTerminalTab] = [], home: [SavedTerminalTab] = []
+        pendingTabs.removeAll { tab in
+            if tab.project == project.key {
+                mine.append(tab)
+                return true
+            }
+            if tab.project.isEmpty {
+                home.append(tab)
+                return true
+            }
+            return false
+        }
+        guard !mine.isEmpty || !home.isEmpty else { return false }
+        let before = selectedID
+        var active: TerminalSession?, last: TerminalSession?
+        for tab in mine {
+            let folder = Self.isFolder(tab.directory) ? URL(fileURLWithPath: tab.directory) : project.url
+            guard let session = add(projectID: project.id, directory: folder, start: nil, takeFocus: false) else { continue }
+            last = session
+            if tab.active { active = session }
+        }
+        for tab in home {
+            let folder = Self.isFolder(tab.directory) ? URL(fileURLWithPath: tab.directory) : URL(fileURLWithPath: NSHomeDirectory())
+            add(projectID: nil, directory: folder, start: nil, takeFocus: false)
+        }
+        if let shown = active ?? last {
+            lastActive[project.id] = shown.id
+            selectedID = shown.id
+        } else {
+            selectedID = before
+        }
+        saveTabs()
+        return true
+    }
+
+    private static func isFolder(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return !path.isEmpty && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// Keeps the tabs for next time (#88): every one open, in the list's order, and those not opened again yet.
+    func saveTabs() {
+        guard savesTabs, !quitting, let store else { return }
+        var saved: [SavedTerminalTab] = tabs.compactMap { session in
+            guard let id = session.projectID else {
+                return SavedTerminalTab(project: "", directory: session.directory.path, active: selectedID == session.id)
+            }
+            guard let project = store.project(id) else { return nil }
+            return SavedTerminalTab(project: project.key, directory: session.directory.path, active: lastActive[id] == session.id)
+        }
+        saved += pendingTabs
+        guard store.settings.terminalTabs != saved else { return }
+        store.settings.terminalTabs = saved
+        store.settings.save()
     }
 
     /// Opens a new tab in the project and gives it the keyboard (unless `takeFocus` is false).
@@ -747,8 +836,11 @@ final class TerminalManager {
         add(projectID: nil, directory: URL(fileURLWithPath: NSHomeDirectory()), start: nil, takeFocus: takeFocus)
     }
 
+    @discardableResult
     private func add(projectID: UUID?, directory: URL, start: TerminalStart?, takeFocus: Bool) -> TerminalSession? {
         guard AppEnvironment.hasTerminal else { return nil }
+        // The project's tabs from last time come first, as they were (#88).
+        if let projectID, let project = store?.project(projectID) { restoreTabs(for: project) }
         let session = TerminalSession(projectID: projectID, directory: directory,
                                       fontSize: store?.settings.terminalFontSize ?? 12,
                                       fontFamily: store?.settings.terminalFontFamily, start: start)
@@ -822,6 +914,7 @@ final class TerminalManager {
             restore(animated: true)
             return
         }
+        restoreTabs(for: project)
         let wasVisible = isVisible
         if shown(in: project) == nil { open(in: project, takeFocus: false) }
         if let shown = shown(in: project) { selectedID = shown.id }
@@ -891,6 +984,7 @@ final class TerminalManager {
 
     /// Types `text` into the project's active terminal without running it.
     func type(_ text: String, in project: Project) {
+        restoreTabs(for: project)
         guard let session = active(for: project) ?? open(in: project) else { return }
         isVisible = true
         // A terminal that has not started yet has nothing to read the text; wait for its shell.
@@ -955,6 +1049,7 @@ final class TerminalManager {
     }
 
     func removeAll(for project: Project) {
+        pendingTabs.removeAll { $0.project == project.key }
         for session in sessions(for: project) {
             session.terminate()
             sessions.removeAll { $0.id == session.id }
@@ -971,6 +1066,9 @@ final class TerminalManager {
     var busySessions: [TerminalSession] { sessions.filter(\.hasForegroundJob) }
 
     func terminateAll() {
+        // What is open now is what opens next time (#88); the shells ending after this don't change it.
+        saveTabs()
+        quitting = true
         sessions.forEach { $0.terminate() }
     }
 

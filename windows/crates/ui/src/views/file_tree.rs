@@ -138,6 +138,10 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         let row = &rows[i];
         let guide_level = guide.as_ref().and_then(|(level, prefix)| (row.depth > *level && row.path.starts_with(prefix.as_str())).then_some(*level));
         draw_row(ui, row, rect, indent, filtering, guide_level, flash.as_deref() == Some(row.id.as_str()), on_screen.as_deref() == Some(row.id.as_str()));
+        // The whole path, as on the Mac: a filtered row's name can be cut short (#90).
+        let row_id = ids::tree().with(("row", &row.id));
+        let hover = crate::ui::Response { id: row_id, rect, hovered: ui.is_hovered(row_id), ..Default::default() };
+        ui.tooltip(&hover, &row_tooltip(row));
     });
     if center {
         if let Some(p) = app.project_mut(id) {
@@ -215,6 +219,15 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         } else if mods.none() && handle_key(app, id, key, index.map(|i| &rows[i]), &rows, filtering) {
             ui.consume();
         }
+    }
+}
+
+/// A row's path from the project's folder, and whether Git leaves it out.
+fn row_tooltip(row: &TreeRow) -> String {
+    if row.ignored {
+        format!("{} — {}", row.path, l("ignored by Git", "已被 Git 忽略"))
+    } else {
+        row.path.clone()
     }
 }
 

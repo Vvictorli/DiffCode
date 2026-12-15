@@ -103,10 +103,17 @@ final class Project: Identifiable {
     var icon: NSImage?
     @ObservationIgnored private var iconLooked = false
 
-    var tab: ProjectTab = .changes
+    var tab: ProjectTab = .changes {
+        didSet { if tab != oldValue { viewerClosed = false } }
+    }
+    /// The file on screen was closed with the × in the viewer's header (#87): the viewer shows nothing, rather than the
+    /// list's first file, until a file is picked again. Picking anything, in a list, the tree or a search, lets go of it.
+    var viewerClosed = false
 
     // Local changes
-    var selectedChangeID: String?
+    var selectedChangeID: String? {
+        didSet { if selectedChangeID != nil { viewerClosed = false } }
+    }
     /// Every selected row of the Changes list, for commands that act on several files. Includes `selectedChangeID`.
     var selectedChangeIDs: Set<String> = []
     var collapsed: Set<String> = []
@@ -125,6 +132,8 @@ final class Project: Identifiable {
     @ObservationIgnored var onInclusionChanged: (() -> Void)?
     /// A tick in the staging-area mode (#35): stage the files (true) or take them out of the index.
     @ObservationIgnored var onStage: ((Bool, [FileChange]) -> Void)?
+    /// A tick on a new file outside that mode: add the untracked files to git (true), or take the new ones out again.
+    @ObservationIgnored var onTrack: ((Bool, [FileChange]) -> Void)?
     var commitMessage = ""
     var isCommitting = false
     /// The last commit made here in this session, while it can still be undone.
@@ -151,7 +160,9 @@ final class Project: Identifiable {
 
     /// A file opened by its path (from the tree or a search) rather than picked in the Changes or Log list.
     /// The viewer keeps following it: a diff while it has local changes, the plain file otherwise.
-    var browsedPath: String?
+    var browsedPath: String? {
+        didSet { if browsedPath != nil { viewerClosed = false } }
+    }
 
     // Files
     var treeSelectedID: String?
@@ -201,7 +212,9 @@ final class Project: Identifiable {
     /// Several commits picked together (#72): for each file listed, the two commits its diff is between. nil while
     /// one commit is picked.
     var combined: [String: (after: String, before: String?)]?
-    var selectedCommitFileID: String?
+    var selectedCommitFileID: String? {
+        didSet { if selectedCommitFileID != nil { viewerClosed = false } }
+    }
     var commitCollapsed: Set<String> = []
 
     // History
@@ -214,7 +227,9 @@ final class Project: Identifiable {
     /// The Changes tab lists what differs from this commit instead of the local changes.
     var comparison: Comparison?
     var compareChanges: [FileChange] = []
-    var compareSelectedID: String?
+    var compareSelectedID: String? {
+        didSet { if compareSelectedID != nil { viewerClosed = false } }
+    }
     var compareCollapsed: Set<String> = []
     var isLoadingCompare = false
     var compareError: String?
@@ -307,13 +322,19 @@ final class Project: Identifiable {
             return
         }
         var overrides = commitOverrides, excluded = excludedLines
+        var tracking: [FileChange] = []
         for change in changes {
             let standard = change.kind != .untracked
             overrides[change.path] = included == standard ? nil : included
             excluded[change.path] = nil
+            if included ? change.kind == .untracked : change.kind == .added { tracking.append(change) }
         }
         if overrides != commitOverrides { commitOverrides = overrides }
         if excluded != excludedLines { excludedLines = excluded }
+        // Ticking an unversioned file adds it to git, so it moves up among the changes; unticking a new file takes it
+        // out of git again, back among the unversioned files. The tick shows at once and holds until the lists are
+        // read again; it is let go of there, once the file's state says the same.
+        if !tracking.isEmpty { onTrack?(included, tracking) }
     }
 
     /// The two sides of a branch or commit comparison, for its commit counts (#37): the newer one (the current branch,
@@ -461,10 +482,12 @@ final class Project: Identifiable {
                     self.status = fresh
                 }
                 // Ticks of files that are no longer changed mean nothing, and must not come back if the file changes again.
+                // A tick that is what the file's state says anyway (a file just added to git) is let go of, so it does not
+                // hold the file ticked once its state changes again (an addition taken back with ⌘Z).
                 let paths = Set(fresh.changes.map(\.path))
-                if self.commitOverrides.keys.contains(where: { !paths.contains($0) }) {
-                    self.commitOverrides = self.commitOverrides.filter { paths.contains($0.key) }
-                }
+                let standard = Dictionary(fresh.changes.map { ($0.path, $0.kind != .untracked) }, uniquingKeysWith: { a, _ in a })
+                let kept = self.commitOverrides.filter { path, ticked in standard[path].map { $0 != ticked } ?? false }
+                if kept != self.commitOverrides { self.commitOverrides = kept }
                 if self.excludedLines.keys.contains(where: { !paths.contains($0) }) {
                     self.excludedLines = self.excludedLines.filter { paths.contains($0.key) }
                 }

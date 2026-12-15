@@ -12,6 +12,10 @@ struct PopupLayer: View {
         case .dialog:
             if let request = store.dialog {
                 ZStack {
+                    // Asked from the Git graph, the question floats over it (#84); the graph only shows.
+                    if store.graphUnderDialog {
+                        GitGraphLayer().allowsHitTesting(false)
+                    }
                     Color.black.opacity(0.28)
                         .contentShape(Rectangle())
                         .onTapGesture { store.answerDialog(confirmed: false) }

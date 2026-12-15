@@ -119,6 +119,8 @@ impl App {
     fn report_stop(&mut self, operation: RepoOperation, stop: Stop, retry: Option<AppCallback>) {
         match stop {
             Stop::Conflicts => {
+                // They are resolved in the window, so the Git graph it may have started from gives way (#84).
+                self.close_git_graph();
                 let title = match operation {
                     RepoOperation::Merge => l("The merge stopped at conflicts", "合并在冲突处停下了"),
                     RepoOperation::Rebase => l("The rebase stopped at conflicts", "变基在冲突处停下了"),

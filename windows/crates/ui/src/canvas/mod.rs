@@ -189,7 +189,9 @@ const RULER: f32 = 12.0;
 const CONNECTOR: f32 = 44.0;
 const TEXT_INSET: f32 = 10.0;
 const MAX_DISPLAY_BYTES: usize = 6000;
-const HSCROLL: f32 = 8.0;
+/// Height of the strip along the bottom the sideways thumb moves in: as thick as the ruler, so both thumbs are the
+/// same size to look at and to grab (#89).
+const HSCROLL: f32 = RULER;
 
 pub struct CodeCanvas {
     doc: Option<DiffDocument>,
@@ -2145,7 +2147,7 @@ impl CodeCanvas {
         let total = view + max;
         let w = (track.w * view / total).max(24.0).min(track.w);
         let x = if max > 0.0 { (track.w - w) * (self.origin.x / max) } else { 0.0 };
-        (Rect::new(x, track.y + 2.0, w, HSCROLL - 4.0), track)
+        (Rect::new(x, track.y + 1.0, w, HSCROLL - 2.0), track)
     }
 
     fn drag_hscroll(&mut self, x: f32) {
@@ -2181,7 +2183,9 @@ impl CodeCanvas {
             let hot = matches!(self.drag, Drag::HScroll { .. })
                 || (ui.mouse().y >= o.y + self.bounds.h - HSCROLL * 2.0 && self.bounds.contains(ui.mouse()));
             if ui.theme.strong_scrollbars {
-                ui.round(thumb.offset(o.x, o.y), 2.0, Theme::strong_thumb(c.ruler_thumb, hot));
+                // Full height, like the ruler's prominent thumb.
+                let thumb = Rect::new(thumb.x, thumb.y - 1.0, thumb.w, thumb.h + 2.0);
+                ui.round(thumb.offset(o.x, o.y), 1.0, Theme::strong_thumb(c.ruler_thumb, hot));
             } else {
                 ui.round(thumb.offset(o.x, o.y), 3.0, c.ruler_thumb.with_alpha((c.ruler_thumb.a * if hot { 2.2 } else { 1.4 }).min(1.0)));
             }
