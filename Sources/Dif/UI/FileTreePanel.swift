@@ -217,6 +217,18 @@ struct FileTreePanel: View {
         }
     }
 
+    /// Untracked files under `row` that can be added to Git via right-click.
+    private func untrackedChanges(_ row: TreeRow) -> [FileChange] {
+        guard !row.isIgnored else { return [] }
+        if !row.isDirectory {
+            guard let change = row.change, change.kind == .untracked else { return [] }
+            return [change]
+        }
+        guard row.changedBelow > 0 else { return [] }
+        let prefix = row.path + "/"
+        return project.changes.filter { $0.kind == .untracked && $0.path.hasPrefix(prefix) }
+    }
+
     /// What "Add to .gitignore" would leave out for a row: an untracked file, or a folder that holds nothing but
     /// untracked files; nothing for anything git tracks or already ignores.
     private func ignoreTargets(_ row: TreeRow) -> [(path: String, isDirectory: Bool)] {
@@ -278,9 +290,17 @@ struct FileTreePanel: View {
                 addFileItems(row, to: menu)
             }
         }
+        let untracked = untrackedChanges(row)
+        if !untracked.isEmpty {
+            menu.addItem(.separator())
+            let title = untracked.count == 1
+                ? L("Add to Git", "添加到 Git")
+                : L("Add \(untracked.count) Files to Git", "将 \(untracked.count) 个文件添加到 Git")
+            add(title) { store.addToGit(untracked, in: project) }
+        }
         let ignore = ignoreTargets(row)
         if !ignore.isEmpty {
-            menu.addItem(.separator())
+            if untracked.isEmpty { menu.addItem(.separator()) }
             store.addIgnoreItems(ignore, in: project, to: menu)
         } else if tracksFiles(row) {
             menu.addItem(.separator())

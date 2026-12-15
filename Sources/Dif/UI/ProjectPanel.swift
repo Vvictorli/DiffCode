@@ -246,11 +246,18 @@ struct ChangesList: View {
         menu.addItem(.separator())
     }
 
-    /// "Rollback…" and "Delete…" for whatever the menu applies to: the selection if the row is in it, else the row.
+    /// "Add to Git", "Rollback…" and "Delete…" for whatever the menu applies to: the selection if the row is in it, else the row.
     private func addEditItems(_ row: ChangeRow, to menu: NSMenu) {
         let targets = store.editTargets(for: row, in: project)
+        let untracked = targets.filter { $0.kind == .untracked }
         let rollback = targets.filter(AppStore.canRollback)
         let delete = targets.filter(AppStore.canDelete)
+        if !untracked.isEmpty {
+            menu.addItem(ClosureMenuItem(untracked.count == 1 ? L("Add to Git", "添加到 Git")
+                                                              : L("Add \(untracked.count) Files to Git", "将 \(untracked.count) 个文件添加到 Git")) {
+                store.addToGit(untracked, in: project)
+            })
+        }
         if !rollback.isEmpty {
             menu.addItem(ClosureMenuItem(rollback.count == 1 ? L("Rollback…", "回滚…")
                                                              : L("Rollback \(rollback.count) Files…", "回滚 \(rollback.count) 个文件…")) {
@@ -263,7 +270,7 @@ struct ChangesList: View {
                 store.delete(delete, in: project)
             })
         }
-        if !rollback.isEmpty || !delete.isEmpty { menu.addItem(.separator()) }
+        if !untracked.isEmpty || !rollback.isEmpty || !delete.isEmpty { menu.addItem(.separator()) }
     }
 
     /// Built on the right-click (see `KeyboardList.menu`), rather than a SwiftUI menu kept on every row.

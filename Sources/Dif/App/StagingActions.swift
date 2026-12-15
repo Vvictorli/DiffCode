@@ -92,6 +92,19 @@ extension AppStore {
         }
     }
 
+    /// Right-click "Add to Git" for untracked files in the Changes list or file tree: runs `git add` and pushes an undo step.
+    func addToGit(_ changes: [FileChange], in project: Project) {
+        var seen = Set<String>()
+        let targets = changes.filter { $0.kind == .untracked && seen.insert($0.path).inserted }
+        guard !targets.isEmpty, !isApplyingEdit, viewer.saveEdits() else { return }
+        for change in targets { project.commitOverrides[change.path] = nil }
+        let name = targets.count == 1 ? targets[0].name : nil
+        let summary = name.map { L("Added \($0) to Git", "已将 \($0) 添加到 Git") }
+            ?? L("Added \(targets.count) files to Git", "已将 \(targets.count) 个文件添加到 Git")
+        runStaging([(project, { root in try await WorkingTree.stage(targets, in: root) })],
+                   summary: summary, announce: true)
+    }
+
     /// Runs changes of the index, one repository after another, then puts them on the ⌘Z list as one step and reads the
     /// lists again.
     private func runStaging(_ work: [(Project, (URL) async throws -> WorkingTree.IndexSnapshot)], summary: String, announce: Bool) {
