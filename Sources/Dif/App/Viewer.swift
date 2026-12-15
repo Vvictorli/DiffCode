@@ -341,7 +341,7 @@ final class ViewerModel: CodeCanvasDelegate {
         armed = nil
         container?.show(doc, mode: canvasMode, preserveScroll: preserveScroll)
         container?.canvas.showsRevertButtons = canRevertHunks
-        refreshJavaImplementationMarkers(doc)
+        refreshImplementationMarkers(doc)
         beginEditing(doc, caret: caret)
         refreshMarkdown()
         refreshConflicts()

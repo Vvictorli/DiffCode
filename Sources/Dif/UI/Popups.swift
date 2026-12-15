@@ -33,7 +33,7 @@ struct PopupLayer: View {
                     case .goToLine: GoToLineView().frame(width: UI.s(320))
                     case .outline: OutlineView().frame(width: UI.s(480))
                     case .keymap: KeymapView().frame(width: UI.s(720))
-                    case .settings: SettingsView().frame(width: UI.s(660))
+                    case .settings: SettingsView().frame(width: UI.s(760))
                     case .gitGraph, .dialog: EmptyView()
                     }
                 }
@@ -860,7 +860,7 @@ struct SettingsView: View {
 
     /// The groups Settings is in, listed down its left side.
     enum Section: String, CaseIterable {
-        case general, fonts, viewer, git, ai
+        case general, fonts, viewer, git, languageServers, ai
 
         var title: String {
             switch self {
@@ -868,6 +868,7 @@ struct SettingsView: View {
             case .fonts: L("Fonts", "字体")
             case .viewer: L("Code View", "代码视图")
             case .git: L("Git & Tools", "Git 与工具")
+            case .languageServers: L("Language Servers", "语言服务")
             case .ai: "AI"
             }
         }
@@ -878,6 +879,7 @@ struct SettingsView: View {
             case .fonts: "textformat.size"
             case .viewer: "doc.text.magnifyingglass"
             case .git: "arrow.triangle.branch"
+            case .languageServers: "chevron.left.forwardslash.chevron.right"
             case .ai: "sparkles"
             }
         }
@@ -912,13 +914,20 @@ struct SettingsView: View {
                 }
                 .padding(10)
                 .frame(width: UI.s(Self.sidebarWidth), alignment: .topLeading)
-                ScrollView {
-                    pages
+                Group {
+                    if section == .languageServers {
+                        LanguageServersSettingsView()
+                            .frame(height: UI.s(490))
+                    } else {
+                        ScrollView {
+                            pages
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        // No least height: in a short window the panel gets shorter and the rows scroll, rather than run off
+                        // the bottom.
+                        .frame(idealHeight: UI.s(490), maxHeight: UI.s(490))
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                // No least height: in a short window the panel gets shorter and the rows scroll, rather than run off
-                // the bottom.
-                .frame(idealHeight: UI.s(460), maxHeight: UI.s(460))
                 .overlay(alignment: .leading) { Rectangle().fill(Color.difHairline).frame(width: 1) }
             }
             .background(alignment: .leading) { Color.difSidebar.opacity(0.6).frame(width: UI.s(Self.sidebarWidth)) }
@@ -960,7 +969,7 @@ struct SettingsView: View {
         }
     }
 
-    private static let sidebarWidth: CGFloat = 150
+    private static let sidebarWidth: CGFloat = 168
 
     /// The group picked, over the others laid out unseen: the panel keeps the height of the tallest, whichever shows.
     /// Keep each page's identity stable across section switches so AppKit pickers are not torn down and rebuilt.
@@ -986,6 +995,7 @@ struct SettingsView: View {
         case .fonts: fontsPage
         case .viewer: viewerPage
         case .git: gitPage
+        case .languageServers: EmptyView()
         case .ai: AISettingsView()
         }
     }

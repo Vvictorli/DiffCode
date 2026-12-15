@@ -1,17 +1,34 @@
 import Foundation
 
 enum LanguageServerError: LocalizedError {
-    case protocolError, stopped, timeout, unavailable, remote(String)
+    case protocolError
+    case stopped
+    case timeout
+    case unavailable
+    case unavailableLanguage(String)
+    case disabledLanguage(String)
+    case remote(String)
 
     var errorDescription: String? {
         switch self {
-        case .protocolError: return L("Invalid language server response", "语言服务响应格式错误")
-        case .stopped: return L("Java language server stopped", "Java 语言服务已停止")
-        case .timeout: return L("Java analysis timed out · try again after project import", "Java 分析超时 · 项目导入后请重试")
+        case .protocolError:
+            return L("Invalid language server response", "语言服务响应格式错误")
+        case .stopped:
+            return L("Language server stopped", "语言服务已停止")
+        case .timeout:
+            return L("Language analysis timed out · try again once indexing finishes",
+                     "语言分析超时 · 索引完成后请重试")
         case .unavailable:
-            return L("java-analyzer not found · install it on PATH or set DIFFCODE_JAVA_ANALYZER to its path",
-                     "未找到 java-analyzer · 请放入 PATH，或用 DIFFCODE_JAVA_ANALYZER 指定路径")
-        case .remote(let message): return message
+            return L("Language server not found · install it in Settings → Language Servers",
+                     "未找到语言服务 · 请在「设置 → 语言服务」中安装或指定路径")
+        case .unavailableLanguage(let language):
+            return L("No language server installed for \(language) · install one in Settings → Language Servers",
+                     "尚未安装 \(language) 语言服务 · 请在「设置 → 语言服务」中安装或指定路径")
+        case .disabledLanguage(let language):
+            return L("\(language) language server is disabled in Settings",
+                     "已在设置中关闭 \(language) 语言服务")
+        case .remote(let message):
+            return message
         }
     }
 }

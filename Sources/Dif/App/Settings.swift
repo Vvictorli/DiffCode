@@ -218,6 +218,8 @@ final class Settings {
     var aiCommand: String?
     /// API-based AI commit message configuration (provider, endpoint, API key, model, language, style).
     var aiCommit: AICommitConfig
+    /// Per-language LSP server selection, custom executable paths, and startup arguments.
+    var languageServers: LanguageServersConfig
     /// The proxy git uses for remotes over HTTPS and SSH, such as http://127.0.0.1:7890 (#66); nil: git's own settings.
     var networkProxy: String?
     /// How often, in minutes, the remotes of every project are fetched while a window shows (#51); 0 never.
@@ -302,6 +304,12 @@ final class Settings {
         } else {
             aiCommit = AICommitConfig()
         }
+        if let data = defaults.data(forKey: "languageServersConfig"),
+           let decoded = try? JSONDecoder().decode(LanguageServersConfig.self, from: data) {
+            languageServers = decoded
+        } else {
+            languageServers = LanguageServersConfig()
+        }
         networkProxy = defaults.string(forKey: "networkProxy").flatMap { $0.isEmpty ? nil : $0 }
         shortcuts = defaults.dictionary(forKey: "shortcuts") as? [String: String] ?? [:]
         fileTabsMode = FileTabsMode(rawValue: defaults.string(forKey: "fileTabsMode") ?? "") ?? .multiRow
@@ -367,6 +375,9 @@ final class Settings {
         defaults.set(aiCommand, forKey: "aiCommand")  // nil removes the key
         if let encoded = try? JSONEncoder().encode(aiCommit) {
             defaults.set(encoded, forKey: "aiCommitConfig")
+        }
+        if let encoded = try? JSONEncoder().encode(languageServers) {
+            defaults.set(encoded, forKey: "languageServersConfig")
         }
         defaults.set(networkProxy, forKey: "networkProxy")
         defaults.set(fileTabsMode.rawValue, forKey: "fileTabsMode")

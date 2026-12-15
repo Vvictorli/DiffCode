@@ -13,7 +13,7 @@ final class DefinitionNavigation {
         var workspace: URL
         var kind: Kind = .definition
     }
-    var service = JavaLanguageService()
+    var service = LanguageService()
     var task: Task<Void, Never>?
     var generation = 0
     var pending: (location: DefinitionLocation, kind: Kind)?
@@ -38,43 +38,62 @@ final class DefinitionNavigation {
 }
 
 extension ViewerModel {
-    var canRunJavaNavigation: Bool {
-        guard let request, (request.path as NSString).pathExtension.lowercased() == "java",
+    var currentLanguage: LSPLanguageSpec? {
+        guard let request else { return nil }
+        return LanguageServerCatalog.language(forPath: request.path)
+    }
+
+    var canRunCodeNavigation: Bool {
+        guard let request, let language = LanguageServerCatalog.language(forPath: request.path),
+              !LanguageServerLocator.isDisabled(language: language, config: settings?.languageServers ?? LanguageServersConfig()),
               !request.root.isSSH, AppEnvironment.canOpenEditors else { return false }
         return request.source == .file || isWorkingTree(request.source)
     }
 
+    var canRunJavaNavigation: Bool { canRunCodeNavigation }
+
     func goToDefinition(side: Side, position: TextPosition) {
-        runJavaNavigation(side: side, position: position, kind: .definition, anchor: nil)
+        runCodeNavigation(side: side, position: position, kind: .definition, anchor: nil)
     }
 
     func goToImplementation(side: Side, position: TextPosition, anchor: CGRect? = nil) {
-        runJavaNavigation(side: side, position: position, kind: .implementation, anchor: anchor)
+        runCodeNavigation(side: side, position: position, kind: .implementation, anchor: anchor)
     }
 
     func findReferences(side: Side, position: TextPosition) {
-        runJavaNavigation(side: side, position: position, kind: .reference, anchor: nil)
+        runCodeNavigation(side: side, position: position, kind: .reference, anchor: nil)
     }
 
-    func refreshJavaImplementationMarkers(_ doc: DiffDocument) {
+    func refreshImplementationMarkers(_ doc: DiffDocument) {
         let state = definitionNavigation
         state.markerTask?.cancel()
         state.markerTask = nil
-        guard canRunJavaNavigation, let request, case .text = doc.content else {
+        guard canRunCodeNavigation, let request, let language = currentLanguage, case .text = doc.content else {
             container?.canvas.implementationMarkers = [:]
             return
         }
-        // 1. Instant local scan: zero latency for interfaces, abstract classes, and interface/abstract methods.
+        guard language.id == "java" else {
+            container?.canvas.implementationMarkers = [:]
+            return
+        }
+        // 1. Instant local scan: zero latency for Java interfaces, abstract classes, and interface/abstract methods.
         let quick = JavaSymbolScanner.implementationMarkers(in: doc.right.lines)
         container?.canvas.implementationMarkers = quick
 
-        // 2. If java-analyzer is already warm for this workspace, refine with exact LSP code lenses.
+        // 2. If the Java language server is already warm for this workspace, refine with exact LSP code lenses.
         let file = request.root.appendingPathComponent(request.path)
         let root = state.external?.workspace ?? request.root
-        guard state.service.workspace == root else { return }
+        guard let resolved = LanguageServerLocator.resolve(language: language, config: settings?.languageServers ?? LanguageServersConfig()),
+              state.service.isWarm(in: root, serverID: resolved.spec.id) else { return }
+        let launch = LanguageService.ServerLaunch(
+            serverID: resolved.spec.id,
+            executable: resolved.executable,
+            arguments: resolved.arguments
+        )
         let text = doc.right.lines.joined(separator: "\n")
+        let languageId = language.lspLanguageId(forPath: request.path)
         state.markerTask = Task { @MainActor [weak self] in
-            guard let lenses = try? await state.service.implementationCodeLenses(in: root, url: file, text: text),
+            guard let lenses = try? await state.service.implementationCodeLenses(in: root, launch: launch, url: file, languageId: languageId, text: text),
                   let self, !Task.isCancelled, self.request == request, self.document === doc else { return }
             var merged = quick
             for (line, col) in lenses { merged[line] = col }
@@ -84,7 +103,7 @@ extension ViewerModel {
 
     func goToImplementationAtSelection() {
         guard let target = container?.canvas.currentDefinitionTarget() else {
-            onToast?(L("Place the cursor on a Java symbol first", "请先将光标放在 Java 符号上"))
+            onToast?(L("Place the cursor on a symbol first", "请先将光标放在符号上"))
             return
         }
         goToImplementation(side: target.side, position: target.position)
@@ -92,17 +111,22 @@ extension ViewerModel {
 
     func findReferencesAtSelection() {
         guard let target = container?.canvas.currentDefinitionTarget() else {
-            onToast?(L("Place the cursor on a Java symbol first", "请先将光标放在 Java 符号上"))
+            onToast?(L("Place the cursor on a symbol first", "请先将光标放在符号上"))
             return
         }
         findReferences(side: target.side, position: target.position)
     }
 
-    private func runJavaNavigation(side: Side, position: TextPosition, kind: DefinitionNavigation.Kind, anchor: CGRect?) {
-        guard let request, (request.path as NSString).pathExtension.lowercased() == "java" else { return }
+    private func runCodeNavigation(side: Side, position: TextPosition, kind: DefinitionNavigation.Kind, anchor: CGRect?) {
+        guard let request, let language = LanguageServerCatalog.language(forPath: request.path) else { return }
+        let lspConfig = settings?.languageServers ?? LanguageServersConfig()
+        guard !LanguageServerLocator.isDisabled(language: language, config: lspConfig) else {
+            onToast?(LanguageServerError.disabledLanguage(language.name).localizedDescription)
+            return
+        }
         guard !request.root.isSSH, AppEnvironment.canOpenEditors else {
-            onToast?(L("Java navigation needs a local project in the direct-download edition",
-                       "Java 跳转需要在直接下载版中打开本地项目"))
+            onToast?(L("Code navigation needs a local project in the direct-download edition",
+                       "代码跳转需要在直接下载版中打开本地项目"))
             return
         }
         guard side == .right, request.source == .file || isWorkingTree(request.source) else {
@@ -112,6 +136,10 @@ extension ViewerModel {
         }
         guard let doc = document, !isLoading, doc.right.lines.indices.contains(position.row),
               let canvas = container?.canvas else { return }
+        guard let resolved = LanguageServerLocator.resolve(language: language, config: lspConfig) else {
+            onToast?(LanguageServerError.unavailableLanguage(language.name).localizedDescription)
+            return
+        }
         symbolChooser = nil
         let state = definitionNavigation
         state.cancel()
@@ -121,7 +149,17 @@ extension ViewerModel {
         let root = state.external?.workspace ?? request.root
         let origin = DefinitionNavigation.Visit(location: .init(url: file, position: .init(row: position.row, column: position.column)), workspace: root)
         let text = doc.right.lines.joined(separator: "\n")
-        let queryDoc = JavaLanguageService.Document(url: file, text: text, position: origin.location.position)
+        let queryDoc = LanguageService.Document(
+            url: file,
+            text: text,
+            languageId: language.lspLanguageId(forPath: request.path),
+            position: origin.location.position
+        )
+        let launch = LanguageService.ServerLaunch(
+            serverID: resolved.spec.id,
+            executable: resolved.executable,
+            arguments: resolved.arguments
+        )
         let symbolName = Self.identifierAt(line: doc.right.lines[position.row], column: position.column)
         let popupAnchor = anchor ?? canvas.anchorRect(forLine: position.row)
         switch kind {
@@ -136,12 +174,12 @@ extension ViewerModel {
                 }
                 switch kind {
                 case .definition:
-                    let locations = try await state.service.definitions(in: root, document: queryDoc)
+                    let locations = try await state.service.definitions(in: root, launch: launch, document: queryDoc)
                     guard let self, self.definitionIsCurrent(request, document: doc, edits: edits, generation: generation) else { return }
                     // 光标已在定义处时（类似 IDEA），改为查找引用。
                     if !locations.isEmpty, locations.allSatisfy({ $0.contains(origin.location.position, in: origin.location.url) }) {
                         self.onToast?(L("Finding usages…", "正在查找引用…"))
-                        let references = try await state.service.references(in: root, document: queryDoc, includeDeclaration: false)
+                        let references = try await state.service.references(in: root, launch: launch, document: queryDoc, includeDeclaration: false)
                         guard self.definitionIsCurrent(request, document: doc, edits: edits, generation: generation) else { return }
                         let filtered = references.filter { !$0.contains(origin.location.position, in: origin.location.url) }
                         self.chooseTarget(filtered, kind: .reference, symbolName: symbolName, anchor: popupAnchor, origin: origin, isCurrent: isCurrent)
@@ -149,12 +187,12 @@ extension ViewerModel {
                         self.chooseTarget(locations, kind: .definition, symbolName: symbolName, anchor: popupAnchor, origin: origin, isCurrent: isCurrent)
                     }
                 case .implementation:
-                    let implementations = try await state.service.implementations(in: root, document: queryDoc)
+                    let implementations = try await state.service.implementations(in: root, launch: launch, document: queryDoc)
                     guard let self, self.definitionIsCurrent(request, document: doc, edits: edits, generation: generation) else { return }
                     let filtered = implementations.filter { !$0.contains(origin.location.position, in: origin.location.url) }
                     self.chooseTarget(filtered, kind: .implementation, symbolName: symbolName, anchor: popupAnchor, origin: origin, isCurrent: isCurrent)
                 case .reference:
-                    let references = try await state.service.references(in: root, document: queryDoc, includeDeclaration: false)
+                    let references = try await state.service.references(in: root, launch: launch, document: queryDoc, includeDeclaration: false)
                     guard let self, self.definitionIsCurrent(request, document: doc, edits: edits, generation: generation) else { return }
                     let filtered = references.filter { !$0.contains(origin.location.position, in: origin.location.url) }
                     self.chooseTarget(filtered, kind: .reference, symbolName: symbolName, anchor: popupAnchor, origin: origin, isCurrent: isCurrent)
@@ -214,11 +252,11 @@ extension ViewerModel {
         }
         let choose: (DefinitionLocation) -> Void = { [weak self] location in
             guard let self, isCurrent() else { return }
-            guard location.url.isFileURL, location.url.pathExtension.lowercased() == "java" else {
+            guard location.url.isFileURL else {
                 switch kind {
-                case .definition: self.onToast?(L("This definition is not a local Java source file", "这个定义不是本地 Java 源文件"))
-                case .implementation: self.onToast?(L("This implementation is not a local Java source file", "该实现不是本地 Java 源文件"))
-                case .reference: self.onToast?(L("This usage is not in a local Java source file", "该引用不在本地 Java 源文件中"))
+                case .definition: self.onToast?(L("This definition is not a local source file", "这个定义不是本地源文件"))
+                case .implementation: self.onToast?(L("This implementation is not a local source file", "该实现不是本地源文件"))
+                case .reference: self.onToast?(L("This usage is not in a local source file", "该引用不在本地源文件中"))
                 }
                 return
             }
@@ -284,8 +322,8 @@ extension ViewerModel {
         if state.external?.file.resolvingSymlinksInPath() != file { state.external = nil }
         if state.pending?.location.url.resolvingSymlinksInPath() != file { state.pending = nil }
         let root = state.external?.workspace ?? request.root
-        if let previous = state.service.workspace, previous != root {
-            state.service.stop()
+        if let previous = state.service.workspace, previous != root.standardizedFileURL {
+            state.service.stopSessions(outside: root)
             state.history.removeAll()
         }
     }

@@ -1429,7 +1429,7 @@ final class AppStore {
             menu.addItem(ClosureMenuItem(L("Copy", "复制")) { [weak self] in self?.viewer.container?.canvas.copy(nil) })
             menu.addItem(.separator())
         }
-        if viewer.canRunJavaNavigation, let target = viewer.container?.canvas.contextDefinitionTarget, target.side == .right {
+        if viewer.canRunCodeNavigation, let target = viewer.container?.canvas.contextDefinitionTarget, target.side == .right {
             menu.addItem(ClosureMenuItem(L("Go to Definition", "跳转到定义")) { [weak self] in
                 self?.viewer.goToDefinition(side: target.side, position: target.position)
             })

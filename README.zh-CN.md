@@ -69,8 +69,8 @@ AI 写的代码越来越多，同事也在不停地推提交，每天花在看 d
 - Stash 列表、逐行追溯（Blame，悬停看提交详情）、文件和选中几行的历史，以及「与分支比较」：一次看完 agent 自分叉以来的全部改动，已提交的和没提交的都在；两边各自独有的提交点一下就能列出来。
 
 **其他**
-- 深色 / 浅色 / 跟随系统，配色有 DiffCode 默认、Solarized、Dracula，也可以用[自己的主题](themes/README.zh-CN.md)：导出一份，改好颜色再导入；界面语言 跟随系统 / English / 简体中文；代码和终端的字体可以自选（比如提示符画图标用的 Nerd Font），代码、界面、终端字号分别可调；设置按左侧分组导航（通用、字体、代码视图、Git 与工具、AI）。
-- **Java 定义 / 实现 / 引用跳转（macOS）**：在本地 Java 文件与工作区 Diff 中，接口/抽象类/方法行号旁自动显示实现箭头（单击弹出就地可筛选列表，点一下直接跳转），也支持 `⌘ + 左键` 跳转定义（定义处自动查引用）、`⌥⌘ + 左键` / `⌥⌘I` 跳转实现、`⌥⌘U` 查找引用、`⌥⌘←` 返回上一位置及代码区右键菜单；基于 [java-analyzer](https://github.com/l0ng-ai/java-analyzer) LSP，支持跨文件、Maven / Gradle 多模块及 JDK / 依赖源码只读查看（详见 [Java 定义跳转说明](docs/JAVA-NAVIGATION.zh-CN.md)）。
+- 深色 / 浅色 / 跟随系统，配色有 DiffCode 默认、Solarized、Dracula，也可以用[自己的主题](themes/README.zh-CN.md)：导出一份，改好颜色再导入；界面语言 跟随系统 / English / 简体中文；代码和终端的字体可以自选（比如提示符画图标用的 Nerd Font），代码、界面、终端字号分别可调；设置按左侧分组导航（通用、字体、代码视图、Git 与工具、语言服务、AI）。
+- **多语言定义 / 实现 / 引用跳转（macOS）**：在「设置 → 语言服务」按需安装、自动检测或自定义路径配置 Language Servers（应用本体不再内置任何 LSP 二进制，保持约 12 MB 轻量体积）；支持 Java（`java-analyzer` / `jdtls`）、TypeScript/JavaScript（`vtsls` / `typescript-language-server`）、Python（`basedpyright` / `pyright`）、Go（`gopls`）、Rust（`rust-analyzer`）、Swift（`sourcekit-lsp`）、C/C++（`clangd`）、Vue、HTML、CSS/SCSS、JSON、YAML。支持 `⌘ + 左键` 跳转定义（定义处自动查引用）、`⌥⌘ + 左键` / `⌥⌘I` 跳转实现、`⌥⌘U` 查找引用、`⌥⌘←` 返回上一位置、Java 行号槽实现箭头、就地可筛选弹窗及只读依赖源码查看。
 - **多文件标签页（macOS）**：在代码区顶部栏下方支持多文件标签栏（对齐 IDEA，可在「设置 → 代码视图」切换 **关 / 单行 / 多行** 及设置 **标签页最大行数**），开启时隐藏顶部栏重复文件名，支持右键批量关闭标签与保留各标签滚动位置。
 - 所有操作都有快捷键，应用内按 `⌘/`（Windows 上是 `Ctrl+/`）查看全部，点一行就能改成自己的，也能导入导出。
 
